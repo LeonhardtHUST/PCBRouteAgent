@@ -3,16 +3,15 @@
 Bug reports and pull requests are welcome.
 
 ```bash
-git clone -b multi-engine https://github.com/chip-ai-agent/PCBRouteAgent.git && cd PCBRouteAgent
-pip install -e ".[llm,test]"
-
-# no EDA tool needed: core, sim engine, Allegro engine against its protocol fake
-python -m unittest route_agent.tests.test_conformance route_agent.tests.test_registry \
-    route_agent.tests.test_allegro route_agent.tests.test_netstage route_agent.tests.test_packaging route_agent.tests.test_kit
-
-# everything (KiCad tests need PCBWorld's Python sources: clone with --recurse-submodules or set PCBWORLD_ROOT)
-python -m unittest discover -s route_agent/tests
+# From the repository root in a Python 3.12+ virtual environment
+pip install -e ".[test]"
+python scripts/verify.py core
+# Set PCBWORLD_ROOT to a PCBWorld checkout for the full suite
+python scripts/verify.py full
 ```
+
+See [the development harness](docs/development.md) for local hooks, the live IPC
+probe and the LCEDA offline entry points.
 
 - Adding a routing engine: [docs/ADDING_AN_ENGINE.md](docs/ADDING_AN_ENGINE.md). A new driver comes with a
   `DriverConformance` test class.
