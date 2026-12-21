@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from route_agent.engines.kicad import paths
+from route_agent.engines.kicad.evaluator import DEFAULT_CHECK_ANGLE
 
 from .request import validate_net
 
@@ -19,9 +20,12 @@ class BoardState:
     copper: Counter
     groups: dict[str, int]
     missing: Counter
+    angles: Counter
 
 
 def _inspect(board: Path, project: Path) -> BoardState:
+    from eval.metrics import _ALLOWED_ANGLES, _check_routing_angles
+
     from route_agent.engines.kicad import PLUGIN
 
     with closing(PLUGIN.open_driver(str(board), str(project))) as driver:
@@ -45,7 +49,14 @@ def _inspect(board: Path, project: Path) -> BoardState:
                 raise ValueError("unsupported via span")
             copper[names[v.net_code], "via", v.x_mm, v.y_mm, v.diameter_mm, v.drill_mm] += 1
         groups = {names[k]: count for k, count in driver.pad_groups().items() if k > 0}
-        return BoardState(identity, copper, groups, Counter(names[r.net_code] for r in driver.ratsnest()))
+        # The score truncates violation details. Recompute the complete multiset
+        # on each open, keyed by stable net names rather than transient net codes.
+        check = _check_routing_angles(driver.e, _ALLOWED_ANGLES[DEFAULT_CHECK_ANGLE])
+        angles = Counter((v["net_name"], v["layer"], v["x_mm"], v["y_mm"], v["angle_deg"])
+                         for v in check["violations"])
+        if check["n_violations"] != angles.total():
+            raise ValueError("incomplete angle evidence")
+        return BoardState(identity, copper, groups, Counter(names[r.net_code] for r in driver.ratsnest()), angles)
 
 
 def _check_result(before: BoardState, after: BoardState, net: str, report: dict) -> int:
@@ -64,7 +75,10 @@ def _check_result(before: BoardState, after: BoardState, net: str, report: dict)
     if not added or any(item[0] != net or count != 1 or item in before.copper for item, count in added.items()):
         raise ValueError("invalid copper additions")
     score = report["summary"]["score"]
-    if score["drv_rule_errors"] != 0 or score["track_angle_drv"] != 0:
+    if (type(score["drv_rule_errors"]) is not int or score["drv_rule_errors"] != 0
+            or score.get("check_angle") != DEFAULT_CHECK_ANGLE
+            or type(score["track_angle_drv"]) is not int or score["track_angle_drv"] != after.angles.total()
+            or before.angles != after.angles):
         raise ValueError("saved board failed rule or angle checks")
     return added.total()
 

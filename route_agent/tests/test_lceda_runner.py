@@ -12,12 +12,33 @@ from route_agent.integrations.lceda.runner import BoardState, _check_result
 
 class OfflineTests(unittest.TestCase):
     def setUp(self):
-        self.before = BoardState({"sha256": "a"}, Counter({("GND", "line"): 1}), {"A": 2, "B": 2}, Counter(A=1, B=1))
-        self.after = BoardState({"sha256": "a"}, self.before.copper + Counter({("A", "line"): 1}), {"A": 1, "B": 2}, Counter(B=1))
-        self.report = {"per_net": [{"net_name": "A"}], "summary": {"score": {"drv_rule_errors": 0, "track_angle_drv": 0}}}
+        self.before = BoardState({"sha256": "a"}, Counter({("GND", "line"): 1}), {"A": 2, "B": 2}, Counter(A=1, B=1), Counter())
+        self.after = BoardState({"sha256": "a"}, self.before.copper + Counter({("A", "line"): 1}), {"A": 1, "B": 2}, Counter(B=1), Counter())
+        self.report = {"per_net": [{"net_name": "A"}], "summary": {"score": {"drv_rule_errors": 0, "track_angle_drv": 0, "check_angle": 45}}}
 
     def test_target_only_with_unrelated_open_net(self):
         self.assertEqual(_check_result(self.before, self.after, "A", self.report), 1)
+
+    def test_only_preserved_angles_are_allowed(self):
+        joint = ("GND", 0, 1.0, 2.0, 90.0)
+        second = ("GND", 0, 2.0, 2.0, 90.0)
+        angles = Counter([joint, second])
+        before = replace(self.before, angles=angles)
+        after = replace(self.after, angles=angles.copy())
+        score = self.report["summary"]["score"]
+        score["track_angle_drv"] = 2
+        self.assertEqual(_check_result(before, after, "A", self.report), 1)
+        for changed in [("GND", 0, 1.000001, 2.0, 90.0), ("GND", 2, 1.0, 2.0, 90.0),
+                        ("A", 0, 1.0, 2.0, 90.0), ("GND", 0, 1.0, 2.0, 91.0), second]:
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                _check_result(before, replace(after, angles=Counter([changed, second])), "A", self.report)
+        with self.assertRaises(ValueError):
+            _check_result(self.before, after, "A", self.report)
+        for field, value in [("track_angle_drv", 0), ("track_angle_drv", 1), ("check_angle", 90),
+                             ("drv_rule_errors", 1)]:
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                _check_result(before, after, "A", {"per_net": self.report["per_net"],
+                                                  "summary": {"score": {**score, field: value}}})
 
     def test_reject_drift_and_incomplete_routes(self):
         for changes in [
