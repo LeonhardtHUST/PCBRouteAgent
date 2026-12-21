@@ -32,3 +32,9 @@ var/
 # Allegro boards (examples excepted)
 *.brd
 !examples/**
+
+# Development tools, external PCBWorld checkout and private LCEDA inputs
+/node_modules/
+/third_party/PCBWorld/
+*.epcb2
+*.eprj3

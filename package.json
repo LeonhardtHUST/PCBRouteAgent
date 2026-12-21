@@ -1,0 +1,12 @@
+{
+  "name": "pcbrouteagent-dev",
+  "private": true,
+  "scripts": {
+    "commitlint": "commitlint",
+    "hooks:install": "git config --local core.hooksPath .githooks"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "^21.2.4",
+    "@commitlint/config-conventional": "^21.2.4"
+  }
+}

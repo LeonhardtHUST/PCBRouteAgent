@@ -1,0 +1,59 @@
+# lceda-connect 开发需求 · 接入 PCBRouteAgent 求解器
+
+**目标**　在 `routing project` 和 MCP 工具 `eda_route_project` 中新增 `engine=pcbrouteagent`，保留 native 与 fastroute 的既有行为。控制器负责工程副本、用户确认、实际写入、验收和恢复。首轮只开放双层单网、直线和普通通孔。
+
+调研基线为 PCBRouteAgent `origin/multi-engine@e632d8a`、lceda-connect `925f319`、PCBWorld-LCEDA `66a79f2`、PCBWorld-Engine-LCEDA `93c65b3`。调研包含本地未提交内容，提交号仅作定位。以下为开发建议，尚未完成四仓联调。文中源码路径相对于本仓库。
+
+## 现状与改动点
+
+现有流程见 `docs/m1.md`。下表中 Python 文件位于 `integrations/pcbworld-m1/`。
+
+| 优先级 | 位置 | 开发需求 |
+|---|---|---|
+| P0 | `src/commands/projectRoute.ts`、`project_route.py` | 扩展 TS 枚举、Python 参数、预检、确认、运行分派和恢复白名单。检查所有 native/外部二分逻辑，避免新选项落入原生分支 |
+| P0 | 建议新增 `agent_solver.py` | 用独立进程启动配置好的 Agent，分别配置解释器与入口。冻结目标板、宿主快照和请求，限制运行时间并隔离每次输出。异常、过期结果或不完整输出均停止 |
+| P0 | `user_verify.py`、`project_route.py` | 验证身份与目标、独立复核增量，复用 `verify_plan`、写前漂移检查、`client.write`、`validate_ack`、`check_write_ids`、回读和重开验收 |
+| P0 | 建议新增 `agent_evidence.py` | 为 Agent 增加独立离线恢复路径，复核冻结输入、前后板、计划和宿主回执。恢复时禁止重新求解、补写或补保存 |
+| P1 | CLI/MCP 说明和测试 | 补充本机配置、版本兼容、预检与确认示例、恢复样例。多层、盲埋孔、叠孔和远程模型另行开放 |
+
+## 需要特别处理的边界
+
+- `user_solver.py:decode` 绑定 FastRoute 0.1.14 和 SES、求解报告。现有 `project_route.py` 恢复时会按这些材料重算计划。应按引擎分派验证器，保留原分支的检查。
+- 确认摘要绑定引擎、板 UUID、目标网络、任务配置、源文件及求解器身份。写前核实副本、原工程和编辑器状态。如求解耗时导致会话过期，废弃该计划。
+- 控制器与 Agent 可使用不同 Python 环境。现有采集器有固定版本，新增复核模块需明确打包来源和版本，避免直接依赖开发机相邻目录。首轮可先在同一操作系统联调。
+- 写入结果未知时保留证据，按现有状态机隔离或标记未验证。独立重开确认目标飞线消失、非目标飞线保持、保护铜未变、计划与实物相符、DRC 完整且无新增违规。单列已有网表错误。
+
+## 验收用例
+
+1. 用假求解器覆盖 CLI 和 MCP 的预检、确认和恢复。预检不能写入，确认一次最多派发一次。既有两种求解方式回归通过。
+2. 拒绝错板、旧任务、缺失目标网、额外网络、锁定层、重叠铜、超限、证据篡改、超时和源文件变化，检查实际写入次数为零。
+3. 模拟写后断连和提前落盘，验证恢复只读。真实双层样板保留原件摘要、写前后快照、独立重开和 DRC 差异报告。历史 FastRoute 样板记录只能作对照。
+
+## 跨仓接口提案 v1
+
+首轮使用双层板、单个有飞线的网络、直线和普通通孔。由 lceda-connect 在私有任务目录冻结输入，调用独立的 PCBRouteAgent 进程。Agent 在自己的 Python 环境中调用 PCBWorld-LCEDA 完成转换和增量提取，通过 PCBWorld 调用独立 PNS 引擎。只有 lceda-connect 操作嘉立创工程副本。
+
+| 交接 | 约定 |
+|---|---|
+| 控制器 → Agent | `request.json` 包含 `schemaVersion=1`、`runId`、`boardUuid`、`nets`、`sourceDigest`、`sourcePath`、`snapshotPath`。后两者指向任务目录内的目标 .epcb2 和宿主基线 JSON |
+| Agent → PCBWorld-LCEDA | 传入上述身份、目标网络、输入文件与独立输出目录。转换时保留已有铜，输出工作板、规则文件、几何映射和对账报告 |
+| Agent → 控制器 | `result.json` 回显版本、任务、板、网络和基线摘要。成功返回 `status=planned`、`plan` 和证据清单，失败返回 `status=rejected` 和原因，禁止附带可执行计划 |
+| 控制器 → 嘉立创 | 重验身份、基线和计划后仅写副本。仅宿主完成保存、独立重开及验收后可报告 `verified` |
+
+建议 `sourceDigest` 使用冻结的 .epcb2 原始字节的 SHA-256，宿主快照摘要、规则文件摘要、求解配置、构建身份和输出摘要另存证据清单。写前另查工程和编辑器状态漂移。任务路径相对任务目录解析，跨平台调用需先约定目录映射。
+
+沿用现有双层板计划格式。以下仅示意字段，坐标与尺寸单位为 mil，图层使用嘉立创物理层 ID。证据字段放在 `plan` 外。
+
+```json
+{
+  "unit": "mil",
+  "lines": [
+    {"net": "SDA", "layer": 1, "x1": 100, "y1": 100, "x2": 200, "y2": 100, "width": 6}
+  ],
+  "vias": [
+    {"net": "SDA", "x": 200, "y": 100, "diameter": 24, "drill": 12, "layers": [1, 2]}
+  ]
+}
+```
+
+线和孔各最多 1024 个，图元网络集合须恰好等于请求集合。示例不代表已布通的板。建议三仓共用一份成功样本和一组拒绝样本，联调前锁定协议版本。
