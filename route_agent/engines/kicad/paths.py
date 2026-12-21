@@ -116,13 +116,17 @@ def require_pcbworld() -> dict:
 
 
 def require_runtime_identity(engine) -> dict:
-    """Validate the live IPC handshake. PCBWorld-LCEDA exposes it only on the proxy connection."""
-    router = getattr(engine, "_r", None)
-    identity = getattr(getattr(router, "_conn", None), "module_identity", None)
+    """Prefer the public IPC handshake, retaining support for the previous workboard API."""
+    get_identity = getattr(engine, "ipc_module_identity", None)
+    if get_identity is not None:
+        identity = get_identity()
+    else:
+        router = getattr(engine, "_r", None)
+        identity = getattr(getattr(router, "_conn", None), "module_identity", None)
+        if identity and not getattr(router, "has_track_arcs", False):
+            raise RuntimeError("LCEDA requires copper arc detection")
     if not isinstance(identity, dict) or not identity.get("cpp_hash"):
         raise RuntimeError("Missing stamped engine IPC identity")
-    if not getattr(router, "has_track_arcs", False):
-        raise RuntimeError("LCEDA requires copper arc detection")
     try:
         from pcb_world.engine.provenance import check_runtime_module
 

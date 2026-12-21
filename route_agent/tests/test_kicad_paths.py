@@ -75,6 +75,11 @@ class KiCadPathsTests(unittest.TestCase):
         with patch.dict(sys.modules, {"pcb_world.engine.provenance": SimpleNamespace(check_runtime_module=check)}):
             self.assertEqual(paths.require_runtime_identity(engine), identity)
             check.assert_called_once_with(str(self.lib), identity)
+            self.assertEqual(paths.require_runtime_identity(SimpleNamespace(ipc_module_identity=lambda: identity)), identity)
+            engine.ipc_module_identity = lambda: None
+            with self.assertRaisesRegex(RuntimeError, "Missing stamped"):
+                paths.require_runtime_identity(engine)
+            engine.ipc_module_identity = lambda: identity
             check.side_effect = ValueError("module mismatch")
             with self.assertRaisesRegex(RuntimeError, "module mismatch"):
                 paths.require_runtime_identity(engine)

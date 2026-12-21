@@ -34,7 +34,7 @@ def _regular_file(path: Path) -> None:
         raise RequestError("expected a private regular file")
 
 
-def _input(root: Path, name: str, suffix: str) -> Path:
+def task_file(root: Path, name: str, suffix: str) -> Path:
     # Require portable paths so a Windows drive, UNC path or alternate stream
     # cannot acquire a different meaning after the job is copied.
     parts = name.split("/")
@@ -62,7 +62,7 @@ def _reject_constant(_: str) -> NoReturn:
     raise RequestError("non-finite JSON constant")
 
 
-def _object(raw: bytes) -> dict:
+def parse_object(raw: bytes) -> dict:
     try:
         obj = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object, parse_constant=_reject_constant)
     except (ValueError, RecursionError) as exc:
@@ -90,13 +90,23 @@ class RoutingRequest:
     snapshot_digest: str
     task_dir: Path
 
+    def identity(self) -> dict:
+        return {"schemaVersion": 1, "runId": self.run_id, "boardUuid": self.board_uuid,
+                "nets": list(self.nets), "sourceDigest": self.source_digest, "snapshotDigest": self.snapshot_digest}
+
+    def preparation(self) -> dict:
+        """Pass the validated values directly to PCBWorld, including the observed snapshot hash."""
+        return {**self.identity(), "taskDir": str(self.task_dir),
+                "sourcePath": self.source_path.relative_to(self.task_dir).as_posix(),
+                "snapshotPath": self.snapshot_path.relative_to(self.task_dir).as_posix()}
+
     def verify_inputs(self) -> None:
         """Recheck file boundaries and exact bytes before publishing a result."""
         try:
             if self.task_dir.resolve(strict=True) != self.task_dir:
                 raise RequestError("task directory changed")
             for path, suffix in ((self.source_path, ".epcb2"), (self.snapshot_path, ".json")):
-                _input(self.task_dir, path.relative_to(self.task_dir).as_posix(), suffix)
+                task_file(self.task_dir, path.relative_to(self.task_dir).as_posix(), suffix)
             if _source_digest(self.source_path) != self.source_digest:
                 raise RequestError("source digest mismatch")
             if hashlib.sha256(self.snapshot_path.read_bytes()).hexdigest() != self.snapshot_digest:
@@ -111,7 +121,7 @@ def load_request(request_path: str | Path) -> RoutingRequest:
     try:
         _regular_file(path)
         root = path.parent.resolve(strict=True)
-        data = _object(path.read_bytes())
+        data = parse_object(path.read_bytes())
         if set(data) != {"schemaVersion", "runId", "boardUuid", "nets", "sourceDigest", "sourcePath", "snapshotPath"}:
             raise RequestError("unexpected or missing request fields")
         if type(data["schemaVersion"]) is not int or data["schemaVersion"] != 1:
@@ -120,15 +130,15 @@ def load_request(request_path: str | Path) -> RoutingRequest:
         if not isinstance(nets, list) or len(nets) != 1:
             raise RequestError("expected one target net")
         net = validate_net(nets[0])
-        source = _input(root, _text(data["sourcePath"], "sourcePath"), ".epcb2")
-        snapshot = _input(root, _text(data["snapshotPath"], "snapshotPath"), ".json")
+        source = task_file(root, _text(data["sourcePath"], "sourcePath"), ".epcb2")
+        snapshot = task_file(root, _text(data["snapshotPath"], "snapshotPath"), ".json")
         if snapshot.samefile(path):
             raise RequestError("snapshot aliases request")
         digest = _source_digest(source)
         if digest != data["sourceDigest"]:
             raise RequestError("source digest mismatch")
         raw = snapshot.read_bytes()
-        _object(raw)
+        parse_object(raw)
         return RoutingRequest(
             run_id=_text(data["runId"], "runId"), board_uuid=_text(data["boardUuid"], "boardUuid"),
             nets=(net,), source_digest=digest, source_path=source, snapshot_path=snapshot,

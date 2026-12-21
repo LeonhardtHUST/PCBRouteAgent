@@ -23,6 +23,7 @@ git config --get core.hooksPath
 | `python scripts/verify.py core` | Ruff、模拟引擎、Allegro 替身、打包与 LCEDA 契约测试。可在没有 PCBWorld 的环境运行 |
 | `python scripts/verify.py full` | 要求 PCBWorld Python 源码和 KiCad 测试替身可导入。运行 Ruff 和 unittest 全量发现。CI 单独检出固定上游版本，本机可分别指定上游和 LCEDA 两种源码 |
 | `python scripts/verify.py live` | 真实本地 IPC，在临时副本上运行 PCBWorld 的 simple_routing_board 样板 NET1，校验握手、重开和新增铜，结束后清理。仅连接本机路由引擎，不启动嘉立创 |
+| `python scripts/verify.py exchange` | 使用 PCBWorld-LCEDA 冻结请求和 lceda-connect 自带的隔离入口，验证增量计划、独立复算、控制器恢复和篡改拒绝。要求三个相邻仓库具备下文所列接口 |
 
 退出码 0 表示所选检查完成，跳过项由 unittest 单列。CI 运行 core 和 full。新增不依赖 PCBWorld 的 `test_lceda*.py` 会自动加入 core，其他核心测试模块在脚本 CORE 清单登记。针对单个失败用例可以直接使用 `python -m unittest -v route_agent.tests.test_lceda_runner`。
 
@@ -39,7 +40,7 @@ python scripts/verify.py live
 
 cache19 是本次联调的已有构建示例。实际填写包含 pcbnew/python/rl 的构建根目录。按 PCBWorld-LCEDA 的 docs/LCEDA_ENGINE_INTEGRATION.md 准备配对构建。无 gitlink 的分支需自行指定 PCBWORLD_ROOT，避免加载其他环境的同名包。出现模块来源或摘要错误时检查路径、构建和服务端版本。若构建链接 Conda 的 libssl 而系统 libcrypto 版本较旧，可在激活对应构建环境后单次使用 `LD_LIBRARY_PATH="$CONDA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" python scripts/verify.py live`。IPC 需要可用的本机 Unix 套接字。
 
-## 两个独立的离线入口
+## 分步诊断
 
 ```bash
 routeagent-lceda check-request runs/job/request.json
@@ -51,4 +52,33 @@ routeagent-lceda workboard runs/input/board.kicad_pcb \
 - **offline** 表示已对单独提供的双层 KiCad 工作板执行无模型单网布线。输出目录必须尚不存在。输入副本、bench.log、bench_report.json、routed.kicad_pcb、routed.kicad_pro 和 offline.json 均为本机私有工件。只接受既有线孔几何保留、仅目标网新增铜、目标网布通、非目标网络飞线数量和焊盘组数不变、评分无规则及角度错误的结果。这一阶段采用严格几何比较，等价拆段也可能被拒绝。
 - **rejected** 表示运行失败。检查退出码和原因，保留失败目录排查，下次使用新目录。中途产生的工作板不表示成功。
 
-两个入口没有自动串联。后续须由 PCBWorld-LCEDA 提供精确选板、严格转换及增量复核，再由 lceda-connect 在副本中完成宿主验收。当前命令均不生成可写入的 plan。
+## 从冻结请求生成计划并复算
+
+在完成上面的引擎配对后运行以下命令。样本随 PCBWorld-LCEDA 的 v1 接口提供。请在私有目录中保留输入和输出，生成计划时选择全新的输出目录。
+
+```bash
+sample="$PCBWORLD_ROOT/tests/lceda/fixtures/agent-v1"
+routeagent-lceda plan "$sample/request.json" --out runs/sda-1
+routeagent-lceda verify-plan "$sample/request.json" --run runs/sda-1
+```
+
+1. `plan` 调用 `pcb_world.lceda.prepare_board`，绑定原始请求、源摘要和归一化快照摘要。转换器核对板 UUID、叠层、焊盘、障碍及规则，生成 `conversion/baseline` 和 `conversion/work`。只能使用真实归一化快照，禁止用空集合代替未采集的障碍。
+2. Agent 在 `routing/` 内执行 workboard，PCBWorld 的 `extract_delta` 在冻结规则下重开前后板。两份报告的目标网络、构建身份、文件摘要和新增铜数量须一致。成功才发布 `delta.json`，包含 plan 和 report，标准输出状态为 `planned`。
+3. `verify-plan` 使用原始可信请求在临时目录重新转换，独立核对已存板和项目摘要，复算并比较增量及报告。它不运行求解器、不改原任务，成功返回 `recomputed`。报告绑定实际引擎路径和构建，请使用同一环境。若输入与结果都来自不可信来源，摘要本身无法证明来源。
+
+v1 仅覆盖支持的双层单网直线和普通通孔。冻结 SDA 样本应新增一条 500 mil 长、6 mil 宽的顶层线，保留 GND 线孔各一个。目标飞线从 1 降至 0，焊盘组从 2 降至 1。引擎 DRC 从 3 项降至 2 项，剩余两项为既有 GND 警告。
+
+## 与 lceda-connect 联调
+
+```bash
+export LCEDA_CONNECT_ROOT="$(realpath ../lceda-connect)"
+export LCEDA_ROUTING_AGENT_PYTHON="$PWD/.venv/bin/python"
+export LCEDA_ROUTING_AGENT_ENTRY="$LCEDA_CONNECT_ROOT/integrations/pcbworld-m1/agent_entry.py"
+python scripts/verify.py exchange
+```
+
+`exchange` 先核对样本的期望计划和独立复算，再运行控制器的 `test_agent_integration.Integration.test_offline`。该测试使用模拟编辑器采样和真实 IPC 求解，包含篡改工作板后拒绝恢复。它使用当前解释器并检查隔离模式加载的是本仓可编辑安装。控制器实际部署时保留虚拟环境解释器路径，避免将符号链接展开成系统 Python。
+
+控制器使用随包的 `agent_entry.py`，以 `python -I` 导入本仓 `load_request` 和 `run_workboard`。控制器冻结 config，由适配器生成证据及 result.json 交接数据。独立 `plan` 命令只输出离线计划，无权代替控制器的预检与授权。对同结构的控制器 agent 目录可用 `verify-plan` 复算 delta，控制器回执和实际宿主恢复仍由 lceda-connect 核验。
+
+外部依赖按接口确认。PCBWorld-LCEDA 需含 `prepare_board`、`extract_delta`、`KiCadEngine.ipc_module_identity()` 与 agent-v1 样本。PCBWorld-Engine-LCEDA 需提供带模块身份和铜弧查询的协议 2 引擎。lceda-connect 需含 agent_entry、agent_evidence 和上述联调测试。仅完成离线检查时不能报告嘉立创宿主已验收。

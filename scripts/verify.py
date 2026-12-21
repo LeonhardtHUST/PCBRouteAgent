@@ -19,7 +19,35 @@ def run(*args: str, **kwargs):
     return subprocess.run([sys.executable, "-m", *args], check=True, cwd=ROOT, **kwargs)
 
 
+def exchange() -> None:
+    """Exercise the frozen v1 sample and the controller's bundled isolated adapter."""
+    world = Path(os.environ["PCBWORLD_ROOT"]).resolve(strict=True)
+    fixture = world / "tests/lceda/fixtures/agent-v1"
+    request = str(fixture / "request.json")
+    cli = "route_agent.integrations.lceda.cli"
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "attempt"
+        planned = json.loads(run(cli, "plan", request, "--out", str(out), stdout=subprocess.PIPE).stdout)
+        if planned["status"] != "planned" or planned["plan"] != json.loads((fixture / "plan.json").read_bytes()):
+            raise ValueError("unexpected SDA plan")
+        replay = json.loads(run(cli, "verify-plan", request, "--run", str(out), stdout=subprocess.PIPE).stdout)
+        if replay["status"] != "recomputed" or replay["report"] != planned["report"]:
+            raise ValueError("independent delta check failed")
+    controller = Path(os.environ["LCEDA_CONNECT_ROOT"]).resolve(strict=True) / "integrations/pcbworld-m1"
+    # The controller starts its own Python with -I, so an editable install is required.
+    installed = subprocess.check_output([sys.executable, "-I", "-c", "import route_agent; print(route_agent.__file__)"],
+                                        cwd=controller, text=True).strip()
+    if Path(installed).resolve() != ROOT / "route_agent/__init__.py":
+        raise ValueError("controller Python needs an editable install of this checkout")
+    env = dict(os.environ, PCBWORLD_ROOT=str(world), PYTHONPATH=str(world),
+               LCEDA_AGENT_FIXTURE=str(fixture), LCEDA_ROUTING_AGENT_PYTHON=sys.executable)
+    subprocess.run([sys.executable, "-m", "unittest", "-v", "test_agent_integration.Integration.test_offline"],
+                   cwd=controller, env=env, check=True)
+
+
 def verify(profile: str) -> None:
+    if profile == "exchange":
+        return exchange()
     files = [TESTS / f"test_{name}.py" for name in CORE] + sorted(TESTS.glob("test_lceda*.py"))
     if profile == "live":
         root = Path(os.environ["PCBWORLD_ROOT"]).resolve()
@@ -43,7 +71,7 @@ def verify(profile: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=["core", "full", "live"], default="core", nargs="?")
+    parser.add_argument("profile", choices=["core", "full", "live", "exchange"], default="core", nargs="?")
     args = parser.parse_args()
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     try:

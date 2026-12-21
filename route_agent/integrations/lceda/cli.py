@@ -17,14 +17,27 @@ def main(argv=None) -> int:
     run.add_argument("--pro", required=True, type=Path)
     run.add_argument("--net", required=True)
     run.add_argument("--out", required=True, type=Path)
+    for action, flag, help_text in (
+        ("plan", "--out", "prepare and route a frozen v1 request in a new directory"),
+        ("verify-plan", "--run", "recompute a recorded delta without running the solver"),
+    ):
+        cmd = actions.add_parser(action, help=help_text)
+        cmd.add_argument("request", type=Path)
+        cmd.add_argument(flag, required=True, type=Path)
     args = parser.parse_args(argv)
     try:
         if args.action == "check-request":
             req = load_request(args.request)
             req.verify_inputs()
-            result = {"status": "checked", "runId": req.run_id, "boardUuid": req.board_uuid,
-                      "nets": req.nets, "sourceDigest": req.source_digest, "snapshotDigest": req.snapshot_digest,
-                      "schemaVersion": 1}
+            result = {"status": "checked", **req.identity()}
+        elif args.action == "plan":
+            from .planning import plan
+
+            result = plan(args.request, args.out)
+        elif args.action == "verify-plan":
+            from .planning import verify_plan
+
+            result = verify_plan(args.request, args.run)
         else:
             from .runner import run_workboard
 
