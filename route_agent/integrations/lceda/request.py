@@ -1,0 +1,138 @@
+"""Validate the v1 controller envelope in a private task directory.
+
+The PCBWorld converter must separately reconcile the document UUID, geometry
+and host snapshot. Matching file hashes alone cannot establish board identity.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import NoReturn
+
+
+class RequestError(ValueError):
+    """Invalid request or changed input. Never emit a plan for this task."""
+
+
+def _text(value: object, field: str) -> str:
+    if not isinstance(value, str) or not value or value != value.strip() or not value.isprintable():
+        raise RequestError(f"invalid {field}")
+    return value
+
+
+def validate_net(value: object) -> str:
+    net = _text(value, "net")
+    if net.isdecimal() or "," in net:
+        raise RequestError("ambiguous target net")
+    return net
+
+
+def _regular_file(path: Path) -> None:
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+        raise RequestError("expected a private regular file")
+
+
+def _input(root: Path, name: str, suffix: str) -> Path:
+    # Require portable paths so a Windows drive, UNC path or alternate stream
+    # cannot acquire a different meaning after the job is copied.
+    parts = name.split("/")
+    if "\\" in name or ":" in name or any(p in ("", ".", "..") or p.endswith((" ", ".")) for p in parts):
+        raise RequestError("invalid task-relative path")
+    path = root
+    for part in parts:
+        path /= part
+        if path.is_symlink() or path.is_junction():
+            raise RequestError("linked task input")
+    if path.suffix.lower() != suffix:
+        raise RequestError("wrong task input suffix")
+    _regular_file(path)
+    return path
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise RequestError("duplicate JSON field")
+    return result
+
+
+def _reject_constant(_: str) -> NoReturn:
+    raise RequestError("non-finite JSON constant")
+
+
+def _object(raw: bytes) -> dict:
+    try:
+        obj = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+    except (ValueError, RecursionError) as exc:
+        raise RequestError("invalid JSON input") from exc
+    if not isinstance(obj, dict):
+        raise RequestError("expected JSON object")
+    return obj
+
+
+def _source_digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        if not stream.peek(1):
+            raise RequestError("empty PCB source")
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+@dataclass(frozen=True)
+class RoutingRequest:
+    run_id: str
+    board_uuid: str
+    nets: tuple[str, ...]
+    source_digest: str
+    source_path: Path
+    snapshot_path: Path
+    snapshot_digest: str
+    task_dir: Path
+
+    def verify_inputs(self) -> None:
+        """Recheck file boundaries and exact bytes before publishing a result."""
+        try:
+            if self.task_dir.resolve(strict=True) != self.task_dir:
+                raise RequestError("task directory changed")
+            for path, suffix in ((self.source_path, ".epcb2"), (self.snapshot_path, ".json")):
+                _input(self.task_dir, path.relative_to(self.task_dir).as_posix(), suffix)
+            if _source_digest(self.source_path) != self.source_digest:
+                raise RequestError("source digest mismatch")
+            if hashlib.sha256(self.snapshot_path.read_bytes()).hexdigest() != self.snapshot_digest:
+                raise RequestError("snapshot digest mismatch")
+        except (OSError, RuntimeError) as exc:
+            raise RequestError("cannot recheck task inputs") from exc
+
+
+def load_request(request_path: str | Path) -> RoutingRequest:
+    """Load a single-net job. sourceDigest is lowercase SHA-256 hex over raw PCB bytes."""
+    path = Path(request_path)
+    try:
+        _regular_file(path)
+        root = path.parent.resolve(strict=True)
+        data = _object(path.read_bytes())
+        if set(data) != {"schemaVersion", "runId", "boardUuid", "nets", "sourceDigest", "sourcePath", "snapshotPath"}:
+            raise RequestError("unexpected or missing request fields")
+        if type(data["schemaVersion"]) is not int or data["schemaVersion"] != 1:
+            raise RequestError("unsupported schemaVersion")
+        nets = data["nets"]
+        if not isinstance(nets, list) or len(nets) != 1:
+            raise RequestError("expected one target net")
+        net = validate_net(nets[0])
+        source = _input(root, _text(data["sourcePath"], "sourcePath"), ".epcb2")
+        snapshot = _input(root, _text(data["snapshotPath"], "snapshotPath"), ".json")
+        if snapshot.samefile(path):
+            raise RequestError("snapshot aliases request")
+        digest = _source_digest(source)
+        if digest != data["sourceDigest"]:
+            raise RequestError("source digest mismatch")
+        raw = snapshot.read_bytes()
+        _object(raw)
+        return RoutingRequest(
+            run_id=_text(data["runId"], "runId"), board_uuid=_text(data["boardUuid"], "boardUuid"),
+            nets=(net,), source_digest=digest, source_path=source, snapshot_path=snapshot,
+            snapshot_digest=hashlib.sha256(raw).hexdigest(), task_dir=root,
+        )
+    except (OSError, RuntimeError) as exc:
+        raise RequestError("cannot read task inputs") from exc

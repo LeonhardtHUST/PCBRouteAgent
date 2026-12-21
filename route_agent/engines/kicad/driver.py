@@ -136,8 +136,16 @@ class LazyEngine:
     def engine(self):
         if self._engine is None:
             from pcb_world.engine.kicad_engine import KiCadEngine
-            self._engine = KiCadEngine(self.board_path, project_path=self.project_path or None,
-                                       **self.engine_kwargs)
+            # Recent PCBWorld versions moved required router settings into EnvConfig.
+            # Their board factory preserves outlines and reads the checkout's defaults.
+            factory = getattr(KiCadEngine, "for_board_file", KiCadEngine)
+            options = self.engine_kwargs
+            if options and factory is not KiCadEngine:
+                from configs.loader.schema import EnvConfig
+
+                options = EnvConfig.with_overrides(simplify_outline=False).engine_kwargs() | options
+                factory = KiCadEngine
+            self._engine = factory(self.board_path, project_path=self.project_path or None, **options)
         return self._engine
 
     def close(self) -> None:

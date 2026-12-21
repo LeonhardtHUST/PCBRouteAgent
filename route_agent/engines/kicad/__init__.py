@@ -11,9 +11,8 @@ from pathlib import Path
 from route_agent.core.registry import EnginePlugin
 from route_agent.engines.kicad.paths import (
     data_root,
-    engine_build_dir,
-    engine_version,
     ensure_pcbworld_on_path,
+    installation_status,
     pcbworld_root,
 )
 
@@ -34,13 +33,7 @@ def _evaluator():
 def _status() -> dict:
     from route_agent.engines.kicad.native import find_kicad_cli
     root = pcbworld_root()
-    try:
-        __import__("pcb_world")
-        sources = True
-    except Exception:  # noqa: BLE001
-        sources = False
-    return {"pcbworld_root": str(root), "pcbworld_sources": sources,
-            "engine_built": (engine_build_dir() / "kicad_rl_router.so").exists(), "engine_version": engine_version(),
+    return {**installation_status(),
             "data_root": str(data_root()), "data_root_exists": data_root().is_dir(), "kicad_cli": find_kicad_cli(root)}
 
 

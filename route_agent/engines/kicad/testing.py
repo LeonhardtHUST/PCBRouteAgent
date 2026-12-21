@@ -203,7 +203,12 @@ class FakeEngine:
             return False
         self._routing, self._head, self._layer, self._net = True, (x, y), layer, net
         return True
-    def toggle_via(self): self._via_mode = not self._via_mode
+    def set_via_placement(self, on: bool) -> None:
+        if not self._routing:
+            raise RuntimeError("via placement requires an active route")
+        self._via_mode = bool(on)
+
+    def toggle_via(self): self._via_mode = not self._via_mode  # older PCBWorld actions
     def fix_route(self, x, y, force_finish=True, reject_if_stuck=None, expected_layer=-1, arrive_tol_mm=0.0, require_via=False):
         if not self._routing:
             return False

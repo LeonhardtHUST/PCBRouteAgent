@@ -5,8 +5,7 @@ it needs the Python packages (``pcb_world``, ``eval``), the built engine (``buil
 for benchmark runs, the prepared datasets.
 
 The checkout is resolved in this order: ``$PCBWORLD_ROOT``; ``third_party/PCBWorld`` next to
-the
-repository root (the pinned submodule); the repository root itself (this project placed inside a
+the repository root; the repository root itself (this project placed inside a
 PCBWorld tree). Datasets come from ``$PCBWORLD_DATA_ROOT`` or
 ``<checkout>/var/datasets`` (PCBWorld's default local dataset directory).
 """
@@ -14,6 +13,8 @@ from __future__ import annotations
 
 import os
 import sys
+from importlib import import_module
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[3]     # repository root
@@ -40,7 +41,7 @@ def ensure_pcbworld_on_path() -> Path:
     Appended, not prepended: an environment that already provides ``pcb_world`` keeps its own.
     """
     root = pcbworld_root()
-    for p in (root, root / "build_rl" / "pcbnew" / "python" / "rl"):
+    for p in (root, engine_build_dir()):
         s = str(p)
         if p.is_dir() and s not in sys.path:
             sys.path.append(s)
@@ -48,6 +49,16 @@ def ensure_pcbworld_on_path() -> Path:
 
 
 def engine_build_dir() -> Path:
+    """Configured binding directory. Defer automatic discovery to a loaded PCBWorld."""
+    module = os.getenv("PCBWORLD_KICAD_RL_MODULE_DIR")
+    if module:
+        return Path(module).resolve()
+    build = os.getenv("PCBWORLD_KICAD_RL_BUILD_DIR")
+    if build:
+        return Path(build).resolve() / "pcbnew" / "python" / "rl"
+    resolver = getattr(sys.modules.get("pcb_world.engine"), "router_lib_dir", None)
+    if resolver:
+        return Path(resolver()).resolve()
     return pcbworld_root() / "build_rl" / "pcbnew" / "python" / "rl"
 
 
@@ -58,3 +69,64 @@ def engine_version() -> str:
         return f.read_text().strip() if f.exists() else "unknown"
     except OSError:
         return "unknown"
+
+
+def installation_status() -> dict:
+    """Report import origins separately from the requested checkout. Never load the native module."""
+    root = pcbworld_root()
+    origins = {}
+    for name in ("pcb_world", "eval"):
+        try:
+            origins[name] = str(Path(import_module(name).__file__).resolve())
+        except Exception:  # A broken optional package should not break pipeline status.
+            origins[name] = None
+    matches = all(origins[n] == str((root / n / "__init__.py").resolve()) for n in origins)
+    lib = engine_build_dir()
+    built = any((lib / ("kicad_rl_router" + suffix)).is_file() for suffix in EXTENSION_SUFFIXES)
+    return {"pcbworld_root": str(root), "pcbworld_sources": matches, "package_origins": origins,
+            "engine_module_dir": str(lib), "engine_built": built, "engine_version": engine_version()}
+
+
+def require_pcbworld() -> dict:
+    """Strict LCEDA preflight. Keep ordinary KiCad and simulator workflows independent of this fork."""
+    ensure_pcbworld_on_path()
+    status = installation_status()
+    if not status["pcbworld_sources"]:
+        raise RuntimeError(f"Expected pcb_world and eval under {pcbworld_root()}, found {status['package_origins']}")
+    if os.getenv("PCBWORLD_ENGINE_ALLOW_MISMATCH"):
+        raise RuntimeError("Unset PCBWORLD_ENGINE_ALLOW_MISMATCH for LCEDA")
+    try:
+        from pcb_world import engine
+        from pcb_world.engine import router_client
+
+        if not router_client.ipc_enabled():
+            raise RuntimeError("LCEDA requires engine IPC")
+        lib = Path(engine.router_lib_dir()).resolve()
+        if lib != engine_build_dir():
+            raise RuntimeError(f"PCBWorld selected {lib}, expected {engine_build_dir()}")
+        status = installation_status()  # PCBWorld may have discovered a build on first use.
+        if not status["engine_built"]:
+            raise RuntimeError(f"Missing kicad_rl_router in {lib}")
+        if not (lib / "ENGINE_CPP_HASH").is_file():
+            raise RuntimeError(f"Missing ENGINE_CPP_HASH in {lib}")
+        engine.ensure_router_provenance()
+        return {**status, "engine_home": engine.engine_home()}
+    except Exception as exc:
+        raise RuntimeError(f"PCBWorld engine preflight failed: {exc}") from exc
+
+
+def require_runtime_identity(engine) -> dict:
+    """Validate the live IPC handshake. PCBWorld-LCEDA exposes it only on the proxy connection."""
+    router = getattr(engine, "_r", None)
+    identity = getattr(getattr(router, "_conn", None), "module_identity", None)
+    if not isinstance(identity, dict) or not identity.get("cpp_hash"):
+        raise RuntimeError("Missing stamped engine IPC identity")
+    if not getattr(router, "has_track_arcs", False):
+        raise RuntimeError("LCEDA requires copper arc detection")
+    try:
+        from pcb_world.engine.provenance import check_runtime_module
+
+        check_runtime_module(str(engine_build_dir()), identity)
+    except Exception as exc:
+        raise RuntimeError(f"Engine IPC identity verification failed: {exc}") from exc
+    return dict(identity)
