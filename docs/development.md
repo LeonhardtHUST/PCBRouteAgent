@@ -95,3 +95,7 @@ routeagent-lceda verify-plan job/request.json --run job/attempt --via-layer 15
 `--via-layer` 使用 LCEDA 铜层 ID，要求计划确实含有该层走线。未指定时由求解器选择直连或异面过孔。默认采用通孔。若工程定义了顶层至 15 层的 TopInner1 盲孔，可在两条命令同时增加 `--blind-rule TopInner1`。验收会按原始规则核对孔名、孔跨度及新增铜，保留已有线孔和角度检查。两个参数只约束本次调用，复算指定意图时请传入相同选项。宿主写入和最终 DRC 仍由 lceda-connect 负责。
 
 可选请求字段 `manualLayer` 只允许一个 15 至 46 的整数，用于明确指定人工布线内层。生成和复算时必须传入与该字段相同的 `--via-layer`，并由转换器检查该层确实存在且可用。单独传入 CLI 选项不会扩展自动布线范围。
+
+## 真实工程副本复核
+
+已完成双层 Blink 样板的单网写入、自动落盘、独立重开和宿主 DRC 验收。参见[验收记录和只读复核命令](lceda-host-acceptance.md)。`route_agent.integrations.lceda.host` 需要完整控制器归档和预检源文件，不能用离线计划替代。
