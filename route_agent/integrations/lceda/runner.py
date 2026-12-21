@@ -1,4 +1,4 @@
-"""Route a frozen two-layer KiCad workboard. No editor operations or write plans."""
+"""Route a frozen KiCad workboard. No editor operations or write plans."""
 from __future__ import annotations
 
 import json
@@ -21,17 +21,20 @@ class BoardState:
     groups: dict[str, int]
     missing: Counter
     angles: Counter
+    layers: tuple[str, ...] = ("F.Cu", "B.Cu")
 
 
-def _inspect(board: Path, project: Path) -> BoardState:
+def _inspect(board: Path, project: Path, blind_spans=()) -> BoardState:
     from eval.metrics import _ALLOWED_ANGLES, _check_routing_angles
 
     from route_agent.engines.kicad import PLUGIN
 
     with closing(PLUGIN.open_driver(str(board), str(project))) as driver:
         identity = paths.require_runtime_identity(driver.e)
-        if driver.info().rules_source != "kicad_pro" or driver.layer_names() != ["F.Cu", "B.Cu"]:
-            raise ValueError("expected a two-layer board with loaded project rules")
+        layers = tuple(driver.layer_names())
+        if (driver.info().rules_source != "kicad_pro" or len(layers) not in (2, 4, 6, 8, 10, 12)
+                or layers != ("F.Cu", *(f"In{i}.Cu" for i in range(1, len(layers) - 1)), "B.Cu")):
+            raise ValueError("expected a supported signal board with loaded project rules")
         arcs = driver.e.get_track_arcs()
         if arcs is None or arcs:
             raise ValueError("copper arcs unsupported or unknown")
@@ -44,10 +47,12 @@ def _inspect(board: Path, project: Path) -> BoardState:
             endpoints = tuple(sorted(((t.x1_mm, t.y1_mm), (t.x2_mm, t.y2_mm))))
             copper[names[t.net_code], "line", t.layer, t.width_mm, endpoints] += 1
         # Read the native span before the general-purpose driver applies any defaults.
+        allowed = {(driver.lm.board(a), driver.lm.board(b)) for a, b in (("F.Cu", "B.Cu"), *blind_spans)}
         for v in driver.e.get_vias():
-            if (getattr(v, "top_layer", None), getattr(v, "bottom_layer", None)) != (driver.lm.board("F.Cu"), driver.lm.board("B.Cu")):
+            span = (getattr(v, "top_layer", None), getattr(v, "bottom_layer", None))
+            if span not in allowed:
                 raise ValueError("unsupported via span")
-            copper[names[v.net_code], "via", v.x_mm, v.y_mm, v.diameter_mm, v.drill_mm] += 1
+            copper[names[v.net_code], "via", span, v.x_mm, v.y_mm, v.diameter_mm, v.drill_mm] += 1
         groups = {names[k]: count for k, count in driver.pad_groups().items() if k > 0}
         # The score truncates violation details. Recompute the complete multiset
         # on each open, keyed by stable net names rather than transient net codes.
@@ -56,10 +61,12 @@ def _inspect(board: Path, project: Path) -> BoardState:
                          for v in check["violations"])
         if check["n_violations"] != angles.total():
             raise ValueError("incomplete angle evidence")
-        return BoardState(identity, copper, groups, Counter(names[r.net_code] for r in driver.ratsnest()), angles)
+        return BoardState(identity, copper, groups, Counter(names[r.net_code] for r in driver.ratsnest()), angles, layers)
 
 
 def _check_result(before: BoardState, after: BoardState, net: str, report: dict) -> int:
+    if before.layers != after.layers:
+        raise ValueError("copper stack changed")
     if before.identity != after.identity:
         raise ValueError("engine identity changed")
     if [row["net_name"] for row in report["per_net"]] != [net]:
@@ -83,7 +90,9 @@ def _check_result(before: BoardState, after: BoardState, net: str, report: dict)
     return added.total()
 
 
-def run_workboard(board: Path, project: Path, net: str, out: Path) -> dict:
+def run_workboard(board: Path, project: Path, net: str, out: Path, *,
+                  prepared: dict | None = None, via_layer: int | None = None,
+                  blind_rule: str | None = None) -> dict:
     """Create a new private run. Only publish offline.json after reopening the saved board."""
     validate_net(net)
     if board.suffix != ".kicad_pcb" or project.suffix != ".kicad_pro":
@@ -103,22 +112,44 @@ def run_workboard(board: Path, project: Path, net: str, out: Path) -> dict:
         shutil.copyfile(src, dest)
         if file_sha256(dest) != hashes[dest.name]:
             raise ValueError("input changed while copying")
-    before = _inspect(pcb, pro)
+    spans = []
+    if prepared is not None:
+        geom = json.loads(Path(prepared["geometry"]).read_bytes())
+        names = {layer["id"]: layer["name"] for layer in geom["copper_layers"]}
+        spans = [(names[a], names[b]) for a, b in geom["rules"].get("blind_vias", {}).values()]
+    before = _inspect(pcb, pro, spans)
     if before.groups.get(net, 0) < 2 or not before.missing[net]:
         raise ValueError("target net missing or already connected")
-    # Use the parser directly to avoid pipeline.main reloading a user env file after preflight.
-    args = build_parser().parse_args([
-        "bench", str(pcb), "--pro", str(pro), "--out", str(out), "--engine", "kicad",
-        "--provider", "none", "--routing", "hops", f"--nets={net}", "--ripup-cap", "0",
-        "--no-shove-fallback", "--no-angle-repair", "--no-final-cleanup",
-    ])
-    with (out / "bench.log").open("x") as log, redirect_stdout(log):
-        if args.fn(args) != 0:
-            raise RuntimeError("routing failed")
-    report = json.loads((out / "bench_report.json").read_text())
     routed = out / "routed.kicad_pcb"
     routed_pro = routed.with_suffix(".kicad_pro")
-    after = _inspect(routed, routed_pro)
+    if prepared is not None:
+        from pcb_world.lceda.route_signal import route_prepared
+
+        from route_agent.engines.kicad.evaluator import official_score
+
+        # Only the frozen LCEDA conversion binds native layer IDs and permissions.
+        with (out / "bench.log").open("x") as log, redirect_stdout(log):
+            delta = route_prepared(dict(prepared, pcb=str(pcb), pro=str(pro)), via_layer=via_layer, blind_rule=blind_rule)
+            (pcb.parent / routed.name).rename(routed)
+            shutil.copyfile(pro, routed_pro)
+            score = official_score(str(routed), str(routed_pro))
+        targets = sorted({row["net"] for kind in ("lines", "vias") for row in delta["plan"][kind]})
+        report = {"per_net": [{"net_name": name} for name in targets], "summary": {"score": score}}
+        (out / "bench_report.json").write_text(json.dumps(report, allow_nan=False))
+    else:
+        if via_layer is not None or blind_rule is not None or len(before.layers) != 2:
+            raise ValueError("multilayer routing requires a frozen LCEDA request")
+        # Use the parser directly to avoid pipeline.main reloading a user env file after preflight.
+        args = build_parser().parse_args([
+            "bench", str(pcb), "--pro", str(pro), "--out", str(out), "--engine", "kicad",
+            "--provider", "none", "--routing", "hops", f"--nets={net}", "--ripup-cap", "0",
+            "--no-shove-fallback", "--no-angle-repair", "--no-final-cleanup",
+        ])
+        with (out / "bench.log").open("x") as log, redirect_stdout(log):
+            if args.fn(args) != 0:
+                raise RuntimeError("routing failed")
+        report = json.loads((out / "bench_report.json").read_text())
+    after = _inspect(routed, routed_pro, spans)
     added = _check_result(before, after, net, report)
     if any(file_sha256(frozen / name) != digest for name, digest in hashes.items()):
         raise ValueError("frozen inputs changed")

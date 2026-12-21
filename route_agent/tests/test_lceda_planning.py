@@ -85,6 +85,43 @@ class PlanningTests(unittest.TestCase):
         self.assertFalse(self.prepared[-1].exists())
         self.solver.assert_called_once()
 
+    def test_requested_layer_bound_to_recomputed_lines(self):
+        self.job["manualLayer"] = 15
+        self.request.write_text(json.dumps(self.job))
+        for mismatch in (None, 21, 15.0):
+            with self.assertRaisesRegex(ValueError, "manualLayer"):
+                planning.plan(self.request, self.run, via_layer=mismatch)
+        self.delta["report"]["copperLayers"] = [1, 21, 15, 2]
+        self.delta["plan"]["lines"][0]["layer"] = 15
+
+        def route(board, project, net, root, **kwargs):
+            self.assertEqual(kwargs["prepared"]["pcb"], str(board))
+            self.assertEqual(kwargs["via_layer"], 15)
+            return self.route(board, project, net, root)
+
+        self.solver.side_effect = route
+        self.assertEqual(planning.plan(self.request, self.run, via_layer=15)["status"], "planned")
+        self.assertEqual(planning.verify_plan(self.request, self.run, via_layer=15)["status"], "recomputed")
+        for other in [21, 14, True, 15.0]:
+            with self.subTest(other=other), self.assertRaises(ValueError):
+                planning.verify_plan(self.request, self.run, via_layer=other)
+        self.solver.assert_called_once()
+
+    def test_blind_rule_and_endpoint_must_match_every_via(self):
+        self.delta["report"]["copperLayers"] = [1, 21, 15, 2]
+        self.delta["plan"]["lines"][0]["layer"] = 15
+        vias = self.delta["plan"]["vias"]
+        with self.assertRaises(ValueError):
+            planning._check_layer(self.delta, 15, "TopInner2")
+        vias.append(dict(blindRule="TopInner2", layers=[1, 15]))
+        planning._check_layer(self.delta, 15, "TopInner2")
+        for bad in [dict(layers=[1, 2]), dict(blindRule="TopInner2", layers=[1, 21]),
+                    dict(blindRule="TopInner1", layers=[1, 15])]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                vias.append(bad)
+                planning._check_layer(self.delta, 15, "TopInner2")
+            vias.pop()
+
     def test_reject_forged_records_and_wrong_request(self):
         planning.plan(self.request, self.run)
         for name in ("routing/routed.kicad_pcb", "routing/routed.kicad_pro", "conversion/baseline/board.kicad_pro"):

@@ -50,6 +50,17 @@ class RequestTest(unittest.TestCase):
         self.assertEqual(data["snapshotDigest"], hashlib.sha256(self.snapshot.read_bytes()).hexdigest())
         self.assertNotIn("plan", data)
 
+    def test_manual_layer_is_explicit_and_bound_to_identity(self):
+        for layer in (15, 46):
+            self.job.write_text(json.dumps(dict(self.data, manualLayer=layer)))
+            req = load_request(self.job)
+            self.assertEqual(req.identity()["manualLayer"], layer)
+            self.assertEqual(req.preparation()["manualLayer"], layer)
+        for layer in (None, 12, 14, 47, True, 15.0, "15"):
+            self.job.write_text(json.dumps(dict(self.data, manualLayer=layer)))
+            with self.subTest(layer=layer), self.assertRaises(RequestError):
+                load_request(self.job)
+
     def test_invalid_envelope(self):
         for key, values in {
             "schemaVersion": [True, 1.0, 2, "1"],

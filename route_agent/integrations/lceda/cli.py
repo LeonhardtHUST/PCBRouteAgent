@@ -24,6 +24,8 @@ def main(argv=None) -> int:
         cmd = actions.add_parser(action, help=help_text)
         cmd.add_argument("request", type=Path)
         cmd.add_argument(flag, required=True, type=Path)
+        cmd.add_argument("--via-layer", type=int, help="require a line on this LCEDA copper ID")
+        cmd.add_argument("--blind-rule", help="require this named blind via rule with --via-layer")
     args = parser.parse_args(argv)
     try:
         if args.action == "check-request":
@@ -33,11 +35,11 @@ def main(argv=None) -> int:
         elif args.action == "plan":
             from .planning import plan
 
-            result = plan(args.request, args.out)
+            result = plan(args.request, args.out, via_layer=args.via_layer, blind_rule=args.blind_rule)
         elif args.action == "verify-plan":
             from .planning import verify_plan
 
-            result = verify_plan(args.request, args.run)
+            result = verify_plan(args.request, args.run, via_layer=args.via_layer, blind_rule=args.blind_rule)
         else:
             from .runner import run_workboard
 

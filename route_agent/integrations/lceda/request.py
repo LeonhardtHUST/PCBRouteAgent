@@ -89,9 +89,11 @@ class RoutingRequest:
     snapshot_path: Path
     snapshot_digest: str
     task_dir: Path
+    manual_layer: int | None = None
 
     def identity(self) -> dict:
-        return {"schemaVersion": 1, "runId": self.run_id, "boardUuid": self.board_uuid,
+        return {**({"manualLayer": self.manual_layer} if self.manual_layer is not None else {}),
+                "schemaVersion": 1, "runId": self.run_id, "boardUuid": self.board_uuid,
                 "nets": list(self.nets), "sourceDigest": self.source_digest, "snapshotDigest": self.snapshot_digest}
 
     def preparation(self) -> dict:
@@ -122,10 +124,13 @@ def load_request(request_path: str | Path) -> RoutingRequest:
         _regular_file(path)
         root = path.parent.resolve(strict=True)
         data = parse_object(path.read_bytes())
-        if set(data) != {"schemaVersion", "runId", "boardUuid", "nets", "sourceDigest", "sourcePath", "snapshotPath"}:
+        if set(data) - {"manualLayer"} != {"schemaVersion", "runId", "boardUuid", "nets", "sourceDigest", "sourcePath", "snapshotPath"}:
             raise RequestError("unexpected or missing request fields")
         if type(data["schemaVersion"]) is not int or data["schemaVersion"] != 1:
             raise RequestError("unsupported schemaVersion")
+        manual = data.get("manualLayer")
+        if "manualLayer" in data and (type(manual) is not int or not 15 <= manual <= 46):
+            raise RequestError("invalid manualLayer")
         nets = data["nets"]
         if not isinstance(nets, list) or len(nets) != 1:
             raise RequestError("expected one target net")
@@ -142,7 +147,7 @@ def load_request(request_path: str | Path) -> RoutingRequest:
         return RoutingRequest(
             run_id=_text(data["runId"], "runId"), board_uuid=_text(data["boardUuid"], "boardUuid"),
             nets=(net,), source_digest=digest, source_path=source, snapshot_path=snapshot,
-            snapshot_digest=hashlib.sha256(raw).hexdigest(), task_dir=root,
+            snapshot_digest=hashlib.sha256(raw).hexdigest(), task_dir=root, manual_layer=manual,
         )
     except (OSError, RuntimeError) as exc:
         raise RequestError("cannot read task inputs") from exc

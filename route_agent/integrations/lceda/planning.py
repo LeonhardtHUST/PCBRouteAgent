@@ -73,13 +73,34 @@ def _extract(task: RoutingRequest, files: dict, run: Path) -> dict:
     return delta
 
 
-def plan(request: Path, out: Path) -> dict:
+def _check_layer(delta: dict, via_layer: int | None, blind_rule: str | None) -> None:
+    if blind_rule is not None:
+        vias = delta["plan"]["vias"]
+        if (via_layer is None or not isinstance(blind_rule, str) or not blind_rule.strip() or not vias
+                or any(v.get("blindRule") != blind_rule or via_layer not in v["layers"] for v in vias)):
+            raise ValueError("requested blind via rule missing from verified route")
+    if via_layer is None:
+        return
+    layers = delta["report"].get("copperLayers", [1, 2])
+    if (type(via_layer) is not int or via_layer not in layers
+            or not any(type(t.get("layer")) is int and t["layer"] == via_layer for t in delta["plan"]["lines"])):
+        raise ValueError("requested LCEDA layer missing from verified route")
+
+
+def plan(request: Path, out: Path, *, via_layer: int | None = None, blind_rule: str | None = None) -> dict:
     """Produce only the offline portion of the controller's evidence layout."""
     task = load_request(request)
+    if task.manual_layer is not None and (type(via_layer) is not int or via_layer != task.manual_layer):
+        raise ValueError("manualLayer requires a matching via_layer")
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     files = _prepare(task, out / "conversion")
-    run_workboard(Path(files["pcb"]), Path(files["pro"]), task.nets[0], out / "routing")
+    layers = parse_object(Path(files["mapping"]).read_bytes()).get("layers", [])
+    options = {}
+    if len(layers) > 2 or via_layer is not None or blind_rule is not None:
+        options = dict(prepared=files, via_layer=via_layer, blind_rule=blind_rule)
+    run_workboard(Path(files["pcb"]), Path(files["pro"]), task.nets[0], out / "routing", **options)
     delta = _extract(task, files, out)
+    _check_layer(delta, via_layer, blind_rule)
     raw = _encode(delta)
     if load_request(request) != task:
         raise ValueError("request changed")
@@ -90,11 +111,15 @@ def plan(request: Path, out: Path) -> dict:
     return {**task.identity(), "status": "planned", "plan": delta["plan"], "report": delta["report"]}
 
 
-def verify_plan(request: Path, run: Path) -> dict:
+def verify_plan(request: Path, run: Path, *, via_layer: int | None = None, blind_rule: str | None = None) -> dict:
     """Rebuild a trusted baseline without routing or editing the existing run."""
     task = load_request(request)
+    if task.manual_layer is not None and (type(via_layer) is not int or via_layer != task.manual_layer):
+        raise ValueError("manualLayer requires a matching via_layer")
     mapping = parse_object(task_file(run, "conversion/baseline/mapping.json", ".json").read_bytes())
     identity = task.identity()
+    if mapping.get("manualLayer") != task.manual_layer:
+        raise ValueError("recorded manualLayer mismatch")
     recorded = {k: mapping[k] for k in identity if k != "snapshotDigest"}
     recorded["snapshotDigest"] = mapping["digests"]["snapshot.json"]
     if _encode(recorded) != _encode(identity):
@@ -103,6 +128,7 @@ def verify_plan(request: Path, run: Path) -> dict:
     with TemporaryDirectory() as tmp:
         fresh = _prepare(task, Path(tmp))
         delta = _extract(task, fresh, run)
+    _check_layer(delta, via_layer, blind_rule)
     if _encode(stored) != _encode(delta) or load_request(request) != task:
         raise ValueError("recorded delta or request changed")
     return {**task.identity(), "status": "recomputed", "report": delta["report"]}

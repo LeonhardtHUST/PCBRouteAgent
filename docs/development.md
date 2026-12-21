@@ -82,3 +82,16 @@ python scripts/verify.py exchange
 控制器使用随包的 `agent_entry.py`，以 `python -I` 导入本仓 `load_request` 和 `run_workboard`。控制器冻结 config，由适配器生成证据及 result.json 交接数据。独立 `plan` 命令只输出离线计划，无权代替控制器的预检与授权。对同结构的控制器 agent 目录可用 `verify-plan` 复算 delta，控制器回执和实际宿主恢复仍由 lceda-connect 核验。
 
 外部依赖按接口确认。PCBWorld-LCEDA 需含 `prepare_board`、`extract_delta`、`KiCadEngine.ipc_module_identity()` 与 agent-v1 样本。PCBWorld-Engine-LCEDA 需提供带模块身份和铜弧查询的协议 2 引擎。lceda-connect 需含 agent_entry、agent_evidence 和上述联调测试。仅完成离线检查时不能报告嘉立创宿主已验收。
+
+## 多层 LCEDA 请求
+
+对已授权目标层的 2 至 12 层偶数信号板，使用冻结请求和 PCBWorld-LCEDA 的 `route_prepared` 接口。单独的 `workboard` 缺少 LCEDA 物理层号和规则，继续限于双层。多层路径目前处理两个焊盘之间尚无走线的单网。
+
+```bash
+routeagent-lceda plan job/request.json --out job/attempt --via-layer 15
+routeagent-lceda verify-plan job/request.json --run job/attempt --via-layer 15
+```
+
+`--via-layer` 使用 LCEDA 铜层 ID，要求计划确实含有该层走线。未指定时由求解器选择直连或异面过孔。默认采用通孔。若工程定义了顶层至 15 层的 TopInner1 盲孔，可在两条命令同时增加 `--blind-rule TopInner1`。验收会按原始规则核对孔名、孔跨度及新增铜，保留已有线孔和角度检查。两个参数只约束本次调用，复算指定意图时请传入相同选项。宿主写入和最终 DRC 仍由 lceda-connect 负责。
+
+可选请求字段 `manualLayer` 只允许一个 15 至 46 的整数，用于明确指定人工布线内层。生成和复算时必须传入与该字段相同的 `--via-layer`，并由转换器检查该层确实存在且可用。单独传入 CLI 选项不会扩展自动布线范围。

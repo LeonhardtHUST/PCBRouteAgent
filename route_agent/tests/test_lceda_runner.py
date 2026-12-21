@@ -42,6 +42,7 @@ class OfflineTests(unittest.TestCase):
 
     def test_reject_drift_and_incomplete_routes(self):
         for changes in [
+            {"layers": ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")},
             {"identity": {}}, {"groups": {"A": 2, "B": 2}}, {"missing": Counter(A=1, B=1)},
             {"missing": Counter()}, {"groups": {"A": 1, "B": 1}},
             {"copper": Counter({("A", "line"): 1})}, {"copper": self.before.copper},
