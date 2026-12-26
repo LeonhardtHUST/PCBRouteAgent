@@ -1,5 +1,9 @@
 # lceda-connect 开发需求 · 接入 PCBRouteAgent 求解器
 
+## 多网控制器交接
+
+请在前一轮双内层补丁基础上审核[多网控制器补丁](patches/lceda-connect-multinet.patch)。CLI 和 MCP 支持有序 `netRoutes`，预览、确认、Agent 请求、逐网许可、增量及回执相互绑定。控制器要求一次写入、完整原铜与新增图元回读、全板飞线与 DRC 验收、独立重开和可复算回执。仅在现有严格诊断条件满足时允许诊断刷新。双层多网也执行严格的坐标序列化证明及磁盘核对。2、4、6、8、10、12 层真实三网副本全部通过写入、自动落盘、独立重开及全板零飞线、零 DRC。实机和失败归档见[多网验收记录](../../docs/lceda-multinet-acceptance.md)。
+
 ## 双内层授权与 Agent 诊断重载补丁
 
 本轮已在隔离副本完成四层、六层、八层、十层、十二层具名盲埋孔 Agent 宿主验收。双内层参数冻结、源板与快照复核、零长飞线诊断刷新、最终重开与 DRC 均已接通。标准 TS CLI 和 MCP 也提供有序双内层及三孔参数，发行清单补齐相关 Python 模块。请审核并应用[控制器补丁](patches/lceda-connect.patch)，实测与回执见[新一轮多层报告](../../docs/lceda-via-chain-acceptance.md)。原始毫米默认值与盲孔 getter 的精度差异仍按既有严格规则处理，本轮验收样板明确采用 24/12 mil 尺寸。

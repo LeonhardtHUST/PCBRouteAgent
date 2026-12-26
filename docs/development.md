@@ -48,7 +48,7 @@ routeagent-lceda workboard runs/input/board.kicad_pcb \
   --pro runs/input/board.kicad_pro --net SDA --out runs/attempt-1
 ```
 
-- **checked** 只表示 v1 请求和输入文件通过校验。字段见[交接文档](../doc/lceda/PCBRouteAgent.md)。sourceDigest 使用 .epcb2 原始字节的小写 SHA-256 十六进制值，路径相对请求文件目录。快照须为 UTF-8 JSON 对象。拒绝数字网名、多网、链接、目录逃逸和摘要变化。该入口没有解析板内 UUID 或校验宿主几何。
+- **checked** 只表示 v1 请求和输入文件通过校验。字段见[交接文档](../doc/lceda/PCBRouteAgent.md)。sourceDigest 使用 .epcb2 原始字节的小写 SHA-256 十六进制值，路径相对请求文件目录。快照须为 UTF-8 JSON 对象。拒绝数字网名、无有效逐网授权的多网请求、链接、目录逃逸和摘要变化。该入口没有解析板内 UUID 或校验宿主几何。
 - **offline** 表示已对单独提供的双层 KiCad 工作板执行无模型单网布线。输出目录必须尚不存在。输入副本、bench.log、bench_report.json、routed.kicad_pcb、routed.kicad_pro 和 offline.json 均为本机私有工件。只接受既有线孔几何保留、仅目标网新增铜、目标网布通、非目标网络飞线数量和焊盘组数不变、评分无规则及角度错误的结果。这一阶段采用严格几何比较，等价拆段也可能被拒绝。
 - **rejected** 表示运行失败。检查退出码和原因，保留失败目录排查，下次使用新目录。中途产生的工作板不表示成功。
 
@@ -148,8 +148,8 @@ python -I -B scripts/prepare_lceda_acceptance.py \
   --output runs/lceda/source-six-multinet
 ```
 
-当前联合计划使用同一工作板按序求解各网络。每步只允许新增目标铜，独立保存重开保护其他网络与已有铜，最终需通过全目标增量复算。针对实测客户端忽略小于 0.1 mil 的极短新增线，候选板内只在能够证明原铜、目标连接、角度和 DRC 保持时移除这些新增线。其他候选无法通过则整个计划拒绝。
+当前联合计划使用同一工作板按序求解各网络。每步只允许新增目标铜，独立保存重开保护其他网络与已有铜，最终需通过全目标增量复算。针对实测客户端忽略小于 0.1 mil 的极短新增线，候选板内只在能够证明原铜、目标连接、角度和 DRC 保持时移除这些新增线。异层铜锚点近重合时采用外置通孔与两面的实际扇出线，消除宿主连接歧义。候选无法通过则整个计划拒绝。参见[多网真机验收记录](lceda-multinet-acceptance.md)。
 
-已完成双层、四层、六层 Blink 派生样板的指定单网写入、自动落盘、独立重开和宿主 DRC 验收。四层与六层正式通过的 Agent 路径使用通孔。盲埋孔有单独的诊断与对照结果。参见[双层记录](lceda-host-acceptance.md)和[多层记录与复核命令](lceda-multilayer-acceptance.md)。
+2、4、6、8、10、12 层的 Blink 派生样板均已完成三网写入、原铜保护、自动落盘、独立重开及全板零飞线、零 DRC 验收。四层以上覆盖指定内层与具名盲埋孔。具体回执见[多网验收记录](lceda-multinet-acceptance.md)，历史单网对照见[双层记录](lceda-host-acceptance.md)和[多层记录](lceda-multilayer-acceptance.md)。
 
 `route_agent.integrations.lceda.host` 需要完整控制器归档和预检源文件。控制器返回 `disk-changed` 时，说明磁盘与初始文件不同且缺少完整验收。保留现场，禁止重发写入或保存。单凭工作板或独立重开后 DRC 清零无法补齐写后证据。

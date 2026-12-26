@@ -27,3 +27,5 @@ git -C "$WORLD_CHECKOUT" apply "$PATCH_DIR/PCBWorld-LCEDA-multinet.patch"
 诊断重载限于已自动落盘、经过原始写入回读与序列化核对、全部飞线只出现在新增具名孔处的允许场景。刷新与最终重开分别使用新的会话和渲染器，原始 `after.json` 与两个后续快照均纳入回放证据。
 
 多网模式新增 `netRoutes`，含 2 至 32 个目标，数组次序与 `nets` 一致。每项使用原自动布线层、`manualLayer` 或成对的 `manualLayers` 和 `viaChain`。逐网工作板检查保护既有铜及前序网络，最后一次统一复核所有目标增量。诊断刷新只有全板只剩新具名孔的零长飞线时才允许。
+
+双层多网也复用逐图元的严格坐标序列化证明，确保写入 getter 的五位坐标与四位磁盘坐标均可由冻结计划推导。写后、独立重开及回放使用已证明的磁盘几何，原始快照仍作为证据保存。详情见[多网实测记录](../../../docs/lceda-multinet-acceptance.md)。

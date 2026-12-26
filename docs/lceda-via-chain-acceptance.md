@@ -1,5 +1,7 @@
 # 嘉立创专业版 4 至 12 层 Agent 联调
 
+后续多网协议和真实工程副本验收见[嘉立创专业版多网络 Agent 联调](lceda-multinet-acceptance.md)。
+
 2026-12-26（Linux x64，专业版 4.1.128.eafc08c8）。本轮沿用 [此前的多层工程副本验收](lceda-multilayer-acceptance.md) 样板。使用 [样板生成工具](../scripts/prepare_lceda_acceptance.py) 派生五份测试输入，预布经过历史宿主回执验证的非目标网络铜线，保持原自动布线规则 `[1,2,12]`，设置精确 24/12 mil 默认孔径和相应物理层的具名孔规则。每次预览和确认后，控制器创建一份独立新工程，只处理 `LED_X`。
 
 ## 依赖和交接
