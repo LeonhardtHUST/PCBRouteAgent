@@ -1,0 +1,738 @@
+diff --git a/docs/m1.md b/docs/m1.md
+index 5333db7..9d55340 100644
+--- a/docs/m1.md
++++ b/docs/m1.md
+@@ -20,7 +20,7 @@
+
+ - `native` 调用立创的 `autoRouting`，指定 RoutingNets 并保留已有铜。按物理层序传入已启用且未锁定的信号层，不在平面层上新增走线。原生求解器内部超时可达 15 分钟。
+ - `fastroute` 从真实 PCB 导出 DSN，核对网络、规则及已有铜，求解整板后仅写入选中网络的新增图元。支持双层和多层矩形板，要求所有启用的铜层均为未锁定的信号层，使用 mil 坐标。DSN 上限 96 KiB、SES 上限 256 KiB，新增线段和过孔各不超过 1024 个。未布通、违规、无法识别的规则或不支持的铜形状会中止操作。
+-- `pcbrouteagent` 为实验性本机接口，支持 2 至 12 偶数铜层板上的单个有飞线的网络，已有铜中不能有圆弧。支持指定可写信号内层、具名盲埋孔。新增直线和过孔各最多 1024 个。叠孔和远程模型仍不支持。已在 Linux 4.1.128 上完成双层单网[真实客户端写入与重开验收](reports/2026-12-21-pcbrouteagent.md)。
++- `pcbrouteagent` 为实验性本机接口，支持 2 至 12 偶数铜层板上的 1 至 32 个有飞线的网络，已有铜中不能有圆弧。支持指定可写信号内层、具名盲埋孔。新增直线和过孔各最多 1024 个。叠孔和远程模型仍不支持。已在 Linux 4.1.128 上完成双层单网[真实客户端写入与重开验收](reports/2026-12-21-pcbrouteagent.md)。
+ - 三种引擎都要求本地文件夹中只有一个 `.eprj3` 索引，复制索引和 `pcb`、`sch`、`panel` 下的设计文件。附件及其他目录不复制。链接、压缩工程和远程工程不能直接使用。单个 PCB 容器上限 8 MiB，每类图元最多 8192 个。每个选中网络都须有待连接的飞线，网络名不得为空、重复或含逗号。
+
+ ## PCBRouteAgent 本机接口 v1
+@@ -51,13 +51,23 @@ lceda-connect routing project --project /design/amp/amp.eprj3 --root /private/ro
+ lceda-connect routing project --project /design/amp/amp.eprj3 --root /private/routes --pcb PCB_UUID --nets SDA --engine pcbrouteagent --manual-layers 15 18 --via-chain TopInner1 Inner1Inner4 TopInner4 --revision REVISION --confirm
+ ```
+
++多网请求使用随包 Agent 入口，必须同时提供有序的 `--nets A,B` 与 `--net-routes JSON`。JSON 数组的每项仅包含 `net` 以及可选的 `manualLayer`，或同时包含 `manualLayers`、`viaChain`，顺序与网络参数一致。省略内层参数时使用工程自动布线层。多网逐网授权与全局内层授权互斥。
++
++例如在六层工程中为 LED_X 授权三孔链，为 V_LED 沿用自动布线设置。
++
++```sh
++lceda-connect routing project --project /design/amp/amp.eprj3 --root /private/routes --pcb PCB_UUID --nets LED_X,V_LED --engine pcbrouteagent --net-routes '[{"net":"LED_X","manualLayers":[15,18],"viaChain":["TopInner1","Inner1Inner4","TopInner4"]},{"net":"V_LED"}]'
++```
++
++确认时继续提供相同数组和预检返回的版本摘要。MCP 使用同样的数组字段 `netRoutes`。控制器只在全部目标网工作板证据通过后派发一次累积增量，保护前置铜，逐网核对连接、内层和具名孔跨度。
++
+ 规则名称由工程提供。盲埋孔新写入如果产生新孔处的零长度飞线，控制器仅在副本已经自动落盘且证据吻合时允许诊断重开。诊断刷新和独立重开均须达到零飞线、零 DRC。
+
+ MCP 工具 `eda_route_project` 的预检参数可用 `{"project":"/design/amp/amp.eprj3","root":"/private/routes","pcb":"PCB_UUID","nets":["SDA"],"engine":"pcbrouteagent"}`。确认时加上 `revision` 和 `confirm: true`。恢复只传 `{"recover":"/private/routes/project-RUN_ID"}`，无需 Agent 环境或编辑器。
+
+-控制器在运行目录下的 `agent/` 子目录中启动 `PYTHON -I ENTRY --request request.json --result result.json`，默认超时 120 秒。入口依赖须能在 Python 隔离模式下导入。预检绑定解释器与入口文件的路径及内容摘要，依赖包版本由本机环境管理。任务目录中的文件均含设计或验证数据，请整体保留。
++控制器在运行目录下的 `agent/` 子目录中启动 `PYTHON -I ENTRY --request request.json --result result.json`，单网超时 120 秒，多网超时 600 秒。入口依赖须能在 Python 隔离模式下导入。预检绑定解释器与入口文件的路径及内容摘要，依赖包版本由本机环境管理。任务目录中的文件均含设计或验证数据，请整体保留。
+
+-- `request.json` 包含 `schemaVersion=1`、`runId`、`boardUuid`、`nets`、`sourceDigest` 以及两个相对路径 `sourcePath=source.epcb2`、`snapshotPath=snapshot.json`。摘要按文件原始字节计算 SHA-256。原始宿主采样另存为 `host.json`，`snapshot.json` 为转换器所需的 mil 快照。未指定内层时，独立的 `config.json` 内容为 `{"engine":"kicad","provider":"none","shoveFallback":false,"ripupCap":0,"angleRepair":false,"finalCleanup":false}`。单内层授权在请求和配置中绑定 `manualLayer`，双内层授权在两者中同时绑定 `manualLayers` 和 `viaChain`。
++- `request.json` 包含 `schemaVersion=1`、`runId`、`boardUuid`、`nets`、`sourceDigest` 以及两个相对路径 `sourcePath=source.epcb2`、`snapshotPath=snapshot.json`。摘要按文件原始字节计算 SHA-256。原始宿主采样另存为 `host.json`，`snapshot.json` 为转换器所需的 mil 快照。未指定内层时，独立的 `config.json` 内容为 `{"engine":"kicad","provider":"none","shoveFallback":false,"ripupCap":0,"angleRepair":false,"finalCleanup":false}`。单内层授权在请求和配置中绑定 `manualLayer`，双内层授权在两者中同时绑定 `manualLayers` 和 `viaChain`。多网请求以有序 `netRoutes` 绑定逐网授权，离线报告与审计均提供逐网 `perNet` 连接计数。
+ - 成功时进程以 0 退出，`result.json` 不超过 2 MiB，回显任务身份和已提供的显式内层授权字段，另附 `snapshotDigest`、`config`、 `status="planned"`、`plan` 和 `evidence`。未成功时使用 `status="rejected"` 并说明原因，不得附带计划。控制器对非成功结果停止写入。
+ - `evidence` 含非空构建标识 `build`，以及均为 `true` 的 `connected`、`noNewDrc`、`reconciled`。`evidence.files` 将 `before.json`、`after.json`、`rules.kicad_pro` 三个文件名分别映射到其 SHA-256 小写十六进制摘要。各文件不超过 16 MiB，规则文件须为非空 JSON 对象。
+ - 随包入口会在 `conversion/baseline` 和 `routing` 保留实际 KiCad 工作板及规则，离线恢复会根据 `delta.json`、`routing/offline.json` 重验文件摘要、构建身份、目标连通和 DRC 差异。
+diff --git a/integrations/pcbworld-m1/agent_entry.py b/integrations/pcbworld-m1/agent_entry.py
+index 20d38d0..133c82c 100644
+--- a/integrations/pcbworld-m1/agent_entry.py
++++ b/integrations/pcbworld-m1/agent_entry.py
+@@ -19,6 +19,29 @@ def publish(path, raw):
+         stream.write(raw)
+
+
++def verify_multi_reports(nets, routes, report, audit):
++    """Check the same fully connected target set in both offline reports."""
++    per_net = audit.get("perNet")
++    if (encode(report.get("nets")) != encode(list(nets)) or "net" in report
++            or encode(report.get("netRoutes")) != encode(routes) or encode(audit.get("netRoutes")) != encode(routes)
++            or type(per_net) is not dict or set(per_net) != set(nets)
++            or encode(report.get("perNet")) != encode(per_net)):
++        raise ValueError("multi-net work set mismatch")
++    for net in nets:
++        row = per_net[net]
++        if type(row) is not dict or row.keys() != {"airwires", "padGroups"}:
++            raise ValueError("multi-net evidence fields")
++        for key, minimum, final in (("airwires", 1, 0), ("padGroups", 2, 1)):
++            counts = row[key]
++            if type(counts) is not list or len(counts) != 2 or any(type(v) is not int for v in counts):
++                raise ValueError("multi-net connectivity counts")
++            if counts[0] < minimum or counts[1] != final:
++                raise ValueError("multi-net incomplete connection")
++    for key in ("airwires", "padGroups"):
++        if encode(audit[key]) != encode([sum(row[key][i] for row in per_net.values()) for i in (0, 1)]):
++            raise ValueError("multi-net aggregate connectivity mismatch")
++
++
+ def solve(request_path, load_request, prepare_board, run_workboard, extract_delta):
+     task = load_request(request_path)
+     root = task.task_dir
+@@ -48,6 +71,14 @@ def solve(request_path, load_request, prepare_board, run_workboard, extract_delt
+             raise ValueError("invalid manual chain configuration")
+         manual = dict(manualLayers=layers, viaChain=chain)
+         config.update(manual)
++    multi = len(task.nets) > 1
++    if multi:
++        routes = task.preparation().get("netRoutes")
++        if (manual or "viaLayer" in supplied or "blindRule" in supplied or routes is None
++                or encode(routes) != encode(supplied.get("netRoutes"))):
++            raise ValueError("multi-net configuration mismatch")
++        manual = dict(netRoutes=routes)
++        config.update(manual)
+     if "blindRule" in supplied:
+         if "viaLayer" not in supplied or type(supplied["blindRule"]) is not str:
+             raise ValueError("invalid blind via rule")
+@@ -69,20 +100,27 @@ def solve(request_path, load_request, prepare_board, run_workboard, extract_delt
+         options = dict(prepared=board, via_chain=config["viaChain"])
+     if "blindRule" in config:
+         options["blind_rule"] = config["blindRule"]
+-    report = run_workboard(Path(board["pcb"]), Path(board["pro"]), task.nets[0], out, **options)
++    if multi:
++        options = dict(prepared=board)
++    report = run_workboard(Path(board["pcb"]), Path(board["pro"]), task.nets if multi else task.nets[0], out, **options)
+     routed = out / "routed.kicad_pcb"
+     baseline = Path(board["baseline"])
+     rules = baseline.with_suffix(".kicad_pro")
+     result = extract_delta(baseline, routed, board["mapping"], list(task.nets))
+     audit, plan = result["report"], result["plan"]
+-    if manual and (any(encode(audit.get(k)) != encode(v) for k, v in manual.items()) or not audit.get("template")):
++    if multi:
++        verify_multi_reports(task.nets, config["netRoutes"], report, audit)
++    if manual and any(encode(audit.get(k)) != encode(v) for k, v in manual.items()):
+         raise ValueError("unverified manual layer")
++    explicitly_authorized = manual and (not multi or any(len(route) > 1 for route in config["netRoutes"]))
++    if explicitly_authorized and not audit.get("template"):
++        raise ValueError("unverified manual layer template")
+     if "viaChain" in config and encode(report.get("viaChain")) != encode(config["viaChain"]):
+         raise ValueError("unverified via chain")
+     if "template" in audit or "hostDigest" in audit:
+         if not audit.get("template") or audit.get("hostDigest") != host_digest or digest(host) != host_digest:
+             raise ValueError("agent host rules changed")
+-    if not (report["status"] == "offline" and report["net"] == task.nets[0]
++    if not (report["status"] == "offline" and (multi or report["net"] == task.nets[0])
+             and report["added"] == len(plan["lines"]) + len(plan["vias"]) > 0
+             and report["runtime"] == audit["engine"] and audit["engine"]["cpp_hash"]
+             and report["inputs"][baseline.name] == audit["baselineDigest"] == digest(baseline)
+@@ -91,7 +129,7 @@ def solve(request_path, load_request, prepare_board, run_workboard, extract_delt
+             and report["projectDigest"] == digest(routed.with_suffix(".kicad_pro"))
+             and audit["sourceDigest"] == task.source_digest and audit["snapshotDigest"] == task.snapshot_digest
+             and audit["airwires"][0] > 0 and audit["airwires"][1] == 0
+-            and audit["padGroups"][0] > 1 and audit["padGroups"][1] == 1
++            and audit["padGroups"][0] > len(task.nets) and audit["padGroups"][1] == len(task.nets)
+             and audit["drcCounts"][1] <= audit["drcCounts"][0]):
+         raise ValueError("agent and board verification disagree")
+
+diff --git a/integrations/pcbworld-m1/agent_evidence.py b/integrations/pcbworld-m1/agent_evidence.py
+index 2bd0c34..76f03bd 100644
+--- a/integrations/pcbworld-m1/agent_evidence.py
++++ b/integrations/pcbworld-m1/agent_evidence.py
+@@ -6,6 +6,7 @@ import agent_zones
+ import math
+
+ import agent_snapshot
++from agent_entry import verify_multi_reports
+ import doctor
+ import user_verify
+ from preview import require
+@@ -45,12 +46,18 @@ def read(path, limit):
+
+ def inputs(req, base, original):
+     require(req["engine"] == "pcbrouteagent" and not req.get("stacked")
+-            and len(req["nets"]) == 1 and req["files"][req["board"]] == digest(original)
++            and 1 <= len(req["nets"]) <= 32 and req["files"][req["board"]] == digest(original)
+             and req["agent"]["config"] == CONFIG, "agent scope")
+     stack = user_verify.agent_stack(base)
+     if agent_zones.zones(base, stack):
+         require(req["agent"]["bundled"] is True, "frozen copper requires the bundled agent")
+     config = CONFIG.copy()
++    if len(req["nets"]) > 1 or "netRoutes" in req:
++        require("netRoutes" in req and req["agent"].get("bundled") is True
++                and not any(key in req for key in ("manualLayer", "viaLayer", "blindRule", "manualLayers", "viaChain")),
++                "agent multi-net scope")
++        user_verify.authorize_net_routes(base, stack, req["nets"], req["netRoutes"])
++        config["netRoutes"] = req["netRoutes"]
+     if "manualLayers" in req or "viaChain" in req:
+         require("manualLayers" in req and "viaChain" in req and req["agent"]["bundled"] is True
+                 and not any(key in req for key in ("manualLayer", "viaLayer", "blindRule")),
+@@ -77,7 +84,7 @@ def inputs(req, base, original):
+     request = dict(schemaVersion=1, runId=req["run"], boardUuid=req["pcb"], nets=req["nets"],
+                    sourceDigest=digest(original),
+                    sourcePath="source.epcb2", snapshotPath="snapshot.json")
+-    for field in ("manualLayer", "manualLayers", "viaChain"):
++    for field in ("manualLayer", "manualLayers", "viaChain", "netRoutes"):
+         if field in req:
+             request[field] = req[field]
+     return {"request.json": encode(request), "source.epcb2": original, "snapshot.json": snapshot,
+@@ -163,14 +170,18 @@ def workboards(job, request, plan, evidence, engine, auto_layers, zones, planes)
+     if "template" in audit or "hostDigest" in audit:
+         require(audit.get("template") and audit.get("hostDigest") == digest(read(job / "host.json", 64 << 20))
+                 == digest(read(folder / "host.json", 64 << 20)), "agent host rules changed")
++    multi = len(request["nets"]) > 1
++    if multi:
++        verify_multi_reports(request["nets"], request["netRoutes"], report, audit)
++        require(encode(audit.get("autoLayers")) == encode(auto_layers), "agent automatic layers audit")
+     if "sha256" in engine:
+         require(all(engine[k] == audit["engine"][k] for k in ("cpp_hash", "sha256")), "agent engine changed")
+-    require(encode(result["plan"]) == encode(plan) and report["net"] == request["nets"][0]
++    require(encode(result["plan"]) == encode(plan) and (multi or report["net"] == request["nets"][0])
+             and report["status"] == "offline" and report["runtime"] == audit["engine"]
+             and audit["engine"]["cpp_hash"] == evidence["build"]
+             and audit["sourceDigest"] == request["sourceDigest"]
+             and audit["snapshotDigest"] == request["snapshotDigest"]
+-            and audit["airwires"][1] == 0 and audit["padGroups"][1] == 1
++            and audit["airwires"][1] == 0 and audit["padGroups"][1] == len(request["nets"])
+             and audit["drcCounts"][1] <= audit["drcCounts"][0], "agent audit")
+     require(audit["baselineDigest"] == report["inputs"]["board.kicad_pcb"]
+             == digest(read(folder / "board.kicad_pcb", 64 << 20))
+@@ -207,12 +218,16 @@ def validate(run, req, base, original):
+     stack = user_verify.agent_stack(base)
+     spans = user_verify.blind_rules(base, stack)
+     options = dict(stack=stack, rules=spans)
++    multi = "netRoutes" in req
+     allowed = user_verify.agent_layers(base, stack, req.get("manualLayer"), manual_layers=req.get("manualLayers"))
+     before = copper(decode(files["before.json"]), **options)
+     after = copper(decode(files["after.json"]), **options)
+     added = copper(plan, req["nets"], **options)
+     used = {line["layer"] for line in plan["lines"]}
+-    require(used <= allowed and ("viaLayer" not in req or req["viaLayer"] in used), "agent routing layer")
++    if multi:
++        user_verify.verify_net_routes(base, stack, req["nets"], plan, req["netRoutes"])
++    else:
++        require(used <= allowed and ("viaLayer" not in req or req["viaLayer"] in used), "agent routing layer")
+     if "manualLayers" in req:
+         user_verify.verify_chain_plan(base, stack, plan, req["manualLayers"], req["viaChain"])
+     if "blindRule" in req:
+@@ -228,6 +243,9 @@ def validate(run, req, base, original):
+         auto = user_verify.agent_layers(base, stack)
+         receipt.update(manualLayers=req["manualLayers"], viaChain=req["viaChain"],
+                        autoRouterLayers=[i for i in stack if i in auto])
++    if multi:
++        auto = user_verify.agent_layers(base, stack)
++        receipt.update(netRoutes=req["netRoutes"], autoRouterLayers=[i for i in stack if i in auto])
+     if req["agent"]["bundled"]:
+         receipt["workboards"] = workboards(job, request, plan, evidence, req["agent"]["engine"],
+                                            receipt.get("autoRouterLayers"), agent_zones.zones(base, stack),
+diff --git a/integrations/pcbworld-m1/project_route.py b/integrations/pcbworld-m1/project_route.py
+index 7fd78c6..2663409 100644
+--- a/integrations/pcbworld-m1/project_route.py
++++ b/integrations/pcbworld-m1/project_route.py
+@@ -348,7 +348,8 @@ def replay(run, request):
+         agent_baseline(original, base, request)
+         agent_evidence.replay(run, request, base, original, plan)
+         user_verify.verify_agent_plan(base, request["nets"], plan, manual=request.get("manualLayer"),
+-                                      manual_layers=request.get("manualLayers"), via_chain=request.get("viaChain"))
++                                      manual_layers=request.get("manualLayers"), via_chain=request.get("viaChain"),
++                                      net_routes=request.get("netRoutes"))
+     elif plan is not None:
+         # Reparse the archived solve without executing the binary or following
+         # the absolute path stored by FastRoute on the originating machine.
+@@ -488,7 +489,8 @@ def _run_claimed(args, report, run, req, files, assess_drc):
+         report["reason"] = "solver-rejected"
+         plan = agent_solver.solve(run, req, base, original)
+         user_verify.verify_agent_plan(base, nets, plan, manual=req.get("manualLayer"),
+-                                      manual_layers=req.get("manualLayers"), via_chain=req.get("viaChain"))
++                                      manual_layers=req.get("manualLayers"), via_chain=req.get("viaChain"),
++                                      net_routes=req.get("netRoutes"))
+         require(load(run, "request") == req and load(run, "claim") == revision(req)
+                 and read(run / "original.epcb2") == original and load(run, "base") == base,
+                 "agent input drift")
+@@ -640,8 +642,8 @@ def start(args, report, pins):
+                indexDigest=stable_index(files[args.project.name], args.pcb))
+     if args.engine == "pcbrouteagent":
+         from integrations.lceda_agent.host_acceptance import _disk_primitives, parse_container
+-        require(len(nets) == 1 and not nets[0].isdecimal() and not getattr(args, "stacked", False)
+-                and not getattr(args, "solver", None), "agent mode")
++        require(1 <= len(nets) <= 32 and all(not net.isdecimal() for net in nets)
++                and not getattr(args, "stacked", False) and not getattr(args, "solver", None), "agent mode")
+         parsed = parse_container(files[board].decode())
+         inner = [body for (typ, uid, kind, _), body in parsed.records.items()
+                  if (typ, uid, kind) == ("PCB", args.pcb, "LAYER")
+@@ -669,9 +671,23 @@ def start(args, report, pins):
+                     and len(chain) == 3 and len(set(chain)) == 3
+                     and all(s and s.strip() == s and s.isprintable() for s in chain), "agent chain options")
+             req.update(manualLayers=layers, viaChain=chain)
++        net_routes = getattr(args, "net_routes", None)
++        if net_routes is not None or len(nets) > 1:
++            require(net_routes is not None and len(net_routes.encode("utf-8")) <= 65536
++                    and not any(k in req for k in ("viaLayer", "manualLayer", "blindRule", "manualLayers", "viaChain")),
++                    "agent multi-net options")
++            # decode rejects duplicate object keys at every depth. Keep the order
++            # of the authorization array in the preview revision.
++            routes = agent_evidence.decode(('{"netRoutes":' + net_routes + '}').encode("utf-8"))
++            require(routes.keys() == {"netRoutes"}, "agent net routes")
++            writable = {r["layerId"] for r in inner if r["layerType"] == "SIGNAL" and r["locked"] is False}
++            user_verify.validate_net_routes(nets, routes["netRoutes"], writable)
++            req.update(netRoutes=routes["netRoutes"])
+         report["reason"] = "agent-installation"
+-        req["agent"] = agent_solver.identity(args.agent_python, args.agent_entry)
+-        require("manualLayers" not in req or req["agent"]["bundled"], "agent chain requires bundled entry")
++        req["agent"] = (agent_solver.identity(args.agent_python, args.agent_entry, 600)
++                        if len(nets) > 1 else agent_solver.identity(args.agent_python, args.agent_entry))
++        require(not ({"manualLayers", "netRoutes"} & req.keys()) or req["agent"]["bundled"],
++                "agent explicit routing requires bundled entry")
+     if getattr(args, "stacked", False):
+         req["stacked"] = True
+         report["stacked"] = True
+@@ -703,6 +719,7 @@ def main():
+     parser.add_argument("--manual-layer", type=int)
+     parser.add_argument("--manual-layers", type=int, nargs=2, metavar=("ENTRY", "EXIT"))
+     parser.add_argument("--via-chain", nargs=3, metavar=("ENTRY", "BURIED", "EXIT"))
++    parser.add_argument("--net-routes", metavar="JSON")
+     parser.add_argument("--stacked", action="store_true")
+     parser.add_argument("--confirm", action="store_true")
+     args = parser.parse_args()
+@@ -717,7 +734,7 @@ def main():
+             if args.engine != "pcbrouteagent":
+                 require(not (args.agent_python or args.agent_entry) and args.via_layer is None
+                         and args.blind_rule is None and args.manual_layer is None
+-                        and args.manual_layers is None and args.via_chain is None, "agent mode")
++                        and args.manual_layers is None and args.via_chain is None and args.net_routes is None, "agent mode")
+             if args.staggered_from:
+                 require(args.root and args.exe and not any((args.project, args.solver, args.recover,
+                         args.nets, args.pcb, args.engine, args.stacked)) and args.confirm == (args.revision is not None)
+diff --git a/integrations/pcbworld-m1/test_agent_entry.py b/integrations/pcbworld-m1/test_agent_entry.py
+index 233ef56..912b62b 100644
+--- a/integrations/pcbworld-m1/test_agent_entry.py
++++ b/integrations/pcbworld-m1/test_agent_entry.py
+@@ -77,6 +77,45 @@ class EntryTest(unittest.TestCase):
+         with self.assertRaises(ValueError):
+             entry.solve(*self.args)
+
++    def test_multi_net_requires_exact_connectivity_counts_and_intent(self):
++        nets = ("SDA", "SCL")
++        routes = [{"net": "SDA"}, {"net": "SCL"}]
++        per_net = {net: dict(airwires=[1, 0], padGroups=[2, 1]) for net in nets}
++        self.task.nets = nets
++        self.task.preparation.return_value["netRoutes"] = routes
++        (self.root / "config.json").write_bytes(entry.encode(CONFIG | dict(netRoutes=routes)))
++        self.audit.update(netRoutes=routes, perNet=per_net, padGroups=[4, 2], airwires=[2, 0])
++        run = self.args[3].return_value
++        del run["net"]
++        run.update(nets=list(nets), netRoutes=routes, perNet=per_net, added=2)
++        self.plan["lines"].append(dict(self.plan["lines"][0], net="SCL", y1=10, y2=10))
++        for key, bad in (("nets", list(nets)[::-1]), ("netRoutes", routes[::-1]),
++                         ("perNet", {"SDA": per_net["SDA"]}), ("net", "SDA")):
++            good = run.get(key)
++            run[key] = bad
++            with self.subTest(key=key), self.assertRaises(ValueError):
++                entry.solve(*self.args)
++            if key == "net":
++                del run[key]
++            else:
++                run[key] = good
++        for key, bad in (("airwires", [3, 0]), ("padGroups", [4, 1]),
++                         ("netRoutes", routes[::-1])):
++            good = self.audit[key]
++            self.audit[key] = bad
++            with self.assertRaises(ValueError):
++                entry.solve(*self.args)
++            self.audit[key] = good
++        per_net["SCL"]["padGroups"][1] = 2
++        with self.assertRaisesRegex(ValueError, "incomplete"):
++            entry.solve(*self.args)
++        per_net["SCL"]["padGroups"][1] = 1
++        result = entry.solve(*self.args)
++        self.assertEqual(result["netRoutes"], routes)
++        self.assertEqual(result["nets"], list(nets))
++        self.assertEqual(self.args[3].call_args.args[2], nets)
++        self.assertEqual(self.args[3].call_args.kwargs.keys(), {"prepared"})
++
+     def test_chain_binds_frozen_request_and_audit(self):
+         chain = ["Top", "Core", "Exit"]
+         intent = dict(manualLayers=[16, 18], viaChain=chain)
+diff --git a/integrations/pcbworld-m1/test_agent_multilayer.py b/integrations/pcbworld-m1/test_agent_multilayer.py
+index 41d5b17..9e5c2db 100644
+--- a/integrations/pcbworld-m1/test_agent_multilayer.py
++++ b/integrations/pcbworld-m1/test_agent_multilayer.py
+@@ -193,6 +193,27 @@ class AgentLayerTests(unittest.TestCase):
+         for i, row in enumerate(plan["lines"]):
+             row.update(x1=i*10, x2=(i+1)*10)
+         verify_chain_plan(self.base, stack, plan, layers, chain)
++        from user_verify import verify_net_routes
++        mixed = deepcopy(plan)
++        mixed["lines"].append(dict(net="OUT", layer=1, width=5, x1=0, x2=10, y1=50, y2=50))
++        routes = [dict(net="DATA+", manualLayers=layers, viaChain=chain), dict(net="OUT")]
++        multi = dict(req, nets=["DATA+", "OUT"], netRoutes=routes)
++        del multi["manualLayers"], multi["viaChain"]
++        job = agent_evidence.inputs(multi, self.base, b"src")
++        for file in ("request.json", "config.json"):
++            self.assertEqual(json.loads(job[file])["netRoutes"], routes)
++        verify_net_routes(self.base, stack, multi["nets"], mixed, routes)
++        for bad_routes in (routes[::-1], [routes[0]], routes + [routes[0]], [routes[0], dict(net="OUT", manualLayer=True)]):
++            with self.assertRaises(ValueError):
++                agent_evidence.inputs(dict(multi, netRoutes=bad_routes), self.base, b"src")
++        for invalid in (dict(manualLayer=16), dict(agent=dict(config=agent_evidence.CONFIG, bundled=False))):
++            with self.assertRaises(ValueError):
++                agent_evidence.inputs(dict(multi, **invalid), self.base, b"src")
++        mixed["lines"][-1]["layer"] = 16
++        with self.assertRaisesRegex(ValueError, "routing layer"):
++            verify_net_routes(self.base, stack, multi["nets"], mixed, routes)
++        routes[-1]["manualLayer"] = 16
++        verify_net_routes(self.base, stack, multi["nets"], mixed, routes)
+         for mutate in (
+             lambda p: p["vias"][1].update(x=10),
+             lambda p: p["vias"][1].update(layers=[16, 17]),
+diff --git a/integrations/pcbworld-m1/user_verify.py b/integrations/pcbworld-m1/user_verify.py
+index ac1e6f3..1fe1f19 100644
+--- a/integrations/pcbworld-m1/user_verify.py
++++ b/integrations/pcbworld-m1/user_verify.py
+@@ -381,14 +381,70 @@ def verify_chain_plan(base, stack, plan, manual_layers, via_chain):
+         require(finish in visited and visited == edges.keys(), "agent via chain disconnected")
+
+
+-def verify_agent_plan(base, nets, plan, *, manual=None, manual_layers=None, via_chain=None):
++def validate_net_routes(nets, routes, writable=None):
++    """Validate the ordered per-net authorization at both preview and replay."""
++    require(type(nets) is list and 2 <= len(nets) <= 32
++            and all(type(n) is str and n and n.strip() == n and n.isprintable()
++                    and not n.isdecimal() and "," not in n for n in nets)
++            and len(set(nets)) == len(nets) and type(routes) is list and len(routes) == len(nets), "agent net routes")
++    for net, route in zip(nets, routes, strict=True):
++        require(type(route) is dict and route.get("net") == net and route.keys() in
++                ({"net"}, {"net", "manualLayer"}, {"net", "manualLayers", "viaChain"}), "agent net route")
++        layers = [route["manualLayer"]] if "manualLayer" in route else route.get("manualLayers", [])
++        require(type(layers) is list
++                and len(layers) == (2 if "manualLayers" in route else 1 if "manualLayer" in route else 0)
++                and all(type(i) is int and 15 <= i <= 46 for i in layers)
++                and len(set(layers)) == len(layers)
++                and (writable is None or set(layers) <= writable), "agent net route layers")
++        if "viaChain" in route:
++            chain = route["viaChain"]
++            require(type(chain) is list and len(chain) == 3
++                    and all(type(s) is str and s and s.strip() == s and s.isprintable() for s in chain)
++                    and len(set(chain)) == 3, "agent net route chain")
++
++
++def authorize_net_routes(base, stack, nets, routes):
++    validate_net_routes(nets, routes)
++    for route in routes:
++        if "viaChain" in route:
++            chain_rules(base, stack, route["manualLayers"], route["viaChain"])
++        else:
++            agent_layers(base, stack, route.get("manualLayer"))
++
++
++def verify_net_routes(base, stack, nets, plan, routes):
++    """Check every route against its own layer permissions and named via chain."""
++    authorize_net_routes(base, stack, nets, routes)
++    require({row["net"] for kind in ("lines", "vias") for row in plan[kind]} == set(nets), "agent route targets")
++    rules = blind_rules(base, stack)
++    for route in routes:
++        net = route["net"]
++        allowed = agent_layers(base, stack, route.get("manualLayer"), manual_layers=route.get("manualLayers"))
++        part = {kind: [row for row in plan[kind] if row["net"] == net] for kind in ("lines", "vias")}
++        require(all(line["layer"] in allowed for line in part["lines"]), "agent routing layer")
++        require("manualLayer" not in route or any(line["layer"] == route["manualLayer"]
++                for line in part["lines"]), "missing manual layer")
++        require(all("blindRule" not in v or (v["blindRule"] in rules
++                    and {rules[v["blindRule"]][0], rules[v["blindRule"]][-1]} <= allowed)
++                    for v in part["vias"]), "agent net route via endpoint")
++        if "viaChain" in route:
++            verify_chain_plan(base, stack, part, route["manualLayers"], route["viaChain"])
++
++
++def verify_agent_plan(base, nets, plan, *, manual=None, manual_layers=None, via_chain=None, net_routes=None):
+     """Validate the additive v1 subset against the frozen editor snapshot."""
+     from integrations.lceda_agent import acceptance
+     from agent_geometry import check_contacts
+     from user_solver import default_rule
+
+-    require(isinstance(nets, (tuple, list)) and len(nets) == 1
+-            and nets[0] in {r[0] for r in ratlines(base)}, "agent target without ratlines")
++    require(isinstance(nets, (tuple, list)) and bool(nets)
++            and len(nets) == len(set(nets)) and set(nets) <= {r[0] for r in ratlines(base)},
++            "agent target without ratlines")
++    if net_routes is None:
++        require(len(nets) == 1, "multi-net agent requires per-net routes")
++    else:
++        require(manual is None and manual_layers is None and via_chain is None, "mixed agent route options")
++        validate_net_routes(list(nets), net_routes)
+     stack = agent_stack(base)
+     before = acceptance._snapshot(_geometry(base), "base")
+     require(before.full_layers and set(before.copper_layers) == set(stack) and before.full_rules,
+@@ -401,12 +457,18 @@ def verify_agent_plan(base, nets, plan, *, manual=None, manual_layers=None, via_
+         require(all(type(row["Layer"]) is int and 3 <= row["Layer"] <= 11 for row in state[kind]),
+                 "unsupported agent copper graphic")
+     require(set(plan) == {"unit", "lines", "vias"}, "agent plan")
+-    allowed = agent_layers(base, stack, manual, manual_layers=manual_layers)
+-    require((manual_layers is None) == (via_chain is None), "agent chain configuration")
+-    if manual_layers is not None:
+-        verify_chain_plan(base, stack, plan, manual_layers, via_chain)
+-    require(manual is None or any(line["layer"] == manual for line in plan["lines"]), "missing manual layer")
+-    require(all(line["layer"] in allowed for line in plan["lines"]), "agent routing layer")
++    if net_routes is not None:
++        verify_net_routes(base, stack, list(nets), plan, net_routes)
++        # Per-net authorization was checked above. Use all writable layers here to
++        # collect every route in the same geometry inventory for cross-net checks.
++        allowed = _writable(base)
++    else:
++        allowed = agent_layers(base, stack, manual, manual_layers=manual_layers)
++        require((manual_layers is None) == (via_chain is None), "agent chain configuration")
++        if manual_layers is not None:
++            verify_chain_plan(base, stack, plan, manual_layers, via_chain)
++        require(manual is None or any(line["layer"] == manual for line in plan["lines"]), "missing manual layer")
++        require(all(line["layer"] in allowed for line in plan["lines"]), "agent routing layer")
+     if len(stack) > 2:
+         rules = blind_rules(base, stack)
+         planned = _multilayer_geometry(plan["lines"], plan["vias"], stack, rules,
+diff --git a/src/commands/m1.ts b/src/commands/m1.ts
+index 53ec4f9..8c9f462 100644
+--- a/src/commands/m1.ts
++++ b/src/commands/m1.ts
+@@ -11,14 +11,15 @@ const help = `PCB 副本自动布线验收
+     [--stacked] [--revision SHA256 --confirm]
+     [--via-layer ID | --manual-layer ID] [--blind-rule NAME]
+     [--manual-layers ENTRY_ID EXIT_ID --via-chain ENTRY_RULE BURIED_RULE EXIT_RULE]
++    [--net-routes JSON]
+   lceda-connect routing project --staggered-from STACK_RUN_DIR --root DIR [--revision SHA256 --confirm]
+   lceda-connect routing project --recover RUN_DIR
+ project 默认离线预检并生成清单。确认后仅对新副本布线、DRC、保存并重开。结果未知时只用 --recover 核查。
+ --stacked 在预检和确认时都需指定，仅用于 8 至 16 层偶数层板的二阶叠孔试布。保留编辑器孔距报错，待人工复核。
+ --staggered-from 指向同轴叠孔待复核运行目录，沿用原布线结果生成独立错孔副本。保持孔距规则启用，重开后零飞线、零 DRC 才通过。
+ 请配置 LCEDA_PRO_EXE、LCEDA_ROUTING_COLLECTOR，使用 FastRoute 还需配置 LCEDA_ROUTING_SOLVER。
+-pcbrouteagent 支持 2 至 12 偶数铜层单网，需配置 LCEDA_ROUTING_AGENT_PYTHON 和 LCEDA_ROUTING_AGENT_ENTRY。
+-内层及具名盲埋孔参数仅限 pcbrouteagent，在预检与确认时均需提供。单内层与双内层参数不能混用。
++pcbrouteagent 支持 2 至 12 偶数铜层，1 至 32 个网，需配置 LCEDA_ROUTING_AGENT_PYTHON 和 LCEDA_ROUTING_AGENT_ENTRY。
++内层及具名盲埋孔参数仅限 pcbrouteagent，在预检与确认时均需提供。单内层与双内层参数不能混用。多网需 --net-routes 按 --nets 顺序逐网授权，与全局内层参数互斥。
+
+ PCBWorld 的 Blink 固定样例（copper-route）
+   lceda-connect routing prepare --root DIR    离线生成五文件模板，拒绝覆盖
+diff --git a/src/commands/projectRoute.ts b/src/commands/projectRoute.ts
+index d8912f5..820719e 100644
+--- a/src/commands/projectRoute.ts
++++ b/src/commands/projectRoute.ts
+@@ -39,6 +39,30 @@ const agentIntent = {
+     .optional()
+     .describe("按路径顺序指定入口盲孔、埋孔、出口盲孔规则，与 manualLayers 同时提供"),
+ };
++const multiNet = z
++  .string()
++  .min(1)
++  .refine((n) => n === n.trim() && !/[\p{Cc},]/u.test(n) && !/^\p{Nd}+$/u.test(n));
++const netRoutes = z
++  .array(
++    z
++      .strictObject({
++        net: multiNet,
++        manualLayer: agentIntent.manualLayer,
++        manualLayers: agentIntent.manualLayers,
++        viaChain: agentIntent.viaChain,
++      })
++      .refine(({ manualLayer, manualLayers, viaChain }) =>
++        manualLayer !== undefined
++          ? manualLayers === undefined && viaChain === undefined
++          : (manualLayers === undefined) === (viaChain === undefined),
++      ),
++  )
++  .min(2)
++  .max(32)
++  .refine((routes) => new Set(routes.map((route) => route.net)).size === routes.length)
++  .optional()
++  .describe("按 nets 顺序逐网指定授权内层及三孔规则；未指定内层时沿用自动布线规则");
+ const liveFields = {
+   project: local.refine((p) => p.endsWith(".eprj3")).describe("源文件夹工程的 .eprj3 索引绝对路径"),
+   root: local.describe("工程目录之外的私有输出目录绝对路径"),
+@@ -62,8 +86,9 @@ const liveFields = {
+     .describe("二阶五段叠孔，仅生成待复核副本，保留编辑器孔距报错"),
+   engine: z
+     .enum(["native", "fastroute", "pcbrouteagent"])
+-    .describe("立创原生、FastRoute 或 PCBRouteAgent（2 至 12 偶数铜层单网）"),
++    .describe("立创原生、FastRoute 或 PCBRouteAgent（2 至 12 偶数铜层，1 至 32 个网）"),
+   ...agentIntent,
++  netRoutes,
+ };
+ const confirmation = {
+   revision: revision.optional().describe("预检返回的单次版本摘要，确认时必填"),
+@@ -80,19 +105,34 @@ const live = z
+   .refine(paired)
+   .refine(
+     ({ engine, nets, stacked }) =>
+-      engine !== "pcbrouteagent" || (nets.length === 1 && !/^\p{Nd}+$/u.test(nets[0]!) && !stacked),
++      engine !== "pcbrouteagent" ||
++      (nets.length >= 1 &&
++        nets.length <= 32 &&
++        nets.every((n) => !/^\p{Nd}+$/u.test(n)) &&
++        !stacked),
+   )
+-  .refine(({ engine, viaLayer, manualLayer, blindRule, manualLayers, viaChain }) => {
+-    const single = viaLayer !== undefined || manualLayer !== undefined || blindRule !== undefined;
+-    const chain = manualLayers !== undefined || viaChain !== undefined;
+-    if (!single && !chain) return true;
+-    if (engine !== "pcbrouteagent") return false;
+-    if (chain) return !single && manualLayers !== undefined && viaChain !== undefined;
+-    return (
+-      (viaLayer === undefined || manualLayer === undefined || viaLayer === manualLayer) &&
+-      (blindRule === undefined || viaLayer !== undefined || manualLayer !== undefined)
+-    );
+-  });
++  .refine(
++    ({ engine, nets, netRoutes, viaLayer, manualLayer, blindRule, manualLayers, viaChain }) => {
++      const single = viaLayer !== undefined || manualLayer !== undefined || blindRule !== undefined;
++      const chain = manualLayers !== undefined || viaChain !== undefined;
++      if (engine !== "pcbrouteagent") return !single && !chain && netRoutes === undefined;
++      if (nets.length > 1)
++        return (
++          !single &&
++          !chain &&
++          netRoutes !== undefined &&
++          netRoutes.length === nets.length &&
++          netRoutes.every((route, i) => route.net === nets[i])
++        );
++      if (netRoutes !== undefined) return false;
++      if (!single && !chain) return true;
++      if (chain) return !single && manualLayers !== undefined && viaChain !== undefined;
++      return (
++        (viaLayer === undefined || manualLayer === undefined || viaLayer === manualLayer) &&
++        (blindRule === undefined || viaLayer !== undefined || manualLayer !== undefined)
++      );
++    },
++  );
+ const staggeredFrom = local
+   .refine((p) => /^project-[a-f0-9]{32}$/u.test(path.basename(p)))
+   .describe("已有同轴叠孔待复核运行目录的绝对路径。仅与 root 和确认参数合用，生成独立错孔副本");
+@@ -146,7 +186,7 @@ function matchesRequest(req: Request, value: z.infer<typeof report>) {
+   if (value.staggered && value.stacked) return false;
+   if (
+     value.engine === "pcbrouteagent" &&
+-    (value.staggered || value.stacked || (value.nets && value.nets.length !== 1))
++    (value.staggered || value.stacked || (value.nets && value.nets.length > 32))
+   )
+     return false;
+   if (value.summary?.staggeredColumns !== undefined && !value.staggered) return false;
+@@ -294,6 +334,7 @@ export async function runProjectRoute(req: Request, env: NodeJS.ProcessEnv, sign
+         if (req.manualLayers !== undefined)
+           args.push("--manual-layers", ...req.manualLayers.map(String));
+         if (req.viaChain !== undefined) args.push("--via-chain", ...req.viaChain);
++        if (req.netRoutes !== undefined) args.push("--net-routes", JSON.stringify(req.netRoutes));
+       }
+     }
+     if (req.confirm === true && req.revision) args.push("--revision", req.revision, "--confirm");
+@@ -331,6 +372,7 @@ export async function projectRouteCli(args: string[], io: Io, env: NodeJS.Proces
+     "--blind-rule": "blindRule",
+     "--manual-layers": "manualLayers",
+     "--via-chain": "viaChain",
++    "--net-routes": "netRoutes",
+   };
+   for (let i = 0; i < args.length; i++) {
+     const flag = args[i];
+@@ -353,6 +395,13 @@ export async function projectRouteCli(args: string[], io: Io, env: NodeJS.Proces
+         if (values.some((value) => !/^[1-9][0-9]?$/u.test(value))) return invalid();
+         const layers = values.map(Number);
+         input[key] = key === "manualLayers" ? layers : layers[0];
++      } else if (key === "netRoutes") {
++        if (Buffer.byteLength(values[0], "utf8") > 65536) return invalid();
++        try {
++          input[key] = JSON.parse(values[0]);
++        } catch {
++          return invalid();
++        }
+       } else {
+         input[key] =
+           key === "nets" ? values[0].split(",") : key === "viaChain" ? values : values[0];
+diff --git a/src/eda/mcpTools.ts b/src/eda/mcpTools.ts
+index c14760a..6bdd10d 100644
+--- a/src/eda/mcpTools.ts
++++ b/src/eda/mcpTools.ts
+@@ -352,8 +352,9 @@ export const edaRouteProjectTool = defineTool({
+   description:
+     "对本地 .eprj3 工程的新副本按网络自动布线。先传 project、root、pcb、nets 和 engine 离线预检并生成清单。" +
+     "仅在用户明确授权该工程、网络和引擎后，附上预检 revision 和 confirm=true，在新副本执行布线、DRC、保存和重开。" +
+-    "pcbrouteagent 支持 2 至 12 偶数铜层单网。viaLayer 指定自动布线层，manualLayer 显式授权单内层，可附带 blindRule。" +
++    "pcbrouteagent 支持 2 至 12 偶数铜层，1 至 32 个网。viaLayer 指定自动布线层，manualLayer 显式授权单内层，可附带 blindRule。" +
+     "manualLayers 和 viaChain 同时指定双内层与入口盲孔、埋孔、出口盲孔规则。双内层参数要求随包 Agent 入口，与单内层参数互斥。所有内层参数均须在预检和确认一致提供，不能与 stacked 合用。" +
++    "多个 Agent 目标网必须使用 netRoutes 按 nets 顺序逐网提供授权，每项含 net 及可选 manualLayer 或 manualLayers 和 viaChain。未指定内层时沿用自动布线规则，不能混用全局内层参数。" +
+     "stacked=true 将新增通孔拆为五段同轴叠孔，保留编辑器孔距报错，结果必须人工复核。" +
+     "改用错孔时，只传已有同轴叠孔待复核运行目录 staggeredFrom 和输出目录 root 预检，授权后再附 revision 和 confirm=true。生成独立副本，保持孔距规则启用，重开后零飞线、零 DRC 才通过。" +
+     "原工程不写入。结果未知时只传 recover 核查，禁止重试。程序和求解器路径由服务端配置。",
+diff --git a/tests/project-route.test.ts b/tests/project-route.test.ts
+index 076b48e..d66f35d 100644
+--- a/tests/project-route.test.ts
++++ b/tests/project-route.test.ts
+@@ -403,7 +403,7 @@ test.each(["CLI", "MCP"])("%s Agent 单网预检、确认与离线恢复", async
+   expect(recoveryArgs).not.toContain("--agent-entry");
+ });
+
+-test("Agent 拒绝多网、叠孔、工具传入的路径与不完整的服务配置", async () => {
++test("Agent 拒绝未授权多网、叠孔、工具传入的路径与不完整的服务配置", async () => {
+   for (const extra of [
+     { nets: input.nets },
+     { nets: ["012"] },
+@@ -550,3 +550,74 @@ test("Agent 内层选项拒绝冲突、遗漏、非法层号及命令选项注
+   ).toBe(2);
+   expect(exec).not.toHaveBeenCalled();
+ });
++
++test.each(["CLI", "MCP"])("%s 多网逐网授权绑定预检与确认，恢复仅传目录", async (mode) => {
++  const multi = {
++    ...agent,
++    nets: ["GND", "LED_X", "V_LED"],
++    netRoutes: [
++      { net: "GND" },
++      { net: "LED_X", manualLayers: [15, 18], viaChain: ["Top", "Core", "Exit"] },
++      { net: "V_LED", manualLayer: 16 },
++    ],
++  };
++  const args = [
++    ...argv.slice(0, -3),
++    multi.nets.join(","),
++    "--engine",
++    multi.engine,
++    "--net-routes",
++    JSON.stringify(multi.netRoutes),
++  ];
++  const io = createMemoryIo();
++  const recover = path.join(input.root, preview.run);
++  for (const [params, command, result] of [
++    [multi, args, preview],
++    [
++      { ...multi, revision: preview.revision, confirm: true },
++      [...args, "--revision", preview.revision, "--confirm"],
++      success,
++    ],
++    [{ recover }, ["project", "--recover", recover], success],
++  ] as const) {
++    reply({ ...result, engine: multi.engine, nets: multi.nets });
++    const config = "recover" in params ? env : agentEnv;
++    if (mode === "CLI") expect(await runM1Command([...command], io, config)).toBe(0);
++    else await edaRouteProjectTool.run(params, { env: config, cfg });
++  }
++  const [pre, confirmed, recovery] = exec.mock.calls.map((call) => call[1]);
++  expect(pre.slice(-2)).toEqual(["--net-routes", JSON.stringify(multi.netRoutes)]);
++  expect(confirmed).toEqual([...pre, "--revision", preview.revision, "--confirm"]);
++  expect(recovery).not.toContain("--net-routes");
++});
++
++test("多网配置拒绝缺失、乱序、未知字段、类型错误和混合授权", async () => {
++  const routes = [
++    { net: "GND" },
++    { net: "LED_X", manualLayers: [15, 18], viaChain: ["Top", "Core", "Exit"] },
++  ];
++  const multi = { ...agent, nets: ["GND", "LED_X"], netRoutes: routes };
++  for (const changes of [
++    { netRoutes: routes.slice(0, 1) },
++    { netRoutes: routes.slice().reverse() },
++    { netRoutes: [routes[0], routes[0]] },
++    { netRoutes: [routes[0], { ...routes[1], manualLayer: 16 }] },
++    { netRoutes: [routes[0], { ...routes[1], viaChain: ["Top", "Top", "Exit"] }] },
++    { netRoutes: [routes[0], { ...routes[1], manualLayers: [15, 15] }] },
++    { netRoutes: [routes[0], { ...routes[1], manualLayers: [15, true] }] },
++    { netRoutes: [routes[0], { ...routes[1], layer: 15 }] },
++    { engine: "native" },
++    { manualLayer: 16 },
++    { stacked: true },
++    { nets: ["GND"] },
++  ]) {
++    await expect(
++      edaRouteProjectTool.run({ ...multi, ...changes }, { env: agentEnv, cfg }),
++    ).rejects.toMatchObject({ code: "INVALID_ROUTING_REQUEST" });
++  }
++  const args = [...argv.slice(0, -3), multi.nets.join(","), "--engine", agent.engine];
++  for (const raw of ["{", "null", "[]", JSON.stringify(routes.slice().reverse())]) {
++    expect(await runM1Command([...args, "--net-routes", raw], createMemoryIo(), agentEnv)).toBe(2);
++  }
++  expect(exec).not.toHaveBeenCalled();
++});

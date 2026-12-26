@@ -137,6 +137,19 @@ python -I -B -m route_agent.integrations.lceda.chain_entry \
 
 ## 真实工程副本复核
 
+多网工作使用 [两组跨仓补丁](../doc/lceda/patches/README.md)，冻结请求的 `netRoutes` 与 `nets` 顺序一致。将多网请求交给原有 `plan`、`verify-plan` 命令，它们从内含的逐网设置读取布线意图。控制器 CLI 的 `--net-routes` 传递 JSON 数组，例子针对六层的三网样板。
+
+```bash
+routes='[{"net":"GND"},{"net":"LED_X","manualLayers":[15,18],"viaChain":["TopInner1","Inner1Inner4","TopInner4"]},{"net":"V_LED","manualLayer":16}]'
+# 在 routing project 预览和确认时传相同参数
+# --nets GND,LED_X,V_LED --net-routes "$routes"
+python -I -B scripts/prepare_lceda_acceptance.py \
+  --connect-root "$LCEDA_CONNECT_ROOT" --layers 6 --multinet --all-targets \
+  --output runs/lceda/source-six-multinet
+```
+
+当前联合计划使用同一工作板按序求解各网络。每步只允许新增目标铜，独立保存重开保护其他网络与已有铜，最终需通过全目标增量复算。针对实测客户端忽略小于 0.1 mil 的极短新增线，候选板内只在能够证明原铜、目标连接、角度和 DRC 保持时移除这些新增线。其他候选无法通过则整个计划拒绝。
+
 已完成双层、四层、六层 Blink 派生样板的指定单网写入、自动落盘、独立重开和宿主 DRC 验收。四层与六层正式通过的 Agent 路径使用通孔。盲埋孔有单独的诊断与对照结果。参见[双层记录](lceda-host-acceptance.md)和[多层记录与复核命令](lceda-multilayer-acceptance.md)。
 
 `route_agent.integrations.lceda.host` 需要完整控制器归档和预检源文件。控制器返回 `disk-changed` 时，说明磁盘与初始文件不同且缺少完整验收。保留现场，禁止重发写入或保存。单凭工作板或独立重开后 DRC 清零无法补齐写后证据。

@@ -1,0 +1,501 @@
+--- a/pcb_world/lceda/agent.py
++++ b/pcb_world/lceda/agent.py
+@@ -238,6 +238,103 @@
+     return a
+
+
++
++def _net_routes(settings, nets):
++    """Validate ordered per-net intent. A legacy single-net request has no netRoutes."""
++    if (not isinstance(nets, list) or not 1 <= len(nets) <= 32
++            or any(not isinstance(net, str) or not net or net.strip() != net or not net.isprintable()
++                   for net in nets) or len(set(nets)) != len(nets)):
++        raise ValueError("expected distinct target nets")
++    if "netRoutes" not in settings:
++        if len(nets) != 1:
++            raise ValueError("multiple targets require netRoutes")
++        return None
++    if len(nets) < 2 or {"manualLayer", "manualLayers", "viaChain"} & settings.keys():
++        raise ValueError("netRoutes requires multiple nets and cannot mix global authorization")
++    routes = settings["netRoutes"]
++    allowed = ({"net"}, {"net", "manualLayer"}, {"net", "manualLayers", "viaChain"})
++    if (not isinstance(routes, list) or len(routes) != len(nets)
++            or any(not isinstance(route, dict) or set(route) not in allowed or route["net"] != net
++                   for net, route in zip(nets, routes, strict=True))):
++        raise ValueError("netRoutes must match the ordered target nets")
++    for route in routes:
++        if "manualLayer" in route and type(route["manualLayer"]) is not int:
++            raise ValueError("invalid per-net manualLayer")
++        if "manualLayers" in route:
++            inner, chain = route["manualLayers"], route["viaChain"]
++            if (not isinstance(inner, list) or len(inner) != 2 or any(type(layer) is not int for layer in inner)
++                    or inner[0] == inner[1] or not isinstance(chain, list) or len(chain) != 3
++                    or any(not isinstance(name, str) or not name or name.strip() != name or not name.isprintable()
++                           for name in chain) or len(set(chain)) != 3):
++                raise ValueError("invalid per-net manual via chain")
++    return routes
++
++
++def routing_geometry(geom, net):
++    """A disposable view with the exact authorization of one requested network."""
++    if "netRoutes" not in geom:
++        return geom
++    matches = [route for route in geom["netRoutes"] if route["net"] == net]
++    if len(matches) != 1 or any(key in geom for key in ("manualLayer", "manualLayers", "viaChain")):
++        raise ValueError("missing per-net route or mixed global authorization")
++    route = matches[0]
++    rules = geom["rules"]
++    ids = [row["id"] for row in geom["copper_layers"]]
++    auto = rules["auto_layers"]
++    if auto != rules.get("routing_layers") or any(type(layer) is not int for layer in auto):
++        raise ValueError("frozen automatic routing layers changed")
++    copy = {**geom, "rules": dict(rules)}
++    copy.pop("netRoutes")
++    copy.update({key: value for key, value in route.items() if key != "net"})
++    if "manualLayer" in route:
++        layer = route["manualLayer"]
++        if (type(layer) is not int or "template" not in rules or layer not in ids[1:-1]
++                or layer in rules.get("plane_layers", [])):
++            raise ValueError("manual routing requires an active inner signal layer")
++        copy["rules"]["routing_layers"] = [1, layer, 2]
++    else:
++        sequence = _manual_chain(route, geom, net)
++        if sequence is not None:
++            copy["rules"]["routing_layers"] = [layer for layer in ids if layer in {1, 2, *sequence[1:3]}]
++    if not set(copy["rules"]["routing_layers"]) <= set(ids) - set(rules.get("plane_layers", [])):
++        raise ValueError("unexpected per-net layer authorization")
++    return copy
++
++
++def _bind_net_routes(meta, geom, nets):
++    routes = _net_routes(meta, nets)
++    if geom.get("netRoutes") != routes or ("netRoutes" in geom) != (routes is not None):
++        raise ValueError("per-net route evidence mismatch")
++    if routes is not None:
++        if any(key in geom for key in ("manualLayer", "manualLayers", "viaChain")):
++            raise ValueError("per-net and global authorization conflict")
++        for net in nets:
++            routing_geometry(geom, net)
++    return routes
++
++
++def _check_net_routes(geom, plan, routes):
++    """Enforce each net's own source layers and geometry, not a union of permissions."""
++    for route in routes:
++        net = route["net"]
++        view = routing_geometry(geom, net)
++        subset = {kind: [item for item in plan[kind] if item["net"] == net] for kind in ("lines", "vias")}
++        if not subset["lines"] and not subset["vias"]:
++            raise ValueError("missing net in routed delta")
++        rules = view["rules"]
++        allowed = rules["routing_layers"]
++        if (any(line["layer"] not in allowed for line in subset["lines"])
++                or any(not set(via["layers"]) <= set(allowed) for via in subset["vias"])):
++            raise ValueError("net delta exceeds layer authorization")
++        if "template" in rules:
++            verify_plan_rules(rules, subset)
++        if "manualLayer" in route and not any(line["layer"] == route["manualLayer"] for line in subset["lines"]):
++            raise ValueError("per-net manual layer missing from route")
++        sequence = _manual_chain(route, view, net)
++        if sequence is not None:
++            _manual_chain_plan(view, subset, sequence)
++
++
+ def prepare_board(request, output_dir):
+     """Accept a request.json path or a dict with taskDir. Create an isolated work copy."""
+     if isinstance(request, dict):
+@@ -250,11 +347,11 @@
+     if not isinstance(request, dict):
+         raise ValueError("invalid request object")
+     nets = request.get("nets")
++    routes = _net_routes(request, nets)
+     if (type(request.get("schemaVersion")) is not int or request["schemaVersion"] != 1
+-            or not isinstance(nets, list) or len(nets) != 1
+             or not all(isinstance(s, str) and s and s.strip() == s and s.isprintable() for s in (
+-                nets[0], request.get("runId"), request.get("boardUuid"), request.get("sourceDigest")))):
+-        raise ValueError("expected complete v1 single-net request")
++                request.get("runId"), request.get("boardUuid"), request.get("sourceDigest")))):
++        raise ValueError("expected complete v1 routing request")
+     source = _input(root, request.get("sourcePath"), ".epcb2")
+     snapshot = _input(root, request.get("snapshotPath"), ".json")
+     out = Path(output_dir).resolve()
+@@ -268,7 +365,7 @@
+     if "snapshotDigest" in request and request["snapshotDigest"] != _digest(ref):
+         raise ValueError("snapshot digest mismatch")
+     project = load_strict(frozen, request["boardUuid"], request["sourceDigest"])
+-    if nets[0] not in project.nets:
++    if not set(nets) <= set(project.nets):
+         raise ValueError("unknown target net")
+     template = bool(project.main.by_type.get("RULE_TEMPLATE"))
+     result = convert(frozen, base, strip_copper=False, source_id=request["sourceDigest"],
+@@ -282,6 +379,13 @@
+         raise ValueError("unexpected converter layer mapping")
+     host, reference, extra = _host_reference(root, base, request, project, geom["rules"])
+     _snapshot(host, request, geom)
++    if routes is not None:
++        rules = geom["rules"]
++        auto = rules.get("routing_layers", [row["id"] for row in geom["copper_layers"]])
++        rules["routing_layers"] = list(auto)
++        rules["auto_layers"] = list(auto)
++        geom["netRoutes"] = routes
++        _bind_net_routes(request, geom, nets)
+     sequence = _manual_chain(request, geom, nets[0])
+     if sequence is not None:
+         rules = geom["rules"]
+@@ -314,7 +418,7 @@
+     before = read_board(board, pro, geom, nets, baseline=True)
+     _save(base / "readback.json", before)
+     mapping = {k: request[k] for k in ("schemaVersion", "runId", "boardUuid", "nets", "sourceDigest")}
+-    for key in ("manualLayer", "manualLayers", "viaChain"):
++    for key in ("manualLayer", "manualLayers", "viaChain", "netRoutes"):
+         if key in geom:
+             mapping[key] = geom[key]
+     mapping.update(engine=before["engine"], layers=geom["copper_layers"], stats=result["stats"],
+@@ -334,7 +438,7 @@
+     """Reopen both files under frozen rules and return only a verified nonempty delta."""
+     base, routed = Path(baseline).resolve(), Path(routed).resolve()
+     meta = _load(mapping)
+-    if (not isinstance(nets, (list, tuple)) or list(nets) != meta["nets"] or len(nets) != 1
++    if (not isinstance(nets, (list, tuple)) or list(nets) != meta["nets"]
+             or meta["schemaVersion"] != 1 or base.name != "board.kicad_pcb"
+             or not isinstance(meta["layers"], list)):
+         raise ValueError("mapping identity mismatch")
+@@ -353,6 +457,7 @@
+     if ("manualLayer" in meta or "manualLayer" in geom) and (
+             type(meta.get("manualLayer")) is not int or meta["manualLayer"] != geom.get("manualLayer")):
+         raise ValueError("manual layer evidence mismatch")
++    routes = _bind_net_routes(meta, geom, list(nets))
+     sequence = _bind_manual_chain(meta, geom, nets[0])
+     digests = meta["digests"]
+     reference = base.parent / "snapshot.json"
+@@ -386,7 +491,8 @@
+         if before["angles"] != after["angles"]:
+             raise ValueError("routing angle violations changed")
+         delta["report"]["angleCounts"] = [len(before["angles"]), len(after["angles"])]
+-        verify_plan_rules(geom["rules"], delta["plan"])
++        if routes is None:
++            verify_plan_rules(geom["rules"], delta["plan"])
+         if "manualLayer" in geom:
+             layer = geom["manualLayer"]
+             if not any(line["layer"] == layer for line in delta["plan"]["lines"]):
+@@ -398,7 +504,15 @@
+                                    autoLayers=geom["rules"]["auto_layers"])
+         delta["report"].update(hostDigest=digests.get("host.json", digests["snapshot.json"]),
+                                template=geom["rules"]["template"], selection=geom["rules"]["selection"])
+-    if delta["report"]["empty"] or after["airwires"] or after["padGroups"] != 1:
++    if routes is not None:
++        _check_net_routes(geom, delta["plan"], routes)
++        if any(after["targetNets"][net] != [1, 0] for net in nets):
++            raise ValueError("unconnected target in per-net result")
++        delta["report"].update(netRoutes=routes, autoLayers=geom["rules"]["auto_layers"],
++                               perNet={net: {"padGroups": [before["targetNets"][net][0], after["targetNets"][net][0]],
++                                             "airwires": [before["targetNets"][net][1], after["targetNets"][net][1]]}
++                                       for net in nets})
++    if delta["report"]["empty"] or after["airwires"] or after["padGroups"] != len(nets):
+         raise ValueError("empty delta or unconnected target")
+     if before["otherNets"] != after["otherNets"]:
+         raise ValueError("non-target connectivity changed")
+--- a/pcb_world/lceda/delta.py
++++ b/pcb_world/lceda/delta.py
+@@ -102,9 +102,10 @@
+
+ def compare_copper(before: dict, after: dict, nets: list[str], *, copper_layers=(1, 2), blind_vias=None) -> dict:
+     """Return a deterministic append-only plan. Empty deltas are self-tests only."""
+-    if (not isinstance(nets, (tuple, list)) or len(nets) != 1
+-            or not isinstance(nets[0], str) or not nets[0].strip()):
+-        raise ValueError("v1 requires one target net")
++    if (not isinstance(nets, (tuple, list)) or not nets
++            or any(not isinstance(net, str) or not net or net.strip() != net or not net.isprintable() for net in nets)
++            or len(nets) != len(set(nets))):
++        raise ValueError("v1 requires distinct target nets")
+     layers = {v: k for k, v in layer_map(copper_layers).items()}
+     rules = {(1, 2): ""}
+     for name, pair in (blind_vias or {}).items():
+@@ -121,7 +122,7 @@
+     for additions in (lines, vias):
+         if additions.total() > 1024:
+             raise ValueError("more than 1024 additions of one kind")
+-        if any(item[0] != nets[0] for item in additions):
++        if any(item[0] not in nets for item in additions):
+             raise ValueError("non-target copper added")
+         if any(count > 1 for count in additions.values()):
+             raise ValueError("duplicate copper added")
+--- a/pcb_world/lceda/readback.py
++++ b/pcb_world/lceda/readback.py
+@@ -104,12 +104,18 @@
+         if baseline and not compare_copper(source_copper(geom), copper, nets, copper_layers=ids,
+                                            blind_vias=geom["rules"].get("blind_vias"))["report"]["empty"]:
+             raise ValueError("engine added copper during conversion")
+-        code = next(k for k, name in names.items() if name == nets[0])
++        target_codes = {name: code for code, name in names.items() if name in nets}
++        if target_codes.keys() != set(nets):
++            raise ValueError("missing target net")
+         pad_groups = engine.get_pad_groups()
+         airwires = Counter(edge.net_code for edge in engine.get_ratsnest())
+-        others = {name: [pad_groups.get(k, 0), airwires[k]] for k, name in names.items() if k != code}
+-        groups, unrouted = pad_groups.get(code, 0), airwires[code]
+-        if baseline and (not unrouted or groups < 2):
++        targets = {name: [pad_groups.get(code, 0), airwires[code]]
++                   for name, code in target_codes.items()}
++        others = {name: [pad_groups.get(code, 0), airwires[code]]
++                  for code, name in names.items() if name not in target_codes}
++        groups = sum(group for group, _ in targets.values())
++        unrouted = sum(wires for _, wires in targets.values())
++        if baseline and any(not wires or group < 2 for group, wires in targets.values()):
+             raise ValueError("target requires a baseline airwire between pad groups")
+         # UUIDs may be assigned afresh when loading a converter-produced board.
+         violations = sorted((v.error_code, v.severity, v.layer, _nm(v.x_mm), _nm(v.y_mm),
+@@ -122,7 +128,10 @@
+                             for v in check["violations"])
+             if len(angles) != check["n_violations"]:
+                 raise ValueError("incomplete angle evidence")
+-        return dict(engine=identity, copper=copper, angles=angles, padGroups=groups, airwires=unrouted,
+-                    otherNets=others, violations=violations)
++        result = dict(engine=identity, copper=copper, angles=angles, padGroups=groups, airwires=unrouted,
++                      otherNets=others, violations=violations)
++        if "netRoutes" in geom:
++            result["targetNets"] = targets
++        return result
+     finally:
+         engine.close()
+--- a/pcb_world/lceda/route_signal.py
++++ b/pcb_world/lceda/route_signal.py
+@@ -6,7 +6,7 @@
+ from contextlib import closing
+ from pathlib import Path
+
+-from .agent import _bind_manual_chain, _load, _save, extract_delta, prepare_board
++from .agent import _bind_manual_chain, _load, _manual_chain, _save, extract_delta, prepare_board, routing_geometry
+ from .blind import restrict_candidate, via_span
+
+
+@@ -59,15 +59,8 @@
+                           blind_rule=blind_rule, via_chain=via_chain)
+
+
+-def route_prepared(files, *, via_layer=None, blind_rule=None, via_chain=None):
+-    """Route the isolated work copy returned by prepare_board."""
+-    from pcb_world.core import action
+-    from pcb_world.engine.kicad_engine import KiCadEngine
+-
+-    mapping = _load(files["mapping"])
+-    nets = mapping["nets"]
+-    geom = _load(files["geometry"])
+-    authorized = _bind_manual_chain(mapping, geom, nets[0])
++def _route_options(geom, net, via_layer, blind_rule, via_chain):
++    authorized = _manual_chain(geom, geom, net)
+     if authorized is not None:
+         if (via_layer is not None or blind_rule is not None
+                 or (via_chain is not None and (not isinstance(via_chain, (tuple, list))
+@@ -78,7 +71,20 @@
+         if via_layer is not None and via_layer != geom["manualLayer"]:
+             raise ValueError("via_layer conflicts with explicit manualLayer")
+         via_layer = geom["manualLayer"]
+-    a, b, path = _path(geom, nets[0], via_layer)
++    return authorized, via_layer, blind_rule, via_chain
++
++
++def route_one(board, project, geom, net, *, via_layer=None, blind_rule=None, via_chain=None, out=None):
++    """Route one two-pad net in a private cumulative board, returning a new candidate path.
++
++    Verify the cumulative result separately with extract_delta. Never modify the input.
++    """
++    from pcb_world.core import action
++    from pcb_world.engine.kicad_engine import KiCadEngine
++
++    geom = routing_geometry(geom, net)
++    authorized, via_layer, blind_rule, via_chain = _route_options(geom, net, via_layer, blind_rule, via_chain)
++    a, b, path = _path(geom, net, via_layer)
+     if via_chain is not None:
+         if (via_layer is not None or blind_rule is not None or not isinstance(via_chain, (list, tuple))
+                 or len(via_chain) != 3 or a["layer"] not in (1, 2) or b["layer"] not in (1, 2)):
+@@ -102,11 +108,21 @@
+         layers = [geom["copper_layers"][i - 1]["id"] for i in path]
+         if len(path) < 2 or any({x, y} != set(span) for x, y in zip(layers, layers[1:])):
+             raise ValueError("requested blind via span does not match layer transitions")
+-    candidate = Path(files["pcb"]).with_name("candidate.kicad_pcb")
+-    with closing(KiCadEngine.for_board_file(files["pcb"], files["pro"])) as engine:
++    if board is None or project is None:
++        raise ValueError("missing workboard or project")
++    candidate = Path(out) if out is not None else Path(board).with_name("candidate.kicad_pcb")
++    if candidate.exists() or candidate.is_symlink() or candidate.resolve() == Path(board).resolve():
++        raise ValueError("expected a new candidate board")
++    with closing(KiCadEngine.for_board_file(str(board), str(project))) as engine:
+         engine.build_connectivity()
+-        for code, name in engine.get_net_names().items():
+-            if name != nets[0]:
++        names = engine.get_net_names()
++        codes = [code for code, name in names.items() if name == net]
++        if (len(codes) != 1 or engine.get_pad_groups().get(codes[0]) != 2
++                or any(item.net_code == codes[0] for kind in (engine.get_tracks(), engine.get_vias())
++                       for item in kind)):
++            raise ValueError("expected two disconnected pads and no existing target copper in cumulative board")
++        for code, name in names.items():
++            if name != net:
+                 engine.lock_net(code)
+         x, y = a["x"], a["y"]
+         landings = _landings(a, b, path, geom["rules"])
+@@ -131,12 +147,27 @@
+             restrict_candidate(candidate, [identifier], geom, rule)
+     elif blind_rule is not None:
+         restrict_candidate(candidate, new_vias, geom, blind_rule)
++    return candidate
++
++
++def route_prepared(files, *, via_layer=None, blind_rule=None, via_chain=None):
++    """Single-net compatibility entry. Multi-net callers route their cumulative workboard."""
++    mapping = _load(files["mapping"])
++    nets = mapping["nets"]
++    if len(nets) != 1 or "netRoutes" in mapping:
++        raise ValueError("route_prepared supports a single-net request")
++    geom = _load(files["geometry"])
++    _bind_manual_chain(mapping, geom, nets[0])
++    _, via_layer, blind_rule, via_chain = _route_options(geom, nets[0], via_layer, blind_rule, via_chain)
++    candidate = route_one(files.get("pcb"), files.get("pro"), geom, nets[0],
++                          via_layer=via_layer, blind_rule=blind_rule, via_chain=via_chain)
+     result = extract_delta(files["baseline"], candidate, files["mapping"], nets)
+     if via_layer is not None and not any(t["layer"] == via_layer for t in result["plan"]["lines"]):
+         raise ValueError("requested layer missing from route")
+     if via_chain is not None:
+         used = {line["layer"] for line in result["plan"]["lines"]}
+-        if not set(sequence) <= used or len(result["plan"]["vias"]) != 3:
++        expected = {layer for name in via_chain for layer in via_span(geom["rules"], name)}
++        if not expected <= used or len(result["plan"]["vias"]) != 3:
+             raise ValueError("incomplete blind and buried route")
+     candidate.rename(candidate.with_name("routed.kicad_pcb"))
+     for key in ("plan", "report"):
+--- /dev/null
++++ b/tests/lceda/test_multinet_agent.py
+@@ -0,0 +1,132 @@
++"""Frozen ordered multi-net handoff and cumulative copper protection."""
++import hashlib
++import json
++import os
++from pathlib import Path
++import shutil
++
++import pytest
++
++from pcb_world.lceda import extract_delta, prepare_board
++from pcb_world.lceda.agent import _bind_net_routes, _check_net_routes, _net_routes, routing_geometry
++from pcb_world.lceda.delta import compare_copper
++from pcb_world.lceda.route_signal import route_one
++
++FIXTURE = Path(__file__).parent / "fixtures" / "agent-v1"
++NETS = ["SDA", "SCL"]
++ROUTES = [{"net": net} for net in NETS]
++
++
++@pytest.mark.parametrize("settings", [
++    {},
++    {"netRoutes": ROUTES[::-1]},
++    {"netRoutes": ROUTES[:1]},
++    {"netRoutes": [{"net": "SDA"}, {"net": "SDA"}]},
++    {"netRoutes": [{"net": "SDA", "manualLayer": True}, ROUTES[1]]},
++    {"netRoutes": [{"net": "SDA", "manualLayers": [15, 16]}, ROUTES[1]]},
++    {"netRoutes": [{"net": "SDA", "manualLayers": [15, True], "viaChain": ["a", "b", "c"]}, ROUTES[1]]},
++    {"netRoutes": [{"net": "SDA", "manualLayers": [15, 16], "viaChain": ["a", "a", "c"]}, ROUTES[1]]},
++    {"netRoutes": ROUTES, "manualLayer": 15},
++])
++def test_per_net_request_rejects_mixed_or_unbound_intent(settings):
++    with pytest.raises(ValueError):
++        _net_routes(settings, NETS)
++
++
++def test_net_authorization_is_not_union():
++    routes = [{"net": "SDA"}, {"net": "SCL", "manualLayer": 16}]
++    geom = dict(copper_layers=[dict(id=i) for i in (1, 15, 16, 2)], lines=[], vias=[], pads=[],
++                rules=dict(template="fixture", routing_layers=[1, 2], auto_layers=[1, 2],
++                           track_widths=[{}], min_track_width_mm=0.15, max_track_width_mm=0.16),
++                netRoutes=routes)
++    assert _bind_net_routes(dict(netRoutes=routes), geom, NETS) == routes
++    assert routing_geometry(geom, "SDA")["rules"]["routing_layers"] == [1, 2]
++    assert routing_geometry(geom, "SCL")["rules"]["routing_layers"] == [1, 16, 2]
++    assert geom["rules"]["routing_layers"] == [1, 2]
++    wrong = dict(lines=[dict(net="SDA", width=6, layer=16)],
++                 vias=[dict(net="SCL", layers=[1, 2])])
++    with pytest.raises(ValueError, match="exceeds layer authorization"):
++        _check_net_routes(geom, wrong, routes)
++    with pytest.raises(ValueError, match="evidence mismatch"):
++        _bind_net_routes(dict(netRoutes=routes[::-1]), geom, NETS[::-1])
++
++
++def test_multinet_copper_preserves_existing_and_excludes_other_net():
++    original = dict(net="GND", layer="F.Cu", width=0.15,
++                    startX=0, startY=0, endX=1, endY=0)
++    first = dict(original, net="SDA", startY=1, endY=1)
++    second = dict(original, net="SCL", startY=2, endY=2)
++    before = dict(units="mm", vias=[], lines=[original])
++    after = dict(before, lines=[original, first, second])
++    delta = compare_copper(before, after, NETS)
++    assert [line["net"] for line in delta["plan"]["lines"]] == sorted(NETS)
++    assert delta["report"]["protected"] == {"lines": 1, "vias": 0}
++    for lines, message in (([first, second], "protected"),
++                           ([original, first, dict(second, net="GND")], "non-target"),
++                           ([original, first, second, second], "duplicate")):
++        with pytest.raises(ValueError, match=message):
++            compare_copper(before, dict(after, lines=lines), NETS)
++
++
++def _task(root):
++    """Two nonintersecting unrouted nets and immutable pre-existing GND copper."""
++    shutil.copytree(FIXTURE, root)
++    source = root / "board.epcb2"
++    host_path = root / "snapshot.json"
++    host = json.loads(host_path.read_bytes())
++    rows = source.read_text().splitlines()
++
++    def add(kind, id_, body):
++        rows.append(json.dumps(dict(type=kind, ticket=300 + len(rows), id=id_)) + "||" + json.dumps(body) + "|")
++
++    add("NET", json.dumps(["NET", "SCL"]), {})
++    for i, x in ((3, -250), (4, 250)):
++        cid, designator = f"c{i}", f"U{i}"
++        add("COMPONENT", cid, dict(layerId=1, x=x, y=-80, angle=0, attrs={}))
++        add("PAD_NET", json.dumps(["PAD_NET", cid, "1", "p1"]), dict(padNet="SCL"))
++        add("ATTR", cid+"a", dict(parentId=cid, key="Footprint", value="fp"))
++        add("ATTR", cid+"b", dict(parentId=cid, key="Designator", value=designator))
++        host["components"].append(dict(host["components"][0], PrimitiveId=cid, Designator=designator))
++        host["pads"].append(dict(host["pads"][0], PrimitiveId=cid+"p1", X=x, Y=-80, Net="SCL"))
++    source.write_text("\n".join(rows)+"\n")
++    host["nets"].append("SCL")
++    digest = hashlib.sha256(source.read_bytes()).hexdigest()
++    host["sourceDigest"] = digest
++    host_path.write_text(json.dumps(host))
++    return dict(json.loads((root/"request.json").read_text()), taskDir=root, nets=NETS, netRoutes=ROUTES,
++                sourceDigest=digest, snapshotDigest=hashlib.sha256(host_path.read_bytes()).hexdigest())
++
++
++@pytest.mark.skipif(os.environ.get("PCBWORLD_LCEDA_V1") != "1", reason="requires paired IPC engine")
++def test_cumulative_multinet_reopen(tmp_path):
++    request = _task(tmp_path / "task")
++    files = prepare_board(request, tmp_path / "prepared")
++    board, project = Path(files["pcb"]), Path(files["pro"])
++    geom = json.loads(Path(files["geometry"]).read_bytes())
++    initial = board.read_bytes()
++    one = route_one(board, project, geom, "SDA", out=board.with_name("one.kicad_pcb"))
++    assert board.read_bytes() == initial
++    args = files["baseline"], one, files["mapping"], NETS
++    with pytest.raises(ValueError, match="missing net|unconnected target"):
++        extract_delta(*args)
++    first = one.read_bytes()
++    with pytest.raises(ValueError, match="existing target copper"):
++        route_one(one, project, geom, "SDA", out=board.with_name("repeated.kicad_pcb"))
++    assert one.read_bytes() == first
++    two = route_one(one, project, geom, "SCL", out=one.with_name("two.kicad_pcb"))
++    assert one.read_bytes() == first
++    result = extract_delta(files["baseline"], two, files["mapping"], NETS)
++    report = result["report"]
++    assert report["netRoutes"] == ROUTES
++    assert report["perNet"] == {net: dict(airwires=[1, 0], padGroups=[2, 1]) for net in NETS}
++    assert report["airwires"] == [2, 0]
++    assert report["padGroups"] == [4, 2]
++    assert report["protected"] == {"lines": 1, "vias": 1}
++    assert report["autoLayers"] == [1, 2]
++    assert {line["net"] for line in result["plan"]["lines"]} == set(NETS)
++    mapping = Path(files["mapping"])
++    saved = json.loads(mapping.read_bytes())
++    saved["netRoutes"].reverse()
++    mapping.write_text(json.dumps(saved))
++    with pytest.raises(ValueError, match="ordered target nets"):
++        extract_delta(files["baseline"], two, mapping, NETS)
