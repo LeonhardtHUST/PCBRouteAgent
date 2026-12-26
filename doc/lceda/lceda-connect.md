@@ -1,5 +1,9 @@
 # lceda-connect 开发需求 · 接入 PCBRouteAgent 求解器
 
+## 双内层授权与 Agent 诊断重载补丁
+
+本轮已在隔离副本完成四层、六层、八层、十层、十二层具名盲埋孔 Agent 宿主验收。双内层参数冻结、源板与快照复核、零长飞线诊断刷新、最终重开与 DRC 均已接通。标准 TS CLI 和 MCP 也提供有序双内层及三孔参数，发行清单补齐相关 Python 模块。请审核并应用[控制器补丁](patches/lceda-connect.patch)，实测与回执见[新一轮多层报告](../../docs/lceda-via-chain-acceptance.md)。原始毫米默认值与盲孔 getter 的精度差异仍按既有严格规则处理，本轮验收样板明确采用 24/12 mil 尺寸。
+
 ## 四层和六层实测后的待办
 
 在本地 `91d84b7` 已有 Agent 预检、单网写入、保存、重开、单内层授权和命名盲孔接口。以下为 Linux 4.1.128 的新增联调需求，可按[多层联调记录](../../docs/lceda-multilayer-acceptance.md)定位样本。旧方案留作历史背景。

@@ -1,5 +1,9 @@
 # PCBRouteAgent 接入嘉立创专业版的分支选择与开发任务
 
+## 双内层与宿主诊断复核
+
+本仓已绑定冻结的 `manualLayers` 与 `viaChain` 字段，支持由预览授权的有序三孔路径及诊断刷新后的回执复核。四层、六层、八层、十层、十二层指定单内层和盲埋孔 Agent 宿主验收均通过，详见[新一轮多层报告](../../docs/lceda-via-chain-acceptance.md)。两个依赖补丁见[交接目录](patches/README.md)。
+
 ## 多层联调更新
 
 实际开发分支为 `lceda`。工程目标为不超过 12 层。目前支持 2、4、6、8、10、12 的偶数铜层组合。单网工作板已接入 `via_chain`，入口和验收命令见[开发指南](../../docs/development.md)。真实工程、诊断性重开与离线复算的证据分列在[多层联调记录](../../docs/lceda-multilayer-acceptance.md)。本节以下保留初始调研。

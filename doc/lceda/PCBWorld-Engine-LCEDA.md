@@ -1,5 +1,9 @@
 # PCBWorld-Engine-LCEDA 联调需求 · PCBRouteAgent 逐步布线
 
+## 配对引擎复验
+
+继续使用 `4c479af`、IPC 1.9、`cache19` 与 C++ 摘要 `a07aa897` 的已校验构建。本轮四层至十二层偶数层指定内层布线及具名盲埋孔 Agent 宿主验收均使用该构建，暂未发现新增引擎接口缺口。参见[新一轮多层报告](../../docs/lceda-via-chain-acceptance.md)。
+
 ## 多层实测更新
 
 本地 `4c479af` 配合 `cache19` 构建，IPC 1.9、C++ 摘要 `a07aa897`。已完成四层和六层三孔工作板求解与独立增量复算，以及 8、10、12 层单内层离线检查。本轮未复现需要修改引擎的故障。当前阻塞点是宿主层授权和写后诊断，见[多层联调记录](../../docs/lceda-multilayer-acceptance.md)。以下保留初始调研。
