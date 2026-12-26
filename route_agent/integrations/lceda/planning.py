@@ -51,6 +51,27 @@ def _check_audit(task: RoutingRequest, offline: dict, delta: dict) -> None:
     if (audit["airwires"][0] < 1 or audit["airwires"][1] != 0 or audit["padGroups"][0] < 2
             or audit["padGroups"][1] != 1 or audit["drcCounts"][1] > audit["drcCounts"][0]):
         raise ValueError("delta connectivity or DRC failed")
+    if task.manual_layers is not None:
+        for key in ("manualLayers", "viaChain"):
+            if _encode(audit.get(key)) != _encode(task.identity()[key]) or _encode(offline.get(key)) != _encode(task.identity()[key]):
+                raise ValueError("frozen via chain audit mismatch")
+        if check_chain(delta, task.via_chain) != task.manual_layers:
+            raise ValueError("frozen inner layer mismatch")
+    elif "manualLayers" in offline or "manualLayers" in audit or "viaChain" in audit:
+        raise ValueError("unexpected frozen chain intent")
+
+
+def _routing_chain(task: RoutingRequest, via_layer, blind_rule, via_chain):
+    """Use frozen intent by default and reject a conflicting command."""
+    check_options(via_chain, via_layer, blind_rule, task.manual_layer)
+    if task.via_chain is not None:
+        if via_chain is not None and list(via_chain) != list(task.via_chain):
+            raise ValueError("via chain conflicts with frozen request")
+        via_chain = task.via_chain
+    check_options(via_chain, via_layer, blind_rule, task.manual_layer)
+    if task.manual_layer is not None and (type(via_layer) is not int or via_layer != task.manual_layer):
+        raise ValueError("manualLayer requires a matching via_layer")
+    return via_chain
 
 
 def _extract(task: RoutingRequest, files: dict, run: Path, via_layer: int | None,
@@ -103,9 +124,7 @@ def plan(request: Path, out: Path, *, via_layer: int | None = None,
          blind_rule: str | None = None, via_chain: ViaChain | None = None) -> dict:
     """Produce only the offline portion of the controller's evidence layout."""
     task = load_request(request)
-    check_options(via_chain, via_layer, blind_rule, task.manual_layer)
-    if task.manual_layer is not None and (type(via_layer) is not int or via_layer != task.manual_layer):
-        raise ValueError("manualLayer requires a matching via_layer")
+    via_chain = _routing_chain(task, via_layer, blind_rule, via_chain)
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     files = _prepare(task, out / "conversion")
     layers = parse_object(Path(files["mapping"]).read_bytes()).get("layers", [])
@@ -130,13 +149,13 @@ def verify_plan(request: Path, run: Path, *, via_layer: int | None = None,
                 blind_rule: str | None = None, via_chain: ViaChain | None = None) -> dict:
     """Rebuild a trusted baseline without routing or editing the existing run."""
     task = load_request(request)
-    check_options(via_chain, via_layer, blind_rule, task.manual_layer)
-    if task.manual_layer is not None and (type(via_layer) is not int or via_layer != task.manual_layer):
-        raise ValueError("manualLayer requires a matching via_layer")
+    via_chain = _routing_chain(task, via_layer, blind_rule, via_chain)
     mapping = parse_object(task_file(run, "conversion/baseline/mapping.json", ".json").read_bytes())
     identity = task.identity()
     if mapping.get("manualLayer") != task.manual_layer:
         raise ValueError("recorded manualLayer mismatch")
+    if any(_encode(mapping.get(key)) != _encode(identity.get(key)) for key in ("manualLayers", "viaChain")):
+        raise ValueError("recorded manual chain mismatch")
     recorded = {k: mapping[k] for k in identity if k != "snapshotDigest"}
     recorded["snapshotDigest"] = mapping["digests"]["snapshot.json"]
     if _encode(recorded) != _encode(identity):

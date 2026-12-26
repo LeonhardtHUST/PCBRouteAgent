@@ -77,6 +77,23 @@ class RequestTest(unittest.TestCase):
                     self.job.write_text(json.dumps({**self.data, key: value}), encoding="utf-8")
                     load_request(self.job)
 
+    def test_frozen_three_via_intent(self):
+        intent = dict(manualLayers=[15, 18], viaChain=["TopInner1", "Inner1Inner4", "TopInner4"])
+        self.job.write_text(json.dumps(self.data | intent))
+        req = load_request(self.job)
+        self.assertEqual(req.manual_layers, (15, 18))
+        self.assertEqual(req.via_chain, tuple(intent["viaChain"]))
+        for key, value in intent.items():
+            self.assertEqual(req.identity()[key], value)
+            self.assertEqual(req.preparation()[key], value)
+        for fields in (dict(manualLayers=[15, 18]), dict(viaChain=intent["viaChain"]),
+                       intent | dict(manualLayer=15), intent | dict(manualLayers=[15, 15]),
+                       intent | dict(manualLayers=[15, True]), intent | dict(manualLayers=[15, 18.0]),
+                       intent | dict(viaChain=["one", "two", "one"]), intent | dict(viaChain=["one", "two", " "])):
+            self.job.write_text(json.dumps(self.data | fields))
+            with self.subTest(fields=fields), self.assertRaises(RequestError):
+                load_request(self.job)
+
     def test_invalid_json(self):
         for path in (self.job, self.snapshot):
             original = path.read_bytes()

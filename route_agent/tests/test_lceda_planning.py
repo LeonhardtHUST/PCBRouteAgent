@@ -72,6 +72,8 @@ class PlanningTests(unittest.TestCase):
         if via_chain is not None:
             self.assertEqual(prepared["pcb"], str(board))
             report.update(viaChain=list(via_chain), added=sum(self.delta["report"]["added"].values()))
+            if "manualLayers" in self.job:
+                report["manualLayers"] = self.job["manualLayers"]
         (root / "offline.json").write_text(json.dumps(report))
         return report
 
@@ -170,6 +172,21 @@ class PlanningTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             planning.plan(self.request, self.run, via_chain=CHAIN)
         self.solver.assert_not_called()
+
+    def test_frozen_chain_is_used_by_plan_and_replay(self):
+        self.chain_delta()
+        intent = dict(manualLayers=[15, 18], viaChain=list(CHAIN))
+        self.job.update(intent)
+        self.request.write_text(json.dumps(self.job))
+        self.delta["report"].update(intent)
+        self.assertEqual(planning.plan(self.request, self.run)["status"], "planned")
+        self.assertEqual(planning.verify_plan(self.request, self.run)["status"], "recomputed")
+        for options in (dict(via_layer=15), dict(via_chain=CHAIN[::-1]), dict(blind_rule=CHAIN[0])):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                planning.verify_plan(self.request, self.run, **options)
+        self.delta["report"]["manualLayers"] = [18, 15]
+        with self.assertRaisesRegex(ValueError, "chain audit"):
+            planning.verify_plan(self.request, self.run)
 
     def test_chain_requires_two_blind_vias_and_one_matching_buried_via(self):
         plan = self.chain_delta()

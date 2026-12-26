@@ -8,7 +8,7 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
-from .chain import ViaChain, check_chain, check_options
+from .chain import ViaChain, check_chain, check_options, check_pad_order
 from .request import load_request, parse_object, task_file
 
 # The controller imports sibling modules before it initializes sys.path.
@@ -115,7 +115,7 @@ def _check_intent(intent: dict, stack: list[int], lines: Counter, vias: Counter,
 
 
 def _review_chain(run: Path, req: dict, plan: dict, stack: list[int], chain: ViaChain) -> dict:
-    """Bind the external entry's workboards to the controller's recovered endpoint plan."""
+    """Bind the agent's workboards to the controller's recovered endpoint plan."""
     from .planning import _check_audit, _encode
 
     check_options(chain, blind_rule=req.get("blindRule"), manual_layer=req.get("manualLayer"))
@@ -140,7 +140,20 @@ def _review_chain(run: Path, req: dict, plan: dict, stack: list[int], chain: Via
         raise ValueError("via chain evidence mismatch")
     _check_audit(task, offline, delta)
     entry, exit_layer = check_chain(delta, chain)
-    if req.get("viaLayer") != entry or result["config"].get("viaLayer") != entry:
+    if task.manual_layers is not None:
+        expected = {"manualLayers": [entry, exit_layer], "viaChain": list(chain)}
+        if (req.get("agent", {}).get("bundled") is not True
+                or any(_encode(value) != _encode(req.get(key)) or _encode(value) != _encode(result["config"].get(key))
+                       for key, value in expected.items())
+                or task.manual_layers != (entry, exit_layer) or task.via_chain != tuple(chain)):
+            raise ValueError("frozen chain intent mismatch")
+        mapping = _load(run, "agent/conversion/baseline/mapping")
+        geometry = task_file(run, "agent/conversion/baseline/board.geometry.json", ".json")
+        if (_digest(geometry) != mapping["digests"]["board.geometry.json"]
+                or any(_encode(mapping.get(key)) != _encode(value) for key, value in expected.items())):
+            raise ValueError("frozen geometry identity mismatch")
+        check_pad_order(delta, chain, parse_object(geometry.read_bytes()))
+    elif req.get("viaLayer") != entry or result["config"].get("viaLayer") != entry:
         raise ValueError("via chain entry layer mismatch")
 
     # External agent receipts cover result.json but omit the workboard files.
@@ -168,7 +181,7 @@ def _layers(run: Path, req: dict, summary: dict, base: dict, after: dict, reopen
         raise ValueError("invalid frozen copper stack")
     intent = {k: req[k] for k in ("viaLayer", "manualLayer", "blindRule") if k in req}
     if len(stack) == 2:
-        if intent or via_chain is not None or summary.get("copperLayers", 2) != 2:
+        if intent or via_chain is not None or req.keys() & {"manualLayers", "viaChain"} or summary.get("copperLayers", 2) != 2:
             raise ValueError("unexpected multilayer evidence")
         return {}
 
@@ -188,6 +201,13 @@ def _layers(run: Path, req: dict, summary: dict, base: dict, after: dict, reopen
                    or any(type(i) is not int for i in row["layers"]) for row in plan["vias"])):
         raise ValueError("host copper disagrees with plan")
     _check_intent(intent, stack, lines, vias, spans)
+    if "manualLayers" in req or "viaChain" in req:
+        if intent or not {"manualLayers", "viaChain"} <= req.keys():
+            raise ValueError("mixed or incomplete chain intent")
+        if via_chain is not None and list(via_chain) != req["viaChain"]:
+            raise ValueError("chain differs from frozen intent")
+        via_chain = req["viaChain"]
+        intent["manualLayers"] = req["manualLayers"]
     if via_chain is not None:
         intent.update(_review_chain(run, req, plan, stack, via_chain))
     elif req.get("agent", {}).get("bundled") is False and len(vias) == 3 and "" not in vias:
@@ -211,6 +231,40 @@ def _layers(run: Path, req: dict, summary: dict, base: dict, after: dict, reopen
     if any(summary.get(k) != v for k, v in totals.items()):
         raise ValueError("host layer totals disagree")
     return dict(totals | via_totals | intent, layerOrder=stack, viaSpans=details)
+
+
+def _diagnostic_refresh(run: Path, req: dict, summary: dict, first: dict, fresh: dict,
+                        samples: list[dict]) -> dict | None:
+    """Check the controller's verified refresh receipt and independent renderer."""
+    if summary.get("diagnosticReload") is not True:
+        if (run / "refreshed.json").exists() or (run / "refreshed-intent.json").exists():
+            raise ValueError("unexpected diagnostic refresh")
+        return None
+    if summary["explicitSave"] is not False or (run / "save-intent.json").exists():
+        raise ValueError("diagnostic refresh requires editor persistence")
+    middle = _load(run, "refreshed-intent")
+    if (middle["binding"] != first["binding"]
+            or type(middle["session"]) is not str or not middle["session"]
+            or type(middle["renderer"]) is not int or middle["renderer"] <= 0
+            or any(middle[key] in (first[key], fresh[key]) for key in ("session", "renderer"))):
+        raise ValueError("diagnostic renderer not independent")
+    receipt = _load(run, "agent-host")
+    for name in ("after", "after-intent", "refreshed", "refreshed-intent", "reopened", "reopened-intent", "disk"):
+        if _digest(task_file(run, name + ".json", ".json")) != receipt[name]:
+            raise ValueError("diagnostic host receipt changed")
+    refreshed = _load(run, "refreshed")
+    base, after, reopened = samples
+    net = req["nets"][0]
+    states = [_stage(sample, net) for sample in (base, after, refreshed, reopened)]
+    if (states[0]["ratlines"] != states[0]["targetRatlines"]
+            or not states[1]["targetRatlines"] or states[1]["ratlines"] != states[1]["targetRatlines"]
+            or any(gap["length"] != 0 or gap["start"] != gap["end"] for gap in after["rats"]["items"])
+            or any(state["ratlines"] or state["drc"] for state in states[2:])
+            or _added(base, refreshed, net) != _added(base, reopened, net)
+            or _spans(refreshed, _load(run, "agent/snapshot")["copperLayers"])
+            != _spans(reopened, _load(run, "agent/snapshot")["copperLayers"])):
+        raise ValueError("diagnostic refresh evidence incomplete")
+    return states[2]
 
 
 def summarize(run: Path, source: Path, recovery: dict, *, via_chain: ViaChain | None = None) -> dict:
@@ -239,7 +293,9 @@ def summarize(run: Path, source: Path, recovery: dict, *, via_chain: ViaChain | 
         raise ValueError("independent reopen not demonstrated")
     samples = [_load(run, name) for name in ("base", "after", "reopened")]
     base, after, reopened = (_stage(sample, req["nets"][0]) for sample in samples)
-    if base["targetRatlines"] < 1 or after["targetRatlines"] or after != reopened:
+    refreshed = _diagnostic_refresh(run, req, summary, first, fresh, samples)
+    effective_after = after if refreshed is None else refreshed
+    if base["targetRatlines"] < 1 or effective_after["targetRatlines"] or effective_after != reopened:
         raise ValueError("inconsistent write or reopen")
     for stage, suffix in ((base, "Before"), (reopened, "After")):
         if (stage["ratlines"] != summary["ratlines" + suffix]
@@ -250,6 +306,7 @@ def summarize(run: Path, source: Path, recovery: dict, *, via_chain: ViaChain | 
             "save": "explicit" if summary["explicitSave"] else "editor-persisted",
             "linesAdded": summary["linesAdded"], "viasAdded": summary["viasAdded"],
             "base": base, "after": after, "reopened": reopened,
+            **({"diagnosticReload": True, "refreshed": refreshed} if refreshed is not None else {}),
             **_layers(run, req, summary, *samples, via_chain=via_chain)}
 
 

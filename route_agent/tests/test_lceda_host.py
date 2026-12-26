@@ -231,6 +231,48 @@ class HostReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "workboard"):
             summarize(self.run, self.source, self.recovery, via_chain=CHAIN)
 
+    def test_bundled_chain_with_diagnostic_refresh(self):
+        self.chain_job()
+        intent = dict(manualLayers=[15, 18], viaChain=CHAIN)
+        req = self.read("request")
+        del req["viaLayer"]
+        self.write("request", req | intent | dict(agent=dict(bundled=True)))
+        self.write("agent/request", self.read("agent/request") | intent)
+        self.write("agent/result", self.read("agent/result") | intent | dict(config=intent))
+        self.write("agent-receipt", dict(resultDigest=hashlib.sha256((self.run / "agent/result.json").read_bytes()).hexdigest()))
+        delta = self.read("agent/delta")
+        delta["report"].update(intent)
+        self.write("agent/delta", delta)
+        self.write("agent/routing/offline", self.read("agent/routing/offline") | intent)
+        self.write("agent/conversion/baseline/board.geometry", dict(pads=[
+            dict(net="A", layer=1, x=0, y=0), dict(net="A", layer=1, x=1.016, y=0)]))
+        geometry = self.run / "agent/conversion/baseline/board.geometry.json"
+        self.write("agent/conversion/baseline/mapping", intent | dict(digests={
+            "board.geometry.json": hashlib.sha256(geometry.read_bytes()).hexdigest()}))
+        gap = dict(net="A", length=0, start=dict(x=10,y=0), end=dict(x=10,y=0))
+        def diagnostics(stage, items, errors):
+            self.write(stage, self.read(stage) | dict(rats=dict(hasMore=False, items=items, total=len(items)),
+                                                      drc=[dict(errorType="Connection Error") for _ in range(errors)]))
+        diagnostics("base", [dict(net="A")], 2)
+        diagnostics("after", [gap], 2)
+        diagnostics("reopened", [], 0)
+        self.write("refreshed", self.read("reopened"))
+        self.write("after-intent", self.read("base-intent"))
+        self.write("refreshed-intent", dict(session="refresh", renderer=2,binding=dict(pcb="id")))
+        names = ("after", "after-intent", "refreshed", "refreshed-intent", "reopened", "reopened-intent", "disk")
+        self.write("agent-host", {name: hashlib.sha256((self.run / (name + ".json")).read_bytes()).hexdigest()
+                                  for name in names})
+        self.recovery["summary"].update(ratlinesBefore=1, ratlinesAfter=0, drcBefore=2, drcAfter=0, diagnosticReload=True)
+        result = summarize(self.run, self.source, self.recovery)
+        self.assertEqual(result["chainInnerLayers"], [15, 18])
+        self.assertEqual(result["after"]["ratlines"], 1)
+        self.assertEqual(result["refreshed"]["ratlines"], 0)
+        with self.assertRaises(ValueError):
+            summarize(self.run, self.source, self.recovery, via_chain=CHAIN[::-1])
+        self.write("refreshed-intent", self.read("reopened-intent"))
+        with self.assertRaisesRegex(ValueError, "independent"):
+            summarize(self.run, self.source, self.recovery)
+
     def test_unsupported_and_unbound_stacks(self):
         frozen = self.read("agent/snapshot")
         for change in (dict(copperLayers=[1, 15, 2]), dict(copperLayers=[1, *range(15, 27), 2]),

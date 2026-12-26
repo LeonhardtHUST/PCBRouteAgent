@@ -117,8 +117,17 @@ def run_workboard(board: Path, project: Path, net: str, out: Path, *,
         if file_sha256(dest) != hashes[dest.name]:
             raise ValueError("input changed while copying")
     spans = []
+    manual_layers = None
     if prepared is not None:
         geom = json.loads(Path(prepared["geometry"]).read_bytes())
+        frozen_chain = geom.get("viaChain")
+        manual_layers = geom.get("manualLayers")
+        if frozen_chain is not None or manual_layers is not None:
+            if (frozen_chain is None or manual_layers is None
+                    or (via_chain is not None and list(via_chain) != frozen_chain)):
+                raise ValueError("frozen chain mismatch")
+            via_chain = frozen_chain
+            check_options(via_chain, via_layer, blind_rule, geom.get("manualLayer"))
         names = {layer["id"]: layer["name"] for layer in geom["copper_layers"]}
         spans = [(names[a], names[b]) for a, b in geom["rules"].get("blind_vias", {}).values()]
     before = _inspect(pcb, pro, spans)
@@ -139,7 +148,12 @@ def run_workboard(board: Path, project: Path, net: str, out: Path, *,
                 options["via_chain"] = via_chain
             delta = route_prepared(dict(prepared, pcb=str(pcb), pro=str(pro)), **options)
             if via_chain is not None:
-                check_chain(delta, via_chain)
+                used = check_chain(delta, via_chain)
+                if manual_layers is not None and (
+                        list(used) != manual_layers
+                        or delta["report"].get("manualLayers") != manual_layers
+                        or delta["report"].get("viaChain") != list(via_chain)):
+                    raise ValueError("frozen chain layer mismatch")
                 check_pad_order(delta, via_chain, geom)
             (pcb.parent / routed.name).rename(routed)
             shutil.copyfile(pro, routed_pro)
@@ -168,5 +182,7 @@ def run_workboard(board: Path, project: Path, net: str, out: Path, *,
               "projectDigest": file_sha256(routed_pro), "installation": installation, "runtime": after.identity}
     if via_chain is not None:
         result["viaChain"] = list(via_chain)
+        if manual_layers is not None:
+            result["manualLayers"] = manual_layers
     (out / "offline.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     return result
