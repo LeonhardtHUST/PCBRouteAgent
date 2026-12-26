@@ -11,6 +11,7 @@ from pathlib import Path
 from route_agent.engines.kicad import paths
 from route_agent.engines.kicad.evaluator import DEFAULT_CHECK_ANGLE
 
+from .chain import ViaChain, check_chain, check_options, check_pad_order
 from .request import validate_net
 
 
@@ -92,9 +93,12 @@ def _check_result(before: BoardState, after: BoardState, net: str, report: dict)
 
 def run_workboard(board: Path, project: Path, net: str, out: Path, *,
                   prepared: dict | None = None, via_layer: int | None = None,
-                  blind_rule: str | None = None) -> dict:
+                  blind_rule: str | None = None, via_chain: ViaChain | None = None) -> dict:
     """Create a new private run. Only publish offline.json after reopening the saved board."""
     validate_net(net)
+    check_options(via_chain, via_layer, blind_rule)
+    if via_chain is not None and prepared is None:
+        raise ValueError("via_chain requires a frozen LCEDA request")
     if board.suffix != ".kicad_pcb" or project.suffix != ".kicad_pro":
         raise ValueError("expected KiCad board and project")
     installation = paths.require_pcbworld()
@@ -129,7 +133,14 @@ def run_workboard(board: Path, project: Path, net: str, out: Path, *,
 
         # Only the frozen LCEDA conversion binds native layer IDs and permissions.
         with (out / "bench.log").open("x") as log, redirect_stdout(log):
-            delta = route_prepared(dict(prepared, pcb=str(pcb), pro=str(pro)), via_layer=via_layer, blind_rule=blind_rule)
+            options = dict(via_layer=via_layer, blind_rule=blind_rule)
+            if via_chain is not None:
+                check_options(via_chain, manual_layer=geom.get("manualLayer"))
+                options["via_chain"] = via_chain
+            delta = route_prepared(dict(prepared, pcb=str(pcb), pro=str(pro)), **options)
+            if via_chain is not None:
+                check_chain(delta, via_chain)
+                check_pad_order(delta, via_chain, geom)
             (pcb.parent / routed.name).rename(routed)
             shutil.copyfile(pro, routed_pro)
             score = official_score(str(routed), str(routed_pro))
@@ -155,5 +166,7 @@ def run_workboard(board: Path, project: Path, net: str, out: Path, *,
         raise ValueError("frozen inputs changed")
     result = {"status": "offline", "net": net, "added": added, "inputs": hashes, "routedDigest": file_sha256(routed),
               "projectDigest": file_sha256(routed_pro), "installation": installation, "runtime": after.identity}
+    if via_chain is not None:
+        result["viaChain"] = list(via_chain)
     (out / "offline.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     return result

@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 
 from route_agent.engines.kicad.paths import require_pcbworld
 
+from .chain import ViaChain, check_chain, check_options, check_pad_order
 from .request import RoutingRequest, load_request, parse_object, task_file
 from .runner import run_workboard
 
@@ -52,15 +53,21 @@ def _check_audit(task: RoutingRequest, offline: dict, delta: dict) -> None:
         raise ValueError("delta connectivity or DRC failed")
 
 
-def _extract(task: RoutingRequest, files: dict, run: Path) -> dict:
+def _extract(task: RoutingRequest, files: dict, run: Path, via_layer: int | None,
+             blind_rule: str | None, via_chain: ViaChain | None) -> dict:
     from pcb_world.lceda import extract_delta
 
     routed = task_file(run, "routing/routed.kicad_pcb", ".kicad_pcb")
     project = task_file(run, "routing/routed.kicad_pro", ".kicad_pro")
     offline = parse_object(task_file(run, "routing/offline.json", ".json").read_bytes())
+    if offline.get("viaChain") != (list(via_chain) if via_chain is not None else None):
+        raise ValueError("recorded via chain mismatch")
     # PCBWorld reopens the routed geometry under the frozen baseline rules.
     delta = extract_delta(files["baseline"], routed, files["mapping"], list(task.nets))
     _check_audit(task, offline, delta)
+    _check_layer(delta, via_layer, blind_rule, via_chain)
+    if via_chain is not None:
+        check_pad_order(delta, via_chain, parse_object(Path(files["geometry"]).read_bytes()))
     if _digest(routed) != offline["routedDigest"] or _digest(project) != offline["projectDigest"]:
         raise ValueError("routed board or project changed")
     audit = delta["report"]
@@ -73,7 +80,12 @@ def _extract(task: RoutingRequest, files: dict, run: Path) -> dict:
     return delta
 
 
-def _check_layer(delta: dict, via_layer: int | None, blind_rule: str | None) -> None:
+def _check_layer(delta: dict, via_layer: int | None, blind_rule: str | None,
+                 via_chain: ViaChain | None = None) -> None:
+    check_options(via_chain, via_layer, blind_rule)
+    if via_chain is not None:
+        check_chain(delta, via_chain)
+        return
     if blind_rule is not None:
         vias = delta["plan"]["vias"]
         if (via_layer is None or not isinstance(blind_rule, str) or not blind_rule.strip() or not vias
@@ -87,20 +99,23 @@ def _check_layer(delta: dict, via_layer: int | None, blind_rule: str | None) -> 
         raise ValueError("requested LCEDA layer missing from verified route")
 
 
-def plan(request: Path, out: Path, *, via_layer: int | None = None, blind_rule: str | None = None) -> dict:
+def plan(request: Path, out: Path, *, via_layer: int | None = None,
+         blind_rule: str | None = None, via_chain: ViaChain | None = None) -> dict:
     """Produce only the offline portion of the controller's evidence layout."""
     task = load_request(request)
+    check_options(via_chain, via_layer, blind_rule, task.manual_layer)
     if task.manual_layer is not None and (type(via_layer) is not int or via_layer != task.manual_layer):
         raise ValueError("manualLayer requires a matching via_layer")
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     files = _prepare(task, out / "conversion")
     layers = parse_object(Path(files["mapping"]).read_bytes()).get("layers", [])
     options = {}
-    if len(layers) > 2 or via_layer is not None or blind_rule is not None:
+    if via_chain is not None:
+        options = dict(prepared=files, via_chain=via_chain)
+    elif len(layers) > 2 or via_layer is not None or blind_rule is not None:
         options = dict(prepared=files, via_layer=via_layer, blind_rule=blind_rule)
     run_workboard(Path(files["pcb"]), Path(files["pro"]), task.nets[0], out / "routing", **options)
-    delta = _extract(task, files, out)
-    _check_layer(delta, via_layer, blind_rule)
+    delta = _extract(task, files, out, via_layer, blind_rule, via_chain)
     raw = _encode(delta)
     if load_request(request) != task:
         raise ValueError("request changed")
@@ -111,9 +126,11 @@ def plan(request: Path, out: Path, *, via_layer: int | None = None, blind_rule: 
     return {**task.identity(), "status": "planned", "plan": delta["plan"], "report": delta["report"]}
 
 
-def verify_plan(request: Path, run: Path, *, via_layer: int | None = None, blind_rule: str | None = None) -> dict:
+def verify_plan(request: Path, run: Path, *, via_layer: int | None = None,
+                blind_rule: str | None = None, via_chain: ViaChain | None = None) -> dict:
     """Rebuild a trusted baseline without routing or editing the existing run."""
     task = load_request(request)
+    check_options(via_chain, via_layer, blind_rule, task.manual_layer)
     if task.manual_layer is not None and (type(via_layer) is not int or via_layer != task.manual_layer):
         raise ValueError("manualLayer requires a matching via_layer")
     mapping = parse_object(task_file(run, "conversion/baseline/mapping.json", ".json").read_bytes())
@@ -127,8 +144,7 @@ def verify_plan(request: Path, run: Path, *, via_layer: int | None = None, blind
     stored = parse_object(task_file(run, "delta.json", ".json").read_bytes())
     with TemporaryDirectory() as tmp:
         fresh = _prepare(task, Path(tmp))
-        delta = _extract(task, fresh, run)
-    _check_layer(delta, via_layer, blind_rule)
+        delta = _extract(task, fresh, run, via_layer, blind_rule, via_chain)
     if _encode(stored) != _encode(delta) or load_request(request) != task:
         raise ValueError("recorded delta or request changed")
     return {**task.identity(), "status": "recomputed", "report": delta["report"]}

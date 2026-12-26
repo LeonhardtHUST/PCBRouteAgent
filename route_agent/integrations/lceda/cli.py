@@ -26,6 +26,8 @@ def main(argv=None) -> int:
         cmd.add_argument(flag, required=True, type=Path)
         cmd.add_argument("--via-layer", type=int, help="require a line on this LCEDA copper ID")
         cmd.add_argument("--blind-rule", help="require this named blind via rule with --via-layer")
+        cmd.add_argument("--via-chain", nargs=3, metavar=("ENTRY", "BURIED", "EXIT"),
+                         help="require three named rule spans on enabled routing layers")
     args = parser.parse_args(argv)
     try:
         if args.action == "check-request":
@@ -35,11 +37,13 @@ def main(argv=None) -> int:
         elif args.action == "plan":
             from .planning import plan
 
-            result = plan(args.request, args.out, via_layer=args.via_layer, blind_rule=args.blind_rule)
+            result = plan(args.request, args.out, via_layer=args.via_layer, blind_rule=args.blind_rule,
+                          via_chain=args.via_chain)
         elif args.action == "verify-plan":
             from .planning import verify_plan
 
-            result = verify_plan(args.request, args.run, via_layer=args.via_layer, blind_rule=args.blind_rule)
+            result = verify_plan(args.request, args.run, via_layer=args.via_layer, blind_rule=args.blind_rule,
+                                 via_chain=args.via_chain)
         else:
             from .runner import run_workboard
 
