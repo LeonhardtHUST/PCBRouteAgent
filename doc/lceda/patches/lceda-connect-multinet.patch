@@ -217,10 +217,47 @@ index 2bd0c34..76f03bd 100644
          receipt["workboards"] = workboards(job, request, plan, evidence, req["agent"]["engine"],
                                             receipt.get("autoRouterLayers"), agent_zones.zones(base, stack),
 diff --git a/integrations/pcbworld-m1/project_route.py b/integrations/pcbworld-m1/project_route.py
-index 7fd78c6..2663409 100644
+index 7fd78c6..1465bae 100644
 --- a/integrations/pcbworld-m1/project_route.py
 +++ b/integrations/pcbworld-m1/project_route.py
-@@ -348,7 +348,8 @@ def replay(run, request):
+@@ -241,17 +241,29 @@ def split_columns(base, proposal):
+
+
+ def agent_observations(base, after, fresh, req, plan):
+-    if req["engine"] == "pcbrouteagent" and len(user_verify.copper_stack(base)) > 2:
++    if req["engine"] == "pcbrouteagent":
+         stack = user_verify.copper_stack(base)
+-        frozen = agent_zones.zones(base, stack)
+-        for observation in (after, fresh):
+-            if observation is not None:
+-                require(agent_zones.zones(observation, stack) == frozen, "agent frozen copper drift")
+-        after, fresh, plan = user_verify.agent_serialized(base, after, fresh, plan)
+-        agent_zones.check_contacts(frozen, plan)
++        multilayer = len(stack) > 2
++        if multilayer:
++            frozen = agent_zones.zones(base, stack)
++            for observation in (after, fresh):
++                if observation is not None:
++                    require(agent_zones.zones(observation, stack) == frozen, "agent frozen copper drift")
++        if multilayer or "netRoutes" in req:
++            after, fresh, plan = user_verify.agent_serialized(base, after, fresh, plan)
++        if multilayer:
++            agent_zones.check_contacts(frozen, plan)
+     return after, fresh, plan
+
+
++def disk_observation(base, after, fresh, req, plan):
++    """Use proven serialized geometry for the dual-layer multi-net disk check."""
++    if (req["engine"] == "pcbrouteagent" and "netRoutes" in req
++            and len(user_verify.copper_stack(base)) == 2):
++        after, fresh, _ = agent_observations(base, after, fresh, req, plan)
++    return after if fresh is None else fresh
++
++
+ def verify_reload_candidate(base, after, req, plan):
+     normalized, _, serialized = agent_observations(base, after, None, req, plan)
+     user_verify.verify_before_reload(base, normalized, req["nets"], serialized,
+@@ -348,7 +360,8 @@ def replay(run, request):
          agent_baseline(original, base, request)
          agent_evidence.replay(run, request, base, original, plan)
          user_verify.verify_agent_plan(base, request["nets"], plan, manual=request.get("manualLayer"),
@@ -230,7 +267,17 @@ index 7fd78c6..2663409 100644
      elif plan is not None:
          # Reparse the archived solve without executing the binary or following
          # the absolute path stored by FastRoute on the originating machine.
-@@ -488,7 +489,8 @@ def _run_claimed(args, report, run, req, files, assess_drc):
+@@ -378,7 +391,8 @@ def replay(run, request):
+     summary = evaluate(base, after, fresh, request, plan, refreshed=refreshed)
+     summary["explicitSave"] = explicit
+     files = inventory(run / "project" / request["index"], True)
+-    disk = check_disk(files, request, read(run / "original.epcb2"), base, fresh)
++    disk = check_disk(files, request, read(run / "original.epcb2"), base,
++                      disk_observation(base, after, fresh, request, plan))
+     if agent and refreshed is not None:
+         require(check_disk(files, request, read(run / "original.epcb2"), base, after) == disk
+                 and check_disk(files, request, read(run / "original.epcb2"), base, refreshed) == disk,
+@@ -488,7 +502,8 @@ def _run_claimed(args, report, run, req, files, assess_drc):
          report["reason"] = "solver-rejected"
          plan = agent_solver.solve(run, req, base, original)
          user_verify.verify_agent_plan(base, nets, plan, manual=req.get("manualLayer"),
@@ -240,7 +287,26 @@ index 7fd78c6..2663409 100644
          require(load(run, "request") == req and load(run, "claim") == revision(req)
                  and read(run / "original.epcb2") == original and load(run, "base") == base,
                  "agent input drift")
-@@ -640,8 +642,8 @@ def start(args, report, pins):
+@@ -536,7 +551,7 @@ def _run_claimed(args, report, run, req, files, assess_drc):
+         client.save(after)
+         report["reason"] = "saved-unverified"
+         current = inventory(index, True)
+-    disk = check_disk(current, req, original, base, after)
++    disk = check_disk(current, req, original, base, disk_observation(base, after, None, req, plan))
+     if not explicit:
+         # Only accept autonomous editor persistence after a complete semantic
+         # disk comparison. Never issue a second save for an already routed file.
+@@ -573,7 +588,8 @@ def _run_claimed(args, report, run, req, files, assess_drc):
+     report["stage"] = "reopen-verify"
+     summary = evaluate(base, after, reopened, req, plan, refreshed=refreshed)
+     summary["explicitSave"] = explicit
+-    require(check_disk(inventory(index, True), req, original, base, reopened) == disk, "reopen-disk")
++    require(check_disk(inventory(index, True), req, original, base,
++                       disk_observation(base, after, reopened, req, plan)) == disk, "reopen-disk")
+     report["stage"] = "reopen-close"
+     fresh.close()
+     report["stage"] = "final-disk"
+@@ -640,8 +656,8 @@ def start(args, report, pins):
                 indexDigest=stable_index(files[args.project.name], args.pcb))
      if args.engine == "pcbrouteagent":
          from integrations.lceda_agent.host_acceptance import _disk_primitives, parse_container
@@ -251,7 +317,7 @@ index 7fd78c6..2663409 100644
          parsed = parse_container(files[board].decode())
          inner = [body for (typ, uid, kind, _), body in parsed.records.items()
                   if (typ, uid, kind) == ("PCB", args.pcb, "LAYER")
-@@ -669,9 +671,23 @@ def start(args, report, pins):
+@@ -669,9 +685,23 @@ def start(args, report, pins):
                      and len(chain) == 3 and len(set(chain)) == 3
                      and all(s and s.strip() == s and s.isprintable() for s in chain), "agent chain options")
              req.update(manualLayers=layers, viaChain=chain)
@@ -277,7 +343,7 @@ index 7fd78c6..2663409 100644
      if getattr(args, "stacked", False):
          req["stacked"] = True
          report["stacked"] = True
-@@ -703,6 +719,7 @@ def main():
+@@ -703,6 +733,7 @@ def main():
      parser.add_argument("--manual-layer", type=int)
      parser.add_argument("--manual-layers", type=int, nargs=2, metavar=("ENTRY", "EXIT"))
      parser.add_argument("--via-chain", nargs=3, metavar=("ENTRY", "BURIED", "EXIT"))
@@ -285,7 +351,7 @@ index 7fd78c6..2663409 100644
      parser.add_argument("--stacked", action="store_true")
      parser.add_argument("--confirm", action="store_true")
      args = parser.parse_args()
-@@ -717,7 +734,7 @@ def main():
+@@ -717,7 +748,7 @@ def main():
              if args.engine != "pcbrouteagent":
                  require(not (args.agent_python or args.agent_entry) and args.via_layer is None
                          and args.blind_rule is None and args.manual_layer is None
@@ -345,10 +411,111 @@ index 233ef56..912b62b 100644
          chain = ["Top", "Core", "Exit"]
          intent = dict(manualLayers=[16, 18], viaChain=chain)
 diff --git a/integrations/pcbworld-m1/test_agent_multilayer.py b/integrations/pcbworld-m1/test_agent_multilayer.py
-index 41d5b17..9e5c2db 100644
+index 41d5b17..51b164d 100644
 --- a/integrations/pcbworld-m1/test_agent_multilayer.py
 +++ b/integrations/pcbworld-m1/test_agent_multilayer.py
-@@ -193,6 +193,27 @@ class AgentLayerTests(unittest.TestCase):
+@@ -118,6 +118,100 @@ class AgentLayerTests(unittest.TestCase):
+         with self.assertRaisesRegex(ValueError, "serialized primitive"):
+             evaluate(base, bad, None, req, plan)
+
++    def test_dual_layer_multinet_serialization_and_disk(self):
++        from copy import deepcopy
++        from integrations.lceda_agent.host_acceptance import assess_disk_api
++        from project_route import agent_observations, disk_observation, evaluate
++        from test_user_verify import example
++
++        def record(kind, pid, **body):
++            return json.dumps(dict(type=kind, ticket=1, id=pid)) + "||" + json.dumps(body)
++
++        def disk_source(snap):
++            return snap["source"].replace('{"type":"DOCHEAD"}', '{"type":"DOCHEAD","ticket":0}', 1)
++
++        base, after, _ = example()
++        base["source"] += "|\n".join([
++            record("CANVAS", "CANVAS", unit="mil"),
++            record("LAYER", "top", layerId=1, layerType="TOP", use=True),
++            record("LAYER", "bottom", layerId=2, layerType="BOTTOM", use=True),
++        ])
++        # Two networks independently use the same proven four-decimal disk
++        # grid. Keep the original raw API and source in their respective files.
++        after["source"] = base["source"]
++        after["state"]["Line"].clear()
++        after["rats"].update(items=[], total=0)
++        plan = dict(unit="mil", lines=[], vias=[])
++        for pid, net, x, y, persisted in (
++                ("trace", "DATA+", .00002, 0, 0),
++                ("other", "OUT", 2.00003, 20, 2)):
++            row = dict(net=net, layer=1, width=5, x1=x, y1=y, x2=10, y2=y)
++            plan["lines"].append(row)
++            after["state"]["Line"].append(dict(PrimitiveType="Line", PrimitiveId=pid,
++                Net=net, Layer=1, StartX=x, StartY=y, EndX=10, EndY=y, LineWidth=5, PrimitiveLock=False))
++            after["source"] += "|\n" + record("LINE", pid, partitionId="", groupId=0, netName=net,
++                layerId=1, startX=persisted, startY=y, endX=10, endY=y, width=5, locked=False, zIndex=-1)
++        plan["vias"].append(dict(net="OUT", layers=[1, 2], x=9.12346, y=20, diameter=4, drill=2))
++        after["state"]["Via"].append(dict(PrimitiveType="Via", PrimitiveId="hole", Net="OUT",
++            ViaType=0, DesignRuleBlindViaName="", X=9.12346, Y=20, Diameter=4, HoleDiameter=2,
++            PrimitiveLock=False, SolderMaskExpansion=None))
++        after["source"] += "|\n" + record("VIA", "hole", partitionId="", groupId=0, netName="OUT",
++            ruleName="", centerX=9.1235, centerY=20, holeDiameter=2, viaDiameter=4,
++            viaType="NORMAL", topSolderExpansion=None, bottomSolderExpansion=None, locked=False,
++            unusedInnerLayers=[], propagationDelay=0)
++
++        # A pre-existing schematic mismatch is deliberately retained. Neither
++        # geometry normalization nor disk acceptance edits diagnostics.
++        leaf = dict(visible=True, errorType="Netlist Error", errorObjType="Netlist Error",
++                    ruleName="Import Changes", ruleTypeName="Import Changes",
++                    obj1=dict(typeName="Schematic Netlist", suffix=""),
++                    obj2=dict(typeName="PCB Netlist", suffix=""), objs=["err0"],
++                    explanation=dict(str="PCB and schematic netlist does not match.", param={}),
++                    globalIndex="err0", parentId="DRCTab|_|Errors|_|Netlist Error|_|Netlist Error")
++        old = [dict(name="Netlist Error", list=[dict(name="Netlist Error", list=[leaf],
++            count=1, title=["Netlist Error", "(1)"], visible=True)],
++            visible=True, count=1, title=["Netlist Error", "(1)"])]
++        base["drc"], after["drc"] = deepcopy(old), deepcopy(old)
++        req = dict(engine="pcbrouteagent", nets=["DATA+", "OUT"],
++                   netRoutes=[dict(net="DATA+"), dict(net="OUT")])
++        raw = deepcopy(after)
++        reopened = deepcopy(after)
++        reopened["state"]["Line"][0]["StartX"] = 0
++        reopened["state"]["Line"][1]["StartX"] = 2
++        reopened["state"]["Via"][0]["X"] = 9.1235
++        summary = evaluate(base, after, reopened, req, plan)
++        self.assertEqual(summary["ratlinesAfter"], 0)
++        self.assertEqual(summary["netlistErrorsBefore"], 1)
++        self.assertEqual(summary["netlistErrorsAfter"], 1)
++        self.assertEqual(summary["importChangesAfter"], 1)
++        self.assertEqual(summary["drcAfter"], 1)
++        for observed in (None, reopened):
++            normalized = disk_observation(base, after, observed, req, plan)
++            self.assertEqual(normalized["state"]["Via"][0]["X"], 9.1235)
++            self.assertEqual(normalized["drc"], old)
++            disk = assess_disk_api(disk_source(base), disk_source(after), base, normalized,
++                                   pcb_uuid="custom-board")
++            self.assertTrue(disk.offline_verified, disk.issues)
++        mismatch = assess_disk_api(disk_source(base), disk_source(after), base, after,
++                                   pcb_uuid="custom-board")
++        self.assertFalse(mismatch.offline_verified)
++        self.assertEqual(after, raw)
++        single = dict(engine="pcbrouteagent", nets=["DATA+"])
++        self.assertIs(agent_observations(base, after, None, single, plan)[0], after)
++        self.assertIs(disk_observation(base, after, None, single, plan), after)
++        for source in (False, True):
++            invalid = deepcopy(after)
++            if source:
++                invalid["source"] = invalid["source"].replace('"centerX": 9.1235', '"centerX": 9.1236')
++            else:
++                invalid["state"]["Via"][0]["X"] = 9.1236
++            with self.assertRaisesRegex(ValueError, "agent (getter|serialized primitive) mismatch"):
++                disk_observation(base, invalid, None, req, plan)
++        invalid = deepcopy(reopened)
++        invalid["state"]["Line"][0]["StartX"] = .0001
++        with self.assertRaisesRegex(ValueError, "agent getter mismatch"):
++            evaluate(base, after, invalid, req, plan)
++
+     def test_metric_agent_through_requires_exact_rule_and_persisted_pair(self):
+         from copy import deepcopy
+         from project_route import evaluate
+@@ -193,6 +287,27 @@ class AgentLayerTests(unittest.TestCase):
          for i, row in enumerate(plan["lines"]):
              row.update(x1=i*10, x2=(i+1)*10)
          verify_chain_plan(self.base, stack, plan, layers, chain)
