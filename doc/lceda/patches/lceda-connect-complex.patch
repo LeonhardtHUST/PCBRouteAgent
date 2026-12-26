@@ -1,0 +1,977 @@
+diff --git a/integrations/pcbworld-m1/agent_entry.py b/integrations/pcbworld-m1/agent_entry.py
+index 133c82c..e17a274 100644
+--- a/integrations/pcbworld-m1/agent_entry.py
++++ b/integrations/pcbworld-m1/agent_entry.py
+@@ -2,6 +2,8 @@
+ import argparse
+ import hashlib
+ import json
++import math
++import re
+ from pathlib import Path
+
+
+@@ -40,6 +42,55 @@ def verify_multi_reports(nets, routes, report, audit):
+     for key in ("airwires", "padGroups"):
+         if encode(audit[key]) != encode([sum(row[key][i] for row in per_net.values()) for i in (0, 1)]):
+             raise ValueError("multi-net aggregate connectivity mismatch")
++    if "sourceSpacingAudit" in report or "sourceSpacingAudit" in audit:
++        verify_source_spacing(report.get("sourceSpacingAudit"), audit.get("sourceSpacingAudit"), audit["drcCounts"])
++
++
++def verify_source_spacing(offline, audit, counts):
++    if (not isinstance(audit, dict) or set(audit) != {"before", "after"}
++            or encode(audit) != encode(offline)):
++        raise ValueError("agent source spacing evidence mismatch")
++    rules = {"ruleSha256", "trackTrackClearanceMm", "conservativeClearanceMm"}
++    metrics = {"conservativeRuleErrors", "sourceRuleErrors", "conservativeViolations", "sourceViolations",
++               "suppressedTrackTrackErrors", "suppressedTrackTrackViolations"}
++    for row in audit.values():
++        if (not isinstance(row, dict) or set(row) != rules | metrics
++                or not isinstance(row["ruleSha256"], str) or not re.fullmatch("[0-9a-f]{64}", row["ruleSha256"])
++                or any(type(row[k]) not in (float, int) or not math.isfinite(row[k]) for k in rules - {"ruleSha256"})
++                or not 0 < row["trackTrackClearanceMm"] < row["conservativeClearanceMm"]
++                or any(type(row[k]) is not int or row[k] < 0 for k in metrics)
++                or row["conservativeRuleErrors"] - row["sourceRuleErrors"] != row["suppressedTrackTrackErrors"]
++                or row["conservativeViolations"] - row["sourceViolations"] != row["suppressedTrackTrackViolations"]
++                or row["suppressedTrackTrackErrors"] > row["suppressedTrackTrackViolations"]
++                or row["conservativeRuleErrors"] > row["conservativeViolations"]
++                or row["sourceRuleErrors"] > row["sourceViolations"]):
++            raise ValueError("invalid agent source spacing evidence")
++    before, after = audit["before"], audit["after"]
++    if (any(before[k] != after[k] for k in rules) or after["sourceRuleErrors"]
++            or [before["conservativeViolations"], after["conservativeViolations"]] != counts
++            or after["conservativeRuleErrors"] > before["conservativeRuleErrors"]):
++        raise ValueError("agent source spacing DRC failed")
++
++
++def protected_vias(raw, normalized):
++    """Use only the converter-proven historical native metric size projection."""
++    by_id = {via["PrimitiveId"]: via for via in normalized}
++    if len(by_id) != len(normalized) or len(raw) != len(normalized):
++        raise ValueError("historical via inventory changed")
++    result = []
++    for via in raw:
++        checked = by_id.pop(via["PrimitiveId"])
++        if encode(via) != encode(checked):
++            original = (via["Diameter"], via["HoleDiameter"])
++            proven = (checked["Diameter"], checked["HoleDiameter"])
++            if (original != (24, 12) or proven != (24.0199, 12.01)
++                    or via["ViaType"] != 0 or via["DesignRuleBlindViaName"]
++                    or encode(dict(via, Diameter=proven[0], HoleDiameter=proven[1])) != encode(checked)):
++                raise ValueError("unproven historical metric via projection")
++        result.append(checked)
++    if by_id:
++        raise ValueError("unexpected historical via")
++    return result
+
+
+ def solve(request_path, load_request, prepare_board, run_workboard, extract_delta):
+@@ -135,13 +186,17 @@ def solve(request_path, load_request, prepare_board, run_workboard, extract_delt
+
+     # extract_delta checks both engine inventories on the nm grid. Preserve exact
+     # editor values for protected copper instead of round-tripping through mm.
++    vias = snapshot["vias"]
++    if multi and "template" in audit:
++        normalized = json.loads((baseline.parent / "normalized.json").read_bytes())
++        vias = protected_vias(vias, normalized["vias"])
+     before = dict(unit="mil", lines=[
+         dict(net=r["Net"], layer=r["Layer"], width=r["LineWidth"], x1=r["StartX"], y1=r["StartY"],
+              x2=r["EndX"], y2=r["EndY"]) for r in snapshot["lines"]
+     ], vias=[
+         dict(net=v["Net"], diameter=v["Diameter"], drill=v["HoleDiameter"], layers=v.get("layers", [1, 2]),
+              **({"blindRule": v["DesignRuleBlindViaName"]} if v.get("ViaType") else {}),
+-             x=v["X"], y=v["Y"]) for v in snapshot["vias"]
++             x=v["X"], y=v["Y"]) for v in vias
+     ])
+     if audit["protected"] != {k: len(before[k]) for k in ("lines", "vias")}:
+         raise ValueError("protected copper count mismatch")
+diff --git a/integrations/pcbworld-m1/agent_evidence.py b/integrations/pcbworld-m1/agent_evidence.py
+index 76f03bd..febf26b 100644
+--- a/integrations/pcbworld-m1/agent_evidence.py
++++ b/integrations/pcbworld-m1/agent_evidence.py
+@@ -233,7 +233,17 @@ def validate(run, req, base, original):
+     if "blindRule" in req:
+         require(plan["vias"] and all(v.get("blindRule") == req["blindRule"] for v in plan["vias"]),
+                 "agent blind rule changed")
+-    require(before == copper(host(base["state"], stack, spans), **options) and not before.keys() & added.keys()
++    metric_base = base
++    if multi:
++        metric_base, = user_verify.historical_metric_observations(base)
++        if metric_base is not base:
++            from integrations.lceda_agent.host_acceptance import parse_container
++
++            doc = ("PCB", req["pcb"])
++            original_disk = {(kind, pid): row for (typ, uid, kind, pid), row in
++                             parse_container(original.decode()).records.items() if (typ, uid) == doc}
++            metric_base, = user_verify.historical_metric_observations(base, disks=(original_disk,))
++    require(before == copper(host(metric_base["state"], stack, spans), **options) and not before.keys() & added.keys()
+             and before + added == after, "agent copper delta")
+     receipt = dict(resultDigest=digest(result), agent=req["agent"])
+     if "manualLayer" in req:
+diff --git a/integrations/pcbworld-m1/project_editor.py b/integrations/pcbworld-m1/project_editor.py
+index 3005621..883f519 100644
+--- a/integrations/pcbworld-m1/project_editor.py
++++ b/integrations/pcbworld-m1/project_editor.py
+@@ -1,6 +1,7 @@
+ """Fixed official API operations on a single newly created headless PCB session."""
+ import json
+ import math
++import re
+ import subprocess
+ import time
+ from uuid import uuid4
+@@ -18,7 +19,7 @@ async function guard() {
+       await eda.sys_Environment.getEditorCurrentVersion(false) !== '4.1.128' ||
+       p?.uuid !== expected.project || d?.parentProjectUuid !== expected.project ||
+       d.documentType !== 3 || d.tabId !== expected.tab || d.uuid !== expected.pcb)
+-    throw Error('document changed');
++    throw Error('PCB_ROUTE_DOCUMENT_CHANGED');
+ }
+ await guard();
+ """
+@@ -49,10 +50,10 @@ do {
+   if (!Array.isArray(page.items) || typeof page.hasMore !== 'boolean' ||
+       (total !== undefined && page.total !== total) || page.total > 10000 ||
+       (page.hasMore && (!page.items.length || page.nextCursor == null || cursor === page.nextCursor)))
+-    throw Error('ratlines');
++    throw Error('PCB_ROUTE_RATLINES');
+   total = page.total;
+   items.push(...page.items);
+-  if (items.length > total || items.length > 10000) throw Error('ratlines');
++  if (items.length > total || items.length > 10000) throw Error('PCB_ROUTE_RATLINES');
+   cursor = page.hasMore ? page.nextCursor : null;
+ } while (cursor != null);
+ const after = await eda.sys_FileManager.getDocumentSource();
+@@ -65,7 +66,7 @@ const currentLayers = await eda.pcb_Layer.getAllLayers();
+ const available = currentLayers.filter(l => l.type === 'SIGNAL' &&
+   (l.layerStatus === 1 || l.layerStatus === 2) && l.locked === false).map(l => l.id);
+ if (!layers.length || available.length !== layers.length || !layers.every(id => available.includes(id)))
+-  throw Error('routing layers changed');
++  throw Error('PCB_ROUTE_ROUTING_LAYERS_CHANGED');
+ await guard();
+ if (plan === null) {
+   const r = await eda.pcb_Document.autoRouting({RoutingNets:nets, layers, existingPrimitiveMode:'keep'});
+@@ -79,16 +80,16 @@ if (plan === null) {
+     if (!vias.length || vias.length * column.length > 1024 ||
+         vias.some(v => v.getState_ViaType() !== 0 || !nets.includes(v.getState_Net()) ||
+           Math.abs(v.getState_Diameter()-24) > .02 || Math.abs(v.getState_HoleDiameter()-12) > .02))
+-      throw Error('stack candidate');
++      throw Error('PCB_ROUTE_STACK_CANDIDATE');
+     for (const via of vias) {
+       const args = [via.getState_Net(),via.getState_X(),via.getState_Y()];
+       await guard();
+-      if (!await eda.pcb_PrimitiveVia.delete(via.getState_PrimitiveId())) throw Error('through hole');
++      if (!await eda.pcb_PrimitiveVia.delete(via.getState_PrimitiveId())) throw Error('PCB_ROUTE_THROUGH_HOLE');
+       for (const [name,drill] of column) {
+         await guard();
+         const v = await eda.pcb_PrimitiveVia.create(...args,drill,24,1,name,null,false);
+         if (!v || v.getState_ViaType() !== 1 || v.getState_DesignRuleBlindViaName() !== name)
+-          throw Error('stack segment');
++          throw Error('PCB_ROUTE_STACK_SEGMENT');
+         converted.push([v.getState_PrimitiveId(),name]);
+       }
+     }
+@@ -127,11 +128,11 @@ if (plan === null) {
+       // 4.1.128 modify() can acknowledge the requested name yet persist
+       // the first rule instead. Replace only this run's new through hole.
+       const args = [via.getState_Net(),x,y,via.getState_HoleDiameter(),via.getState_Diameter()];
+-      if (!await eda.pcb_PrimitiveVia.delete(id)) throw Error('native through hole');
++      if (!await eda.pcb_PrimitiveVia.delete(id)) throw Error('PCB_ROUTE_NATIVE_THROUGH_HOLE');
+       await guard();
+       const changed = await eda.pcb_PrimitiveVia.create(...args,1,span[0],null,false);
+       if (!changed || changed.getState_ViaType() !== 1 ||
+-          changed.getState_DesignRuleBlindViaName() !== span[0]) throw Error('native via span');
++          changed.getState_DesignRuleBlindViaName() !== span[0]) throw Error('PCB_ROUTE_NATIVE_VIA_SPAN');
+       converted.push([changed.getState_PrimitiveId(),span[0]]);
+     }
+     await guard();
+@@ -142,15 +143,27 @@ if (plan === null) {
+ const ids = [];
+ for (const v of plan.vias) {
+   await guard();
+-  const item = await eda.pcb_PrimitiveVia.create(v.net,v.x,v.y,v.drill,v.diameter,
+-    v.blindRule ? 1 : 0,v.blindRule ?? null,null,false);
++  let item;
++  try {
++    item = await eda.pcb_PrimitiveVia.create(v.net,v.x,v.y,v.drill,v.diameter,
++      v.blindRule ? 1 : 0,v.blindRule ?? null,null,false);
++  } catch {
++    throw Error(v.blindRule ? 'PCB_ROUTE_BLIND_VIA_CREATE' : 'PCB_ROUTE_THROUGH_VIA_CREATE');
++  }
++  if (!item) throw Error(v.blindRule ? 'PCB_ROUTE_BLIND_VIA_CREATE' : 'PCB_ROUTE_THROUGH_VIA_CREATE');
+   if (v.blindRule && (item.getState_ViaType() !== 1 || item.getState_DesignRuleBlindViaName() !== v.blindRule))
+-    throw Error('via rule mismatch');
++    throw Error('PCB_ROUTE_VIA_RULE_MISMATCH');
+   ids.push(item.getState_PrimitiveId());
+ }
+ for (const l of plan.lines) {
+   await guard();
+-  const item = await eda.pcb_PrimitiveLine.create(l.net,l.layer,l.x1,l.y1,l.x2,l.y2,l.width,false);
++  let item;
++  try {
++    item = await eda.pcb_PrimitiveLine.create(l.net,l.layer,l.x1,l.y1,l.x2,l.y2,l.width,false);
++  } catch {
++    throw Error('PCB_ROUTE_LINE_CREATE');
++  }
++  if (!item) throw Error('PCB_ROUTE_LINE_CREATE');
+   ids.push(item.getState_PrimitiveId());
+ }
+ await guard();
+@@ -158,6 +171,32 @@ return {ids};
+ """
+
+
++# Only official generic error codes and our own fixed script labels are
++# evidence. Never persist arbitrary reply messages.
++ERROR_CODES = {"EXECUTION_ERROR", "BRIDGE_NOT_READY", "SESSION_NOT_FOUND", "VERSION_MISMATCH", "TIMEOUT"}
++ERROR_LABELS = {
++    "PCB_ROUTE_DOCUMENT_CHANGED", "PCB_ROUTE_STALE_SOURCE", "PCB_ROUTE_RATLINES",
++    "PCB_ROUTE_ROUTING_LAYERS_CHANGED", "PCB_ROUTE_STACK_CANDIDATE", "PCB_ROUTE_THROUGH_HOLE",
++    "PCB_ROUTE_STACK_SEGMENT", "PCB_ROUTE_NATIVE_THROUGH_HOLE", "PCB_ROUTE_NATIVE_VIA_SPAN",
++    "PCB_ROUTE_VIA_RULE_MISMATCH", "PCB_ROUTE_BLIND_VIA_CREATE", "PCB_ROUTE_THROUGH_VIA_CREATE",
++    "PCB_ROUTE_LINE_CREATE",
++}
++
++
++def invocation_error(reply):
++    if not isinstance(reply, dict) or reply.get("ok") is not False:
++        return None
++    error = reply.get("error")
++    if not isinstance(error, dict):
++        return None
++    code, message = error.get("code"), error.get("message")
++    if not isinstance(code, str) or not isinstance(message, str):
++        return None
++    labels = set(re.findall(r"\bPCB_ROUTE_[A-Z_]+\b", message)) & ERROR_LABELS
++    return {"code": code if code in ERROR_CODES else "UNKNOWN",
++            "message": next(iter(labels)) if len(labels) == 1 else "UNKNOWN"}
++
++
+ def literal(value):
+     return json.dumps(value, allow_nan=False, ensure_ascii=True)
+
+@@ -196,7 +235,7 @@ return {project,pcb,tab};""")
+         code = "const expected=" + literal(self.binding) + ";\n" + GUARD
+         if source is not None:
+             code += ("if ((await eda.sys_FileManager.getDocumentSource()).split('\\n').slice(1).join('\\n')"
+-                     " !== " + literal(source.partition("\n")[2]) + ") throw Error('stale');\nawait guard();\n")
++                     " !== " + literal(source.partition("\n")[2]) + ") throw Error('PCB_ROUTE_STALE_SOURCE');\nawait guard();\n")
+         with script.open("x", encoding="utf8", newline="\n") as stream:
+             stream.write(code + body)
+         try:
+@@ -206,6 +245,14 @@ return {project,pcb,tab};""")
+                                    "--timeout", str(timeout * 1000), "--code-file", script],
+                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout + 10)
+             reply = json.loads(proc.stdout)
++            diagnostic = invocation_error(reply)
++            if diagnostic is not None:
++                try:
++                    record(self.run, key + "-invoke-error", diagnostic)
++                except OSError:
++                    # Intent remains authoritative even when diagnostics cannot
++                    # be persisted. Never redispatch an uncertain operation.
++                    pass
+             require(proc.returncode == 0 and reply["ok"] is True, "invoke")
+             if key in ("write", "save"):
+                 # This is a provisional reply, never a verified receipt. If the
+diff --git a/integrations/pcbworld-m1/project_route.py b/integrations/pcbworld-m1/project_route.py
+index 1465bae..8922c80 100644
+--- a/integrations/pcbworld-m1/project_route.py
++++ b/integrations/pcbworld-m1/project_route.py
+@@ -63,6 +63,13 @@ def inventory(index, strict=False):
+     for folder in base.iterdir():
+         if folder.name in ("pcb", "sch", "panel"):
+             visit(folder, 1)
++        elif folder.name == "eprj3-intro.md":
++            # Native EPRJ3 import registers this file with the editor's
++            # project lock. Omitting it can terminate the headless renderer.
++            data = read(folder, 8 << 20)
++            total += len(data)
++            require(total <= 128 << 20 and len(files) < 4096, "design-limit")
++            files[folder.name] = data
+         elif strict:
+             require(folder == index, "unexpected-file")
+     return files
+@@ -94,10 +101,25 @@ def select(files, index, pcb, nets):
+ ENGINES = ("native", "fastroute", "pcbrouteagent")
+
+
++def agent_metric_snapshots(request, base, *observations, containers=None):
++    """Only the frozen multi-network Agent contract uses historical via proofs."""
++    if request["engine"] != "pcbrouteagent" or "netRoutes" not in request:
++        return base, *observations
++    user_verify.validate_net_routes(request["nets"], request["netRoutes"])
++    disks = None
++    if containers is not None:
++        doc = ("PCB", request["pcb"])
++        disks = [{(kind, pid): row for (typ, uid, kind, pid), row in container.records.items()
++                  if (typ, uid) == doc} for container in containers]
++    return user_verify.historical_metric_observations(base, *observations, disks=disks)
++
++
+ def agent_baseline(original, base, req):
+     from integrations.lceda_agent.host_acceptance import assess_disk_api, parse_container
+     text = original.decode()
+-    check_snapshot_disk(parse_container(text), base, req)
++    container = parse_container(text)
++    check_snapshot_disk(container, base, req)
++    base, = agent_metric_snapshots(req, base, containers=(container,))
+     if len(user_verify.agent_stack(base)) > 2:
+         user_verify.snapshot_stacks(base)
+         return
+@@ -171,6 +193,12 @@ def check_disk(files, request, original, before, after):
+                     "unrelated-file-changed")
+     require(stable_index(files[index], request["pcb"]) == request["indexDigest"], "index-drift")
+     require(select(files, index, request["pcb"], request["nets"]) == board, "disk-board")
++    if request["engine"] == "pcbrouteagent" and "netRoutes" in request:
++        old = parse_container(original.decode())
++        new = parse_container(files[board].decode())
++        check_snapshot_disk(old, before, request)
++        check_snapshot_disk(new, after, request)
++        before, after = agent_metric_snapshots(request, before, after, containers=(old, new))
+     if request["engine"] == "native" or len(user_verify.copper_stack(before)) > 2:
+         old, new = parse_container(original.decode()), parse_container(files[board].decode())
+         compared = new
+@@ -250,7 +278,8 @@ def agent_observations(base, after, fresh, req, plan):
+                 if observation is not None:
+                     require(agent_zones.zones(observation, stack) == frozen, "agent frozen copper drift")
+         if multilayer or "netRoutes" in req:
+-            after, fresh, plan = user_verify.agent_serialized(base, after, fresh, plan)
++            after, fresh, plan = user_verify.agent_serialized(
++                base, after, fresh, plan, nets=req["nets"], net_routes=req.get("netRoutes"))
+         if multilayer:
+             agent_zones.check_contacts(frozen, plan)
+     return after, fresh, plan
+@@ -266,12 +295,14 @@ def disk_observation(base, after, fresh, req, plan):
+
+ def verify_reload_candidate(base, after, req, plan):
+     normalized, _, serialized = agent_observations(base, after, None, req, plan)
++    base, normalized = agent_metric_snapshots(req, base, normalized)
+     user_verify.verify_before_reload(base, normalized, req["nets"], serialized,
+                                      raw_after=after if req["engine"] == "pcbrouteagent" else None)
+
+
+ def verify_refresh(base, after, refreshed, req, plan):
+     normalized, fresh, serialized = agent_observations(base, after, refreshed, req, plan)
++    base, normalized, fresh = agent_metric_snapshots(req, base, normalized, fresh)
+     user_verify.verify_reloaded(normalized, fresh)
+     user_verify.verify(base, fresh, None, req["nets"], serialized)
+
+@@ -281,6 +312,8 @@ def evaluate(base, after, fresh, req, plan, *, refreshed=None):
+         normalized, fresh, serialized = agent_observations(base, after, fresh, req, plan)
+         if refreshed is not None:
+             _, normalized, _ = agent_observations(base, after, refreshed, req, plan)
++        base, normalized, fresh = agent_metric_snapshots(req, base, normalized, fresh)
++        if refreshed is not None:
+             user_verify.verify_reloaded(normalized, fresh)
+         result = user_verify.verify(base, normalized, fresh, req["nets"], serialized)
+         if req["engine"] == "pcbrouteagent" and fresh is not None:
+diff --git a/integrations/pcbworld-m1/test_agent_entry.py b/integrations/pcbworld-m1/test_agent_entry.py
+index 912b62b..df6975b 100644
+--- a/integrations/pcbworld-m1/test_agent_entry.py
++++ b/integrations/pcbworld-m1/test_agent_entry.py
+@@ -145,3 +145,28 @@ class EntryTest(unittest.TestCase):
+         self.assertEqual(result["viaChain"], chain)
+         self.assertEqual(result["config"], config)
+         self.assertEqual(self.args[3].call_args.kwargs, dict(prepared=self.args[2].return_value, via_chain=chain))
++
++    def test_source_spacing_evidence_must_be_exact_and_clean(self):
++        row = dict(ruleSha256="a" * 64, trackTrackClearanceMm=0.102, conservativeClearanceMm=0.152,
++                   conservativeRuleErrors=2, sourceRuleErrors=0, conservativeViolations=3,
++                   sourceViolations=1, suppressedTrackTrackErrors=2, suppressedTrackTrackViolations=2)
++        audit = {"before": dict(row, conservativeViolations=5, sourceViolations=3), "after": row}
++        entry.verify_source_spacing(audit, audit, [5, 3])
++        for change in (dict(row, ruleSha256="b" * 64),
++                       dict(row, sourceRuleErrors=1, suppressedTrackTrackErrors=1),
++                       dict(row, suppressedTrackTrackViolations=0)):
++            with self.subTest(change=change), self.assertRaises(ValueError):
++                changed = dict(audit, after=change)
++                entry.verify_source_spacing(changed, changed, [5, 3])
++        with self.assertRaises(ValueError):
++            entry.verify_source_spacing(audit, audit, [4, 3])
++
++    def test_metric_historical_via_projection_changes_only_proven_sizes(self):
++        raw = dict(PrimitiveId="old", Net="GND", X=10, Y=20, Diameter=24, HoleDiameter=12,
++                   ViaType=0, DesignRuleBlindViaName="")
++        proven = dict(raw, Diameter=24.0199, HoleDiameter=12.01)
++        self.assertEqual(entry.protected_vias([raw], [proven]), [proven])
++        self.assertEqual((raw["Diameter"], raw["HoleDiameter"]), (24, 12))
++        for bad in (dict(proven, X=11), dict(proven, Diameter=24.1), dict(proven, Net="OTHER")):
++            with self.assertRaises(ValueError):
++                entry.protected_vias([raw], [bad])
+diff --git a/integrations/pcbworld-m1/test_agent_multilayer.py b/integrations/pcbworld-m1/test_agent_multilayer.py
+index 51b164d..145980c 100644
+--- a/integrations/pcbworld-m1/test_agent_multilayer.py
++++ b/integrations/pcbworld-m1/test_agent_multilayer.py
+@@ -7,6 +7,267 @@ from test_user_verify import acceptance, multilayer
+ from user_verify import agent_layers, agent_stack, verify_agent_plan
+
+
++@unittest.skipUnless(acceptance, "provide the pinned collector on PYTHONPATH")
++class HistoricalMetricViaTests(unittest.TestCase):
++    def setUp(self):
++        from copy import deepcopy
++        from test_user_verify import example
++
++        def record(kind, pid, body):
++            return json.dumps(dict(type=kind, ticket=1, id=pid)) + "||" + json.dumps(body) + "|\n"
++
++        base, _, _ = example()
++        self.base = base
++        self.record = record
++        for layer in base["layers"]:
++            layer["locked"] = False
++        base["source"] += record("CANVAS", "CANVAS", dict(unit="mil"))
++        for layer, name in ((1, "TOP"), (2, "BOTTOM")):
++            base["source"] += record("LAYER", name, dict(layerId=layer, layerType=name, use=True))
++        for net in ("DATA+", "OUT", "KEEP"):
++            base["source"] += record("NET", json.dumps(["NET", net]), dict(netType="SIGNAL"))
++        context = dict(unit="mm", minRadius=9.8425, defRadius=12.0079, maxRadius=196.8504,
++                       minInner=5.9055, defInner=6.0039, maxInner=124.0157)
++        form = dict(viaOuterdiameterMin=.49999899999999997, viaOuterdiameterDefault=.61000132,
++                    viaOuterdiameterMax=10.00000032, viaInnerdiameterMin=.29999939999999997,
++                    viaInnerdiameterDefault=.30499812, viaInnerdiameterMax=6.2999975599999996)
++        base["rules"]["config"]["Physics"] = {
++            "Via Size": dict(viaSize=dict(unit="mm", isSetDefault=True, form=form)),
++            "Track": dict(track=dict(isSetDefault=True, unit="mil", form=dict(
++                data=dict(default=dict(minValue=4, maxValue=6)))))}
++        base["source"] += record("RULE", '["RULE","RADIUS","viaSize"]',
++                                  dict(ruleState="DEFAULT", ruleContext=context))
++        body = dict(partitionId="", groupId=0, netName="KEEP", ruleName="", centerX=5, centerY=0,
++                    holeDiameter=12.01, viaDiameter=24.0199, viaType="NORMAL", topSolderExpansion=None,
++                    bottomSolderExpansion=None, locked=True, unusedInnerLayers=[], propagationDelay=0)
++        base["source"] += record("VIA", "existing", body)
++        base["state"]["Via"].append(dict(PrimitiveType="Via", PrimitiveId="existing", Net="KEEP",
++                                        ViaType=0, DesignRuleBlindViaName="", X=5, Y=0,
++                                        Diameter=24, HoleDiameter=12, PrimitiveLock=True,
++                                        SolderMaskExpansion=None))
++        self.default_length = dict(ruleOrder=4, ruleKeyValue={"NET_LENGTH_TOLERANCE": ["default", None]},
++                                   copperValue={}, innerPlaneValue={}, parent=None)
++        self.disk = base["source"].replace('{"type":"DOCHEAD"}', '{"type":"DOCHEAD","ticket":0}', 1)
++        base["source"] += record("RULE_SELECTOR", '["RULE_SELECTOR",["NET",""]]', self.default_length)
++        self.req = dict(engine="pcbrouteagent", pcb="custom-board", nets=["DATA+", "OUT"],
++                        netRoutes=[dict(net="DATA+"), dict(net="OUT")])
++        self.after = deepcopy(base)
++        self.after["rats"].update(total=0, items=[])
++        self.plan = dict(unit="mil", lines=[], vias=[])
++        for net, y in (("DATA+", 20), ("OUT", 50)):
++            row = dict(PrimitiveType="Line", PrimitiveId="line-" + net, Net=net, Layer=1,
++                       StartX=0, StartY=y, EndX=10, EndY=y, LineWidth=5, PrimitiveLock=False)
++            self.after["state"]["Line"].append(row)
++            self.after["source"] += record("LINE", row["PrimitiveId"], dict(
++                partitionId="", groupId=0, netName=net, layerId=1, startX=0, startY=y,
++                endX=10, endY=y, width=5, locked=False, zIndex=-1))
++            self.plan["lines"].append(dict(net=net, layer=1, x1=0, y1=y, x2=10, y2=y, width=5))
++
++    def test_exact_disk_metric_pair_preserved_in_multinet(self):
++        from copy import deepcopy
++        from integrations.lceda_agent.host_acceptance import assess_disk_api
++        from project_route import agent_baseline, agent_metric_snapshots, evaluate
++
++        base, after = deepcopy(self.base), deepcopy(self.after)
++        self.assertFalse(assess_disk_api(self.disk, self.disk, base, base, pcb_uuid="custom-board").offline_verified)
++        agent_baseline(self.disk.encode(), self.base, self.req)
++        selector = self.record("RULE_SELECTOR", '["RULE_SELECTOR",["NET",""]]', self.default_length)
++        agent_baseline((self.disk + selector).encode(), self.base, self.req)
++        without_routes = dict(self.req)
++        del without_routes["netRoutes"]
++        with self.assertRaisesRegex(ValueError, "agent baseline drift"):
++            agent_baseline(self.disk.encode(), self.base, without_routes)
++        normal, later = agent_metric_snapshots(self.req, self.base, self.after)
++        for snapshot in (normal, later):
++            row = snapshot["state"]["Via"][0]
++            self.assertEqual((row["Diameter"], row["HoleDiameter"]), (24.0199, 12.01))
++            self.assertTrue(row["PrimitiveLock"])
++        result = evaluate(self.base, self.after, self.after, self.req, self.plan)
++        self.assertTrue(result["reopened"])
++        self.assertEqual(result["protected"], 1)
++        self.assertEqual(result["ratlinesAfter"], 0)
++        self.assertEqual(self.base, base)
++        self.assertEqual(self.after, after)
++
++    def test_predispatch_contact_uses_proven_source_diameter(self):
++        from copy import deepcopy
++
++        options = dict(net_routes=self.req["netRoutes"])
++        verify_agent_plan(self.base, self.req["nets"], self.plan, **options)
++        plan = deepcopy(self.plan)
++        # The track's half width is 2.5 mil. At 14.505 mil from the
++        # protected center, it clears the rounded 24 mil getter but
++        # contacts the proven 24.0199 mil copper disk.
++        plan["lines"][0].update(y1=14.505, y2=14.505)
++        with self.assertRaisesRegex(ValueError, "agent copper contact"):
++            verify_agent_plan(self.base, self.req["nets"], plan, **options)
++
++    def test_saved_disk_checks_preserve_old_metric_copper(self):
++        from project_route import check_disk, disk_observation, stable_index
++        from write128 import hashes
++
++        board, index = "pcb/PCB.epcb2", "board.eprj3"
++        index_raw = json.dumps(dict(format="folder", profile=dict(
++            pcbs={"custom-board": dict(uuid="custom-board")}))).encode()
++        original = {board: self.disk.encode(), index: index_raw}
++        req = dict(self.req, board=board, index=index, files=hashes(original),
++                   indexDigest=stable_index(index_raw, self.req["pcb"]))
++        # The disk stores no inactive empty-net selector. GetDocumentSource
++        # materializes it, along with the unchanged exact historical via.
++        added = self.after["source"][len(self.base["source"]):]
++        saved = dict(original)
++        saved[board] += added.encode()
++        observed = disk_observation(self.base, self.after, self.after, req, self.plan)
++        self.assertEqual(check_disk(saved, req, original[board], self.base, observed), hashes(saved))
++        changed = dict(saved)
++        changed[board] = changed[board].replace(b"24.0199", b"24.0198")
++        with self.assertRaisesRegex(ValueError, "disk-geometry"):
++            check_disk(changed, req, original[board], self.base, observed)
++
++    def test_reject_unproven_size_or_selector(self):
++        from copy import deepcopy
++        from project_route import agent_baseline, agent_metric_snapshots
++
++        for changes in (dict(Diameter=23), dict(HoleDiameter=11), dict(ViaType=1), dict(X=5.0001),
++                        dict(Net="OUT"), dict(PrimitiveLock=False)):
++            bad = deepcopy(self.base)
++            bad["state"]["Via"][0].update(changes)
++            with self.subTest(changes=changes), self.assertRaises(ValueError):
++                agent_metric_snapshots(self.req, bad)
++        for selector in (
++                ('["RULE_SELECTOR",["NET","OUT"]]', self.default_length),
++                ('["RULE_SELECTOR",["NET",""]]', dict(self.default_length, ruleKeyValue={"RADIUS": ["default", None]})),
++                ('["RULE_SELECTOR",["NET",""]]', dict(self.default_length, parent="other"))):
++            pid, body = selector
++            # Source disk must not introduce any alternate assignment.
++            with self.subTest(disk=selector), self.assertRaises(ValueError):
++                agent_baseline((self.disk + self.record("RULE_SELECTOR", pid, body)).encode(),
++                               self.base, self.req)
++        bad = deepcopy(self.base)
++        bad["source"] = bad["source"].replace("24.0199", "24.0198")
++        with self.assertRaises(ValueError):
++            agent_metric_snapshots(self.req, bad)
++        bad = deepcopy(self.base)
++        original_selector = self.record("RULE_SELECTOR", '["RULE_SELECTOR",["NET",""]]', self.default_length)
++        other_selector = self.record("RULE_SELECTOR", '["RULE_SELECTOR",["NET","OUT"]]', self.default_length)
++        bad["source"] = self.base["source"].replace(original_selector, other_selector)
++        self.assertNotEqual(bad["source"], self.base["source"])
++        with self.assertRaises(ValueError):
++            agent_metric_snapshots(self.req, bad)
++
++    def test_reject_changed_raw_getter_or_source_after_reopen(self):
++        from copy import deepcopy
++        from project_route import evaluate
++
++        for changes in (dict(Diameter=24.0199), dict(PrimitiveLock=False), dict(Net="OUT"), dict(X=5.001)):
++            changed = deepcopy(self.after)
++            changed["state"]["Via"][0].update(changes)
++            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "historical via changed"):
++                evaluate(self.base, self.after, changed, self.req, self.plan)
++        changed = deepcopy(self.after)
++        changed["source"] = changed["source"].replace("24.0199", "24.0198")
++        with self.assertRaisesRegex(ValueError, "historical via changed"):
++            evaluate(self.base, self.after, changed, self.req, self.plan)
++
++    def new_metric_via(self):
++        self.plan["vias"].append(dict(net="OUT", layers=[1, 2], x=10.12345, y=50,
++                                      diameter=24.01579, drill=12.0078))
++        self.after["state"]["Via"].append(dict(PrimitiveType="Via", PrimitiveId="new-via",
++            Net="OUT", ViaType=0, DesignRuleBlindViaName="", X=10.12345, Y=50,
++            Diameter=24, HoleDiameter=12, PrimitiveLock=False, SolderMaskExpansion=None))
++        self.after["source"] += self.record("VIA", "new-via", dict(
++            partitionId="", groupId=0, netName="OUT", ruleName="", centerX=10.1235, centerY=50,
++            holeDiameter=12.0078, viaDiameter=24.0158, viaType="NORMAL", topSolderExpansion=None,
++            bottomSolderExpansion=None, locked=False, unusedInnerLayers=[], propagationDelay=0))
++
++    def test_new_metric_via_requires_multinet_authorization_and_preserves_disk(self):
++        from copy import deepcopy
++        from project_route import check_disk, disk_observation, evaluate, stable_index
++        from user_verify import agent_serialized
++        from write128 import hashes
++
++        self.new_metric_via()
++        base, after = deepcopy(self.base), deepcopy(self.after)
++        reopened = deepcopy(after)
++        reopened["state"]["Via"][-1]["X"] = 10.1235
++        with self.assertRaisesRegex(ValueError, "agent getter mismatch"):
++            agent_serialized(base, after, reopened, self.plan)
++        with self.assertRaisesRegex(ValueError, "agent net route"):
++            agent_serialized(base, after, reopened, self.plan, nets=self.req["nets"],
++                             net_routes=list(reversed(self.req["netRoutes"])))
++        summary = evaluate(self.base, self.after, reopened, self.req, self.plan)
++        self.assertEqual(summary["protected"], 1)
++        self.assertEqual(summary["viasAdded"], 1)
++        self.assertEqual(summary["ratlinesAfter"], 0)
++        self.assertTrue(summary["reopened"])
++        self.assertEqual(self.base, base)
++        self.assertEqual(self.after, after)
++        board, index = "pcb/PCB.epcb2", "board.eprj3"
++        index_raw = json.dumps(dict(format="folder", profile=dict(
++            pcbs={"custom-board": dict(uuid="custom-board")}))).encode()
++        original = {board: self.disk.encode(), index: index_raw}
++        req = dict(self.req, board=board, index=index, files=hashes(original),
++                   indexDigest=stable_index(index_raw, self.req["pcb"]))
++        added = self.after["source"][len(self.base["source"]):]
++        saved = dict(original)
++        saved[board] += added.encode()
++        observed = disk_observation(self.base, self.after, reopened, req, self.plan)
++        self.assertEqual(check_disk(saved, req, original[board], self.base, observed), hashes(saved))
++        for before, replacement in ((b"24.0158", b"24.0157"), (b"24.0199", b"24.0198")):
++            changed = dict(saved)
++            changed[board] = changed[board].replace(before, replacement)
++            with self.subTest(changed=before), self.assertRaisesRegex(ValueError, "disk-geometry"):
++                check_disk(changed, req, original[board], self.base, observed)
++
++    def test_new_metric_via_rejects_unproven_getter_source_or_selectors(self):
++        from copy import deepcopy
++        from project_route import evaluate
++
++        self.new_metric_via()
++        for changes in (dict(Diameter=23), dict(HoleDiameter=11), dict(Diameter=24.0),
++                        dict(X=10.1234), dict(PrimitiveLock=True)):
++            bad = deepcopy(self.after)
++            bad["state"]["Via"][-1].update(changes)
++            with self.subTest(changes=changes), self.assertRaises(ValueError):
++                evaluate(self.base, bad, None, self.req, self.plan)
++        for before, replacement in (("24.0158", "24.0157"), ('"viaType": "NORMAL"', '"viaType": "BLIND"')):
++            bad = deepcopy(self.after)
++            cut = len(self.base["source"])
++            bad["source"] = bad["source"][:cut] + bad["source"][cut:].replace(before, replacement)
++            with self.subTest(changes=before), self.assertRaises(ValueError):
++                evaluate(self.base, bad, None, self.req, self.plan)
++        for selector in (
++                ('["RULE_SELECTOR",["NET","OUT"]]', self.default_length),
++                ('["RULE_SELECTOR",["NET",""]]', dict(self.default_length, copperValue={"OUT": "other"})),
++                ('["RULE_SELECTOR",["NET",""]]', dict(self.default_length, ruleKeyValue={"RADIUS": ["default", None]}))):
++            original = self.record("RULE_SELECTOR", '["RULE_SELECTOR",["NET",""]]', self.default_length)
++            replacement = self.record("RULE_SELECTOR", *selector)
++            bad_base, bad_after = deepcopy(self.base), deepcopy(self.after)
++            bad_base["source"] = bad_base["source"].replace(original, replacement)
++            bad_after["source"] = bad_after["source"].replace(original, replacement)
++            with self.subTest(selector=selector), self.assertRaisesRegex(ValueError, "agent getter mismatch"):
++                evaluate(bad_base, bad_after, None, self.req, self.plan)
++        bad_after = deepcopy(self.after)
++        bad_after["rules"]["config"]["Physics"]["Via Size"]["viaSize"]["form"]["viaOuterdiameterMax"] = 6
++        with self.assertRaisesRegex(ValueError, "agent metric rule changed"):
++            evaluate(self.base, bad_after, None, self.req, self.plan)
++
++    def test_empty_net_selector_disk_proof_before_any_metric_via_exists(self):
++        from project_route import agent_baseline
++
++        # Even without old rounded holes, the scoped selector must remain
++        # inert in both source and disk before allowing a new metric via.
++        self.base["state"]["Via"].clear()
++        self.base["source"] = "".join(line for line in self.base["source"].splitlines(keepends=True)
++                                     if '"id": "existing"' not in line)
++        disk = "".join(line for line in self.disk.splitlines(keepends=True)
++                       if '"id": "existing"' not in line)
++        agent_baseline(disk.encode(), self.base, self.req)
++        bad = disk + self.record("RULE_SELECTOR", '["RULE_SELECTOR",["NET","OUT"]]', self.default_length)
++        with self.assertRaisesRegex(ValueError, "unproven historical disk selector"):
++            agent_baseline(bad.encode(), self.base, self.req)
++
++
+ @unittest.skipUnless(acceptance, "provide the pinned collector on PYTHONPATH")
+ class AgentLayerTests(unittest.TestCase):
+     def setUp(self):
+diff --git a/integrations/pcbworld-m1/test_project_editor_errors.py b/integrations/pcbworld-m1/test_project_editor_errors.py
+new file mode 100644
+index 0000000..c0d299e
+--- /dev/null
++++ b/integrations/pcbworld-m1/test_project_editor_errors.py
+@@ -0,0 +1,103 @@
++"""Invocation diagnostics retain only closed labels and never authorize a retry."""
++import json
++from pathlib import Path
++import shutil
++import subprocess
++import tempfile
++import unittest
++from unittest.mock import Mock, patch
++
++import project_editor
++
++
++class InvocationErrorTests(unittest.TestCase):
++    def test_only_closed_labels_are_retained(self):
++        tests = [
++            ("EXECUTION_ERROR", "Uncaught Error: PCB_ROUTE_BLIND_VIA_CREATE (secret path)",
++             {"code": "EXECUTION_ERROR", "message": "PCB_ROUTE_BLIND_VIA_CREATE"}),
++            ("secret code", "secret stack sensitive source",
++             {"code": "UNKNOWN", "message": "UNKNOWN"}),
++            ("BRIDGE_NOT_READY", "PCB_ROUTE_LINE_CREATE PCB_ROUTE_DOCUMENT_CHANGED",
++             {"code": "BRIDGE_NOT_READY", "message": "UNKNOWN"}),
++            ("SESSION_NOT_FOUND", "PCB_ROUTE_STALE_SOURCE_UNRECOGNIZED",
++             {"code": "SESSION_NOT_FOUND", "message": "UNKNOWN"}),
++        ]
++        for code, message, expected in tests:
++            with self.subTest(code=code, message=message):
++                self.assertEqual(project_editor.invocation_error(
++                    {"ok": False, "error": {"code": code, "message": message}}), expected)
++        for reply in (
++            [],
++            {"ok": True, "value": {"error": "secret"}},
++            {"ok": False},
++            {"ok": False, "error": {"code": "EXECUTION_ERROR", "message": {"secret": "secret"}}},
++        ):
++            with self.subTest(reply=reply):
++                self.assertIsNone(project_editor.invocation_error(reply))
++
++    def test_failed_reply_records_diagnostic_and_retains_unknown_write(self):
++        with tempfile.TemporaryDirectory() as folder:
++            editor = project_editor.Editor.__new__(project_editor.Editor)
++            editor.exe, editor.sid, editor.rid = "exe", "session", 1
++            editor.binding, editor.run = {}, Path(folder)
++            editor.guard = Mock()
++            payload = {
++                "ok": False,
++                "error": {"code": "EXECUTION_ERROR", "message": "Error: PCB_ROUTE_STALE_SOURCE\nsecret"},
++            }
++            response = Mock(returncode=2, stdout=json.dumps(payload).encode(), stderr=b"secret source")
++            with patch("project_editor.subprocess.run", return_value=response) as invoke:
++                with self.assertRaisesRegex(ValueError, "invoke"):
++                    editor.once("write", "secret script", "head\nsecret source")
++                with self.assertRaises(FileExistsError):
++                    editor.once("write", "secret script", "head\nsecret source")
++                invoke.assert_called_once()
++            self.assertEqual({p.name for p in editor.run.iterdir()},
++                             {"write-intent.json", "write-invoke-error.json"})
++            evidence = json.loads((editor.run / "write-invoke-error.json").read_text())
++            self.assertEqual(evidence, {"code": "EXECUTION_ERROR", "message": "PCB_ROUTE_STALE_SOURCE"})
++
++    def test_diagnostic_file_failure_preserves_original_rejection(self):
++        with tempfile.TemporaryDirectory() as folder:
++            editor = project_editor.Editor.__new__(project_editor.Editor)
++            editor.exe, editor.sid, editor.rid = "exe", "session", 1
++            editor.binding, editor.run = {}, Path(folder)
++            editor.guard = Mock()
++            response = Mock(returncode=2, stdout=b'{"ok":false,"error":{"code":"TIMEOUT","message":"x"}}')
++            (editor.run / "write-invoke-error.json").mkdir()
++            with patch("project_editor.subprocess.run", return_value=response) as invoke:
++                with self.assertRaisesRegex(ValueError, "invoke"):
++                    editor.once("write", "test")
++                invoke.assert_called_once()
++            self.assertTrue((editor.run / "write-intent.json").is_file())
++            self.assertFalse((editor.run / "write-returned.json").exists())
++
++
++@unittest.skipUnless(shutil.which("node"), "Node required for the editor API fixture")
++class ScriptLabelsTests(unittest.TestCase):
++    def test_plan_create_failure_labels_do_not_expose_host_exception(self):
++        via = dict(net="A", x=5, y=6, drill=12, diameter=24)
++        line = dict(net="A", layer=1, x1=5, y1=6, x2=10, y2=10, width=8)
++        cases = [
++            (dict(vias=[via], lines=[]), "PCB_ROUTE_THROUGH_VIA_CREATE"),
++            (dict(vias=[{**via, "blindRule": "named"}], lines=[]), "PCB_ROUTE_BLIND_VIA_CREATE"),
++            (dict(vias=[], lines=[line]), "PCB_ROUTE_LINE_CREATE"),
++        ]
++        for plan, label in cases:
++            with self.subTest(label=label):
++                body = "const plan=" + json.dumps(plan) + ";\n" + """
++const guard = async () => {};
++const layers = [1,2], nets = ['A'];
++const fail = async () => { throw Error('secret host failure'); };
++const eda = {
++  pcb_Layer:{getAllLayers:()=>layers.map(id=>({id,type:'SIGNAL',layerStatus:1,locked:false}))},
++  pcb_PrimitiveVia:{create:fail},
++  pcb_PrimitiveLine:{create:fail}
++};
++(async()=>{""" + project_editor.WRITE + "})().catch(error=>console.log(error.message))"
++                result = subprocess.check_output(["node", "-e", body], text=True)
++                self.assertEqual(result.strip(), label)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/integrations/pcbworld-m1/test_project_route.py b/integrations/pcbworld-m1/test_project_route.py
+index 4da1f96..9f93a31 100644
+--- a/integrations/pcbworld-m1/test_project_route.py
++++ b/integrations/pcbworld-m1/test_project_route.py
+@@ -67,6 +67,19 @@ class ProjectTests(unittest.TestCase):
+             route.start(self.args, {}, {})
+         self.assertFalse((run / "claim.json").exists())
+
++    def test_native_intro_is_bound_to_project_copy(self):
++        intro = self.index.parent / "eprj3-intro.md"
++        intro.write_text("Native folder project introduction", encoding="utf-8")
++        original = route.inventory(self.index, strict=True)
++        self.assertEqual(original[intro.name], intro.read_bytes())
++        run = self.preview()
++        frozen = route.load(run, "request")
++        self.assertEqual(frozen["files"][intro.name], route.hashes(original)[intro.name])
++        intro.write_text("changed", encoding="utf-8")
++        with self.assertRaisesRegex(ValueError, "revision"):
++            route.start(self.args, {}, {})
++        self.assertFalse((run / "claim.json").exists())
++
+     def test_claim_never_reused(self):
+         run = self.preview()
+         route.record(run, "claim", self.args.revision)
+diff --git a/integrations/pcbworld-m1/user_verify.py b/integrations/pcbworld-m1/user_verify.py
+index 1fe1f19..7453366 100644
+--- a/integrations/pcbworld-m1/user_verify.py
++++ b/integrations/pcbworld-m1/user_verify.py
+@@ -445,6 +445,7 @@ def verify_agent_plan(base, nets, plan, *, manual=None, manual_layers=None, via_
+     else:
+         require(manual is None and manual_layers is None and via_chain is None, "mixed agent route options")
+         validate_net_routes(list(nets), net_routes)
++        base, = historical_metric_observations(base)
+     stack = agent_stack(base)
+     before = acceptance._snapshot(_geometry(base), "base")
+     require(before.full_layers and set(before.copper_layers) == set(stack) and before.full_rules,
+@@ -491,8 +492,27 @@ def verify_agent_plan(base, nets, plan, *, manual=None, manual_layers=None, via_
+     agent_zones.check_contacts(zones, plan)
+
+
+-def _metric_native_through(row, body, base, records, *, agent=False):
++_EMPTY_NET_SELECTOR = '["RULE_SELECTOR",["NET",""]]'
++_INACTIVE_SELECTOR = dict(ruleOrder=4, ruleKeyValue={}, copperValue={}, innerPlaneValue={}, parent=None)
++_DEFAULT_LENGTH_SELECTOR = dict(_INACTIVE_SELECTOR, ruleKeyValue={"NET_LENGTH_TOLERANCE": ["default", None]})
++
++
++def _historical_selectors(records):
++    from integrations.lceda_agent.acceptance import _freeze
++
++    inactive = _freeze(_INACTIVE_SELECTOR, "selector")
++    default_length = _freeze(_DEFAULT_LENGTH_SELECTOR, "selector")
++    # The client can materialize this specific inactive selector on the
++    # empty net even when the persisted source has no selector at all.
++    return all(_freeze(value, "selector") == inactive or (
++        pid == _EMPTY_NET_SELECTOR and _freeze(value, "selector") == default_length)
++        for (kind, pid), value in records.items() if kind == "RULE_SELECTOR")
++
++
++def _metric_native_through(row, body, base, records, *, agent=False, historical=False, multinet_agent=False):
+     """4.1.128 exposes 24/12 mil getters for one observed metric through-hole pair."""
++    require(not (agent and historical), "historical metric via mode")
++    require(not multinet_agent or agent, "multinet metric agent mode")
+     if not (type(row["Diameter"]) is int and type(row["HoleDiameter"]) is int
+             and (row["Diameter"], row["HoleDiameter"]) == (24, 12)
+             and (body["viaDiameter"], body["holeDiameter"]) == ((24.0158, 12.0078) if agent else (24.0199, 12.01))):
+@@ -506,8 +526,9 @@ def _metric_native_through(row, body, base, records, *, agent=False):
+     if not (len(sizes) == 1 and rule["isSetDefault"] is True and rule["unit"] == "mm"
+             and radius["ruleState"] == "DEFAULT" and context["unit"] == "mm"
+             and (context["defRadius"], context["defInner"]) == (12.0079, 6.0039)
+-            and all(value["ruleKeyValue"] == {} and value["parent"] is None
+-                    for (kind, _), value in records.items() if kind == "RULE_SELECTOR")):
++            and (_historical_selectors(records) if historical or multinet_agent else
++                 all(value["ruleKeyValue"] == {} and value["parent"] is None
++                     for (kind, _), value in records.items() if kind == "RULE_SELECTOR"))):
+         return False
+     # The source stores radii in mil, but the API reports diameters in mm.
+     form = rule["form"]
+@@ -521,10 +542,101 @@ def _metric_native_through(row, body, base, records, *, agent=False):
+     return True
+
+
+-def agent_serialized(base, after, reopened, plan):
++def historical_metric_observations(base, *observations, disks=None):
++    """Verify existing native metric holes before projecting their getter sizes."""
++    from integrations.lceda_agent import acceptance
++
++    observations = (base, *observations)
++    if disks is not None:
++        require(len(disks) == len(observations), "historical metric disk evidence")
++    document, source = source_map(base["source"])
++    proven = {}
++    for via in base["state"]["Via"]:
++        pid = via["PrimitiveId"]
++        body = source["VIA", pid]
++        if (via["Diameter"], via["HoleDiameter"]) == (body["viaDiameter"], body["holeDiameter"]):
++            continue
++        require(pid not in proven and set(via) == acceptance._VIA_KEYS
++                and set(body) == {"partitionId", "groupId", "netName", "ruleName", "centerX", "centerY",
++                                  "holeDiameter", "viaDiameter", "viaType", "topSolderExpansion",
++                                  "bottomSolderExpansion", "locked", "unusedInnerLayers", "propagationDelay"}
++                and body["partitionId"] == "" and type(body["groupId"]) is int and body["groupId"] == 0
++                and type(body["propagationDelay"]) in (int, float) and body["propagationDelay"] == 0
++                and type(via["ViaType"]) is int and via["ViaType"] == 0
++                and via["DesignRuleBlindViaName"] == "" and body["viaType"] == "NORMAL"
++                and body["ruleName"] == "" and body["unusedInnerLayers"] == []
++                and via["Net"] == body["netName"] and type(via["PrimitiveLock"]) is bool
++                and type(body["locked"]) is bool and via["PrimitiveLock"] == body["locked"]
++                and via["SolderMaskExpansion"] is None and body["topSolderExpansion"] is None
++                and body["bottomSolderExpansion"] is None
++                and all(acceptance._ticks(via[api], "historical via") ==
++                        acceptance._ticks(body[disk], "historical via")
++                        for api, disk in (("X", "centerX"), ("Y", "centerY"))),
++                "unproven historical through geometry")
++        require(_metric_native_through(via, body, base, source, historical=True),
++                "unproven historical metric via")
++        proven[pid] = (via, body)
++    # Bind the scoped empty-net selector to disk even on a board that has no
++    # historical rounded holes. A later multinet solve can add a metric via.
++    empty_net = ("RULE_SELECTOR", _EMPTY_NET_SELECTOR)
++    scoped_selector = disks is not None and acceptance._freeze(source.get(empty_net), "source selector") == (
++        acceptance._freeze(_DEFAULT_LENGTH_SELECTOR, "default selector"))
++    if not proven and not scoped_selector:
++        return observations
++    result = []
++    for index, sample in enumerate(observations):
++        if sample is None:
++            result.append(None)
++            continue
++        board, records = source_map(sample["source"])
++        require(board == document, "historical via document changed")
++        normalized = deepcopy(sample) if proven else sample
++        old = set(proven)
++        disk = None if disks is None else disks[index]
++        if disk is not None:
++            require(_historical_selectors(disk) and _historical_selectors(records),
++                    "unproven historical disk selector")
++            # The default-length selector, if persisted, must also survive
++            # exactly in the getter. All materialized selectors remain inert.
++            if ("RULE_SELECTOR", _EMPTY_NET_SELECTOR) in disk:
++                require(acceptance._freeze(disk["RULE_SELECTOR", _EMPTY_NET_SELECTOR], "disk selector") ==
++                        acceptance._freeze(records.get(("RULE_SELECTOR", _EMPTY_NET_SELECTOR)), "source selector"),
++                        "historical disk selector drift")
++            if proven:
++                key = ("RULE", '["RULE","RADIUS","viaSize"]')
++                require(acceptance._freeze(disk[key], "disk rule") == acceptance._freeze(records[key], "source rule"),
++                        "historical disk via rule drift")
++        for via in normalized["state"]["Via"]:
++            pid = via["PrimitiveId"]
++            if pid not in proven:
++                continue
++            previous, body = proven[pid]
++            require(pid in old and acceptance._freeze(via, "historical via") ==
++                    acceptance._freeze(previous, "baseline via")
++                    and acceptance._freeze(records["VIA", pid], "via source") ==
++                    acceptance._freeze(body, "baseline source")
++                    and _metric_native_through(via, body, sample, records, historical=True),
++                    "historical via changed")
++            if disk is not None:
++                require(acceptance._freeze(disk["VIA", pid], "disk via") ==
++                        acceptance._freeze(body, "baseline source"), "historical disk via drift")
++            old.remove(pid)
++            via["Diameter"], via["HoleDiameter"] = body["viaDiameter"], body["holeDiameter"]
++        require(not old, "historical via missing")
++        result.append(normalized)
++    return tuple(result)
++
++
++def agent_serialized(base, after, reopened, plan, *, nets=None, net_routes=None):
+     """Project only newly added, individually proven Agent primitives onto the disk grid."""
+     from decimal import Decimal, ROUND_HALF_UP
+
++    multinet = net_routes is not None
++    if multinet:
++        validate_net_routes(nets, net_routes)
++        require({row["net"] for kind in ("lines", "vias") for row in plan[kind]} == set(nets),
++                "agent serialized net targets")
++
+     def disk(number):
+         require(type(number) in (int, float) and math.isfinite(number), "agent coordinate")
+         return float(Decimal(str(number)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+@@ -561,7 +673,12 @@ def agent_serialized(base, after, reopened, plan):
+                 require(identity in pending, "agent serialized primitive mismatch")
+                 original = pending.pop(identity)
+                 metric = (kind == "Via" and "blindRule" not in original and row["ViaType"] == 0
+-                          and _metric_native_through(row, body, base, records, agent=True))
++                          and _metric_native_through(row, body, base, records, agent=True, multinet_agent=multinet))
++                if metric and multinet:
++                    # Recheck the same observed metric rule and inactive
++                    # selectors on every post-write or reopened observation.
++                    require(_metric_native_through(row, body, sample, source, agent=True, multinet_agent=True),
++                            "agent metric rule changed")
+                 for key, api, persisted in fields:
+                     # Before reopening, getters must still match the exact planned geometry.
+                     # A reopened getter may instead expose the proven serialized value.

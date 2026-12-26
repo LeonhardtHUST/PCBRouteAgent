@@ -137,7 +137,9 @@ python -I -B -m route_agent.integrations.lceda.chain_entry \
 
 ## 真实工程副本复核
 
-多网工作使用 [两组跨仓补丁](../doc/lceda/patches/README.md)，冻结请求的 `netRoutes` 与 `nets` 顺序一致。将多网请求交给原有 `plan`、`verify-plan` 命令，它们从内含的逐网设置读取布线意图。控制器 CLI 的 `--net-routes` 传递 JSON 数组，例子针对六层的三网样板。
+复杂工程的可控目标切线与离线容量试验使用 `scripts/prepare_lceda_scale_copy.py` 、`scripts/prepare_lceda_stack_scale.py` 和 `scripts/lceda_capacity_probe.py`。切线脚本根据实际源文件摘要及逐项确认的目标铜记录创建独立工程副本，复核其它活动记录及文件完整性。叠层脚本检查 4–12 层信号栈、总物理厚度、授权切线及具名孔路径。容量脚本为规则及容量探针。若真实原厂独立开板对同网同层 T 形连接执行几何等价拆线，可使用 `scripts/normalize_lceda_t_node.py` 对两份真实冻结采样和新派生源进行严格覆盖证明，得到新源文件清单及新的预览授权。原生导入、精确源规则及真实规模化回执见[复杂工程联调记录](lceda-scale-acceptance.md)。
+
+多网工作使用 [跨仓补丁](../doc/lceda/patches/README.md)，冻结请求的 `netRoutes` 与 `nets` 顺序一致。将多网请求交给原有 `plan`、`verify-plan` 命令，它们从内含的逐网设置读取布线意图。控制器 CLI 的 `--net-routes` 传递 JSON 数组，例子针对六层的三网样板。
 
 ```bash
 routes='[{"net":"GND"},{"net":"LED_X","manualLayers":[15,18],"viaChain":["TopInner1","Inner1Inner4","TopInner4"]},{"net":"V_LED","manualLayer":16}]'

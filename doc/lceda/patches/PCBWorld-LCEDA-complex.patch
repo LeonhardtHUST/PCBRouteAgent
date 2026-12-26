@@ -1,0 +1,2466 @@
+diff --git a/pcb_world/lceda/agent.py b/pcb_world/lceda/agent.py
+index 2ef0274..ac190b0 100644
+--- a/pcb_world/lceda/agent.py
++++ b/pcb_world/lceda/agent.py
+@@ -95,8 +95,15 @@ def _snapshot(snapshot, request, geom):
+         for item in host[key]:
+             if any(type(item.get(f)) not in (float, int) or not math.isfinite(item[f]) for f in fields):
+                 raise ValueError(f"missing or invalid {key} geometry")
++    implicit = {o["id"]: o["sourcePath"] for o in geom["outlines"] if "sourcePath" in o}
+     for item in host["boardOutline"]:
+-        _outline(item.get("Polygon", {}).get("polygon"))
++        path = item.get("Polygon", {}).get("polygon")
++        _outline(path)
++        identity = item.get("PrimitiveId")
++        if identity in implicit and path != implicit.pop(identity):
++            raise ValueError("implicit outline differs from the frozen source path")
++    if implicit:
++        raise ValueError("missing implicit source outline")
+     for via in host["vias"]:
+         if via.get("viaType") == "BLIND":
+             name = via.get("DesignRuleBlindViaName")
+@@ -116,6 +123,13 @@ def _snapshot(snapshot, request, geom):
+                                   for p in host["pads"])
+             or len({key[0] for key in expected}) != len(geom["pads"])):
+         raise ValueError("snapshot pad identity mismatch")
++    if any(p.get("standalone") is True for p in geom["pads"]):
++        from .reconcile import _standalone_npth_matches
++
++        by_identity = {p["PrimitiveId"]: p for p in host["pads"]}
++        if any(not _standalone_npth_matches(p, by_identity[p["id"]])
++               for p in geom["pads"] if p.get("standalone") is True):
++            raise ValueError("snapshot standalone NPTH geometry mismatch")
+     if set(host.get("rules", {})) != set(_RULES):
+         raise ValueError("incomplete or unsupported snapshot rules")
+     for key, field in _RULES.items():
+@@ -468,13 +482,14 @@ def extract_delta(baseline, routed, mapping, nets):
+         if "host.json" in digests and _digest(base.parent / "host.json") != digests["host.json"]:
+             raise ValueError("frozen host snapshot changed")
+     _snapshot(_load(reference), meta, geom)
+-    before = read_board(base, pro, geom, nets, baseline=True)
++    before = read_board(base, pro, geom, nets, baseline=True, source_spacing=routes is not None)
+     # Isolate the routed file from untrusted neighbouring project/rule files.
+     with tempfile.TemporaryDirectory() as tmp:
+         copy = Path(tmp) / "board.kicad_pcb"
+         shutil.copyfile(routed, copy)
+         shutil.copyfile(pro, copy.with_suffix(".kicad_pro"))
+-        after = read_board(copy, copy.with_suffix(".kicad_pro"), geom, nets, baseline=False)
++        after = read_board(copy, copy.with_suffix(".kicad_pro"), geom, nets, baseline=False,
++                           source_spacing=routes is not None)
+         digest = _digest(copy)
+     if before["engine"] != after["engine"] or before["engine"] != meta["engine"]:
+         raise ValueError("engine identity changed")
+@@ -518,6 +533,19 @@ def extract_delta(baseline, routed, mapping, nets):
+         raise ValueError("non-target connectivity changed")
+     if Counter(after["violations"]) - Counter(before["violations"]):
+         raise ValueError("new DRC violation")
++    before_spacing = before.get("sourceSpacingAudit")
++    after_spacing = after.get("sourceSpacingAudit")
++    if (before_spacing is None) != (after_spacing is None):
++        raise ValueError("source spacing evidence changed across save/reopen")
++    if after_spacing is not None:
++        if (any(before_spacing[key] != after_spacing[key] for key in (
++                "ruleSha256", "trackTrackClearanceMm", "conservativeClearanceMm"))
++                or after_spacing["sourceRuleErrors"]
++                or after_spacing["conservativeViolations"] != len(after["violations"])
++                or before_spacing["conservativeViolations"] != len(before["violations"])):
++            raise ValueError("source spacing audit failed")
++        if before_spacing["suppressedTrackTrackViolations"] or after_spacing["suppressedTrackTrackViolations"]:
++            delta["report"]["sourceSpacingAudit"] = {"before": before_spacing, "after": after_spacing}
+     delta["report"].update(routedDigest=digest, baselineDigest=_digest(base),
+                            engine=meta["engine"], sourceDigest=meta["sourceDigest"],
+                            snapshotDigest=meta["digests"]["snapshot.json"], rulesDigest=_digest(pro),
+diff --git a/pcb_world/lceda/effective_rules.py b/pcb_world/lceda/effective_rules.py
+index 556e567..a7c714a 100644
+--- a/pcb_world/lceda/effective_rules.py
++++ b/pcb_world/lceda/effective_rules.py
+@@ -56,6 +56,12 @@ def validate_selectors(records, nets):
+         seen.add(name)
+         if record.body == {}:  # Deleted selector, no assignment to apply.
+             continue
++        if name == "" and record.body == dict(ruleOrder=4,
++                ruleKeyValue={"NET_LENGTH_TOLERANCE": ["default", None]},
++                copperValue={}, innerPlaneValue={}, parent=None):
++            # The real editor exposes this default on the unassigned network.
++            # It does not assign a length-tuning constraint to any routed net.
++            continue
+         _require(record.body == dict(ruleOrder=4, ruleKeyValue={}, copperValue={},
+                                          innerPlaneValue={}, parent=None),
+                  "unsupported or ambiguous rule selector")
+diff --git a/pcb_world/lceda/eprj3.py b/pcb_world/lceda/eprj3.py
+index 48b1238..eb93be9 100644
+--- a/pcb_world/lceda/eprj3.py
++++ b/pcb_world/lceda/eprj3.py
+@@ -5,12 +5,14 @@ an ordinary Python model for conversion and geometry comparison.
+ """
+ from __future__ import annotations
+
++import io
+ import json
+ import math
+ import os
++from collections.abc import Iterable
+ from dataclasses import dataclass, field
+ from pathlib import Path
+-from typing import Any, Iterable, NamedTuple
++from typing import Any, NamedTuple
+
+ MIL_TO_MM = 0.0254
+
+@@ -22,6 +24,7 @@ class Eprj3Record:
+     id: Any
+     body: dict[str, Any]
+     head: dict[str, Any] = field(default_factory=dict)
++    tombstone: bool = False
+
+
+ @dataclass
+@@ -100,14 +103,17 @@ def _net_name(record_id: Any) -> str | None:
+     return None
+
+
+-def parse_record_line(line: str) -> tuple[dict[str, Any], dict[str, Any]]:
+-    """Parse one record using the first ``||`` separator only."""
++def _record_parts(line: str) -> tuple[str, str]:
+     raw = line.rstrip("\r\n")
+     if "||" not in raw:
+         raise ValueError("record line has no || separator")
+     head_text, body_text = raw.split("||", 1)
+-    if body_text.endswith("|"):
+-        body_text = body_text[:-1]
++    return head_text, body_text.removesuffix("|")
++
++
++def parse_record_line(line: str) -> tuple[dict[str, Any], dict[str, Any]]:
++    """Parse one record using the first ``||`` separator only."""
++    head_text, body_text = _record_parts(line)
+     head = json.loads(head_text)
+     if not body_text:
+         body: dict[str, Any] = {}
+@@ -120,37 +126,123 @@ def parse_record_line(line: str) -> tuple[dict[str, Any], dict[str, Any]]:
+     return head, body
+
+
+-def parse_container(path: str | os.PathLike[str]) -> list[Eprj3Document]:
++def _unique_object(pairs):
++    result = {}
++    for key, value in pairs:
++        if key in result:
++            raise ValueError(f"duplicate JSON field: {key}")
++        result[key] = value
++    return result
++
++
++def _invalid_constant(value):
++    raise ValueError(f"non-finite JSON number: {value}")
++
++
++def _native_name(value):
++    return (isinstance(value, str) and 0 < len(value) <= 256
++            and value == value.strip() and value.isprintable())
++
++
++def parse_record_event(line: str, *, strict: bool = True) -> Eprj3Record:
++    """Preserve the distinction between a tombstone and an empty JSON object.
++
++    Native eprj3 tombstones omit the body after the separator. An explicit
++    object (even {}) remains an active value until a later record deletes it.
++    """
++    head_text, body_text = _record_parts(line)
++    options = {"object_pairs_hook": _unique_object, "parse_constant": _invalid_constant}
++    head = json.loads(head_text, **options)
++    body = json.loads(body_text, **options) if body_text else {}
++    if not strict and not isinstance(body, dict):
++        # Preserve the ordinary inspection parser's handling of opaque
++        # library values. The frozen routing gate rejects non-object bodies.
++        body = {"value": body}
++    if not isinstance(head, dict) or not isinstance(body, dict):
++        raise ValueError("record requires a header and an object body")  # noqa: TRY004
++    kind = head.get("type")
++    if not isinstance(kind, str) or not kind.strip():
++        raise ValueError("record requires a type")
++    ticket = head.get("ticket")
++    # Older static fixtures omit tickets. Such records cannot participate
++    # in a version history, but a unique legacy identity is unambiguous.
++    if "ticket" in head and (type(ticket) is not int or ticket < 0):
++        raise ValueError("invalid record ticket")
++    identity = head.get("id")
++    tombstone = not body_text
++    if strict and ticket is not None:
++        expected = {"type", "ticket"} if kind == "DOCHEAD" else {"type", "ticket", "id"}
++        if set(head) != expected or not _native_name(kind):
++            raise ValueError("invalid native record header")
++        if kind != "DOCHEAD" and not isinstance(identity, list) and not _native_name(identity):
++            raise ValueError("invalid native record identity")
++    if kind == "DOCHEAD":
++        if tombstone or any(not isinstance(body.get(key), str) or not body[key].strip()
++                            for key in ("docType", "uuid")):
++            raise ValueError("invalid document identity")
++        if strict and ticket is not None and not all(_native_name(body[key]) for key in ("docType", "uuid")):
++            raise ValueError("invalid native document identity")
++    elif kind == "DELETE_DOC" and strict:
++        # Document lifecycle markers are not ordinary per-record deletions.
++        # Inspection may retain them, but a frozen board must be explicit.
++        raise ValueError("unsupported document deletion")
++    elif not isinstance(identity, (str, list)) or not identity:
++        raise ValueError("record requires an identity")
++    elif tombstone and ticket is None:
++        raise ValueError("tombstone requires a ticket")
++    return Eprj3Record(kind, ticket, identity, body, head=head, tombstone=tombstone)
++
++
++def effective_records(records: Iterable[Eprj3Record]) -> list[Eprj3Record]:
++    """Select the latest record of each identity within one document.
++
++    Conflicting versions are rejected even when superseded by a later ticket.
++    The resulting order follows the selected records in the original log.
++    """
++    history = {}
++    latest = {}
++    for index, record in enumerate(records):
++        # JSON encoding also gives legacy structured IDs a hashable identity.
++        key = (record.type, json.dumps(record.id, sort_keys=True, allow_nan=False))
++        ticket = record.ticket
++        version = (key, ticket)
++        signature = (record.tombstone, json.dumps(record.body, sort_keys=True, allow_nan=False))
++        if key in latest and (ticket is None or latest[key][1].ticket is None):
++            raise ValueError(f"ambiguous record without ticket: {record.type} {record.id!r}")
++        if version in history and history[version] != signature:
++            raise ValueError(f"conflicting record ticket: {record.type} {record.id!r}")
++        history[version] = signature
++        if key not in latest or ticket > latest[key][1].ticket:
++            latest[key] = (index, record)
++    return [record for _, record in sorted(latest.values()) if not record.tombstone]
++
++
++def parse_container(path: str | os.PathLike[str], *, source_bytes: bytes | None = None,
++                    strict: bool = False) -> list[Eprj3Document]:
+     """Read an eprj3 PCB container and group records by DOCHEAD."""
+     source = Path(path)
+     documents: list[Eprj3Document] = []
+     current: Eprj3Document | None = None
+-    with source.open("r", encoding="utf-8-sig", newline=None) as stream:
++    if source_bytes is None:
++        stream = source.open("r", encoding="utf-8-sig", newline=None)
++    else:
++        stream = io.StringIO(source_bytes.decode("utf-8-sig"), newline=None)
++    with stream:
+         for line_number, line in enumerate(stream, 1):
+             if not line.strip():
+                 continue
+             try:
+-                head, body = parse_record_line(line)
++                record = parse_record_event(line, strict=strict)
+             except ValueError as exc:
+                 raise ValueError(f"{source}:{line_number}: {exc}") from exc
+-            record_type = str(head.get("type", ""))
+-            if record_type == "DOCHEAD":
+-                doc_type = str(body.get("docType", ""))
+-                uuid = str(body.get("uuid", ""))
+-                current = Eprj3Document(doc_type=doc_type, uuid=uuid, head=body)
++            if record.type == "DOCHEAD":
++                current = Eprj3Document(doc_type=record.body["docType"], uuid=record.body["uuid"],
++                                        head=record.body)
+                 documents.append(current)
+                 continue
+             if current is None:
+                 raise ValueError(f"{source}:{line_number}: record before DOCHEAD")
+-            current.records.append(
+-                Eprj3Record(
+-                    type=record_type,
+-                    ticket=head.get("ticket"),
+-                    id=head.get("id"),
+-                    body=body,
+-                    head=head,
+-                )
+-            )
++            current.records.append(record)
+     if not documents:
+         raise ValueError(f"{source}: no DOCHEAD records")
+     return documents
+@@ -178,10 +270,13 @@ def _find_epcb2(path: Path) -> Path:
+     raise FileNotFoundError(path)
+
+
+-def load_project(path: str | os.PathLike[str]) -> PcbProject:
++def load_project(path: str | os.PathLike[str], *, source_bytes: bytes | None = None,
++                 strict: bool = False) -> PcbProject:
+     source = Path(path)
+     epcb2 = _find_epcb2(source)
+-    documents = parse_container(epcb2)
++    documents = parse_container(epcb2, source_bytes=source_bytes, strict=strict)
++    for doc in documents:
++        doc.records = effective_records(doc.records)
+     pcb_docs = [doc for doc in documents if doc.doc_type == "PCB"]
+     if not pcb_docs:
+         raise ValueError(f"{epcb2}: no PCB document")
+diff --git a/pcb_world/lceda/host_snapshot.py b/pcb_world/lceda/host_snapshot.py
+index 8606538..0d0d4a0 100644
+--- a/pcb_world/lceda/host_snapshot.py
++++ b/pcb_world/lceda/host_snapshot.py
+@@ -3,11 +3,12 @@ from __future__ import annotations
+
+ from collections import Counter
+ import hashlib
++import io
+ import json
+ import math
+ from pathlib import Path
+
+-from .eprj3 import Eprj3Document, Eprj3Record, PcbProject, _net_name, parse_record_line
++from .eprj3 import Eprj3Document, PcbProject, _net_name, effective_records, parse_record_event
+ from .blind import spans
+ from .stack import source_stack
+ from .planes import copper_zones, plane_ids
+@@ -15,19 +16,20 @@ from .to_kicad import _footprint_for_component
+
+
+ def _source(text, uuid):
+-    rows = iter(text.splitlines())
+-    head, doc = parse_record_line(next(rows, ""))
+-    if head["type"] != "DOCHEAD" or doc["docType"] != "PCB" or doc["uuid"] != uuid:
++    # The source API contains JSON text; Unicode separators within string
++    # values are not record boundaries.
++    rows = iter(row for row in io.StringIO(text, newline=None) if row.strip())
++    header = parse_record_event(next(rows, ""))
++    if header.type != "DOCHEAD" or header.body["docType"] != "PCB" or header.body["uuid"] != uuid:
+         raise ValueError("host PCB identity mismatch")
+-    records, nets = [], []
+-    for row in rows:
+-        header, body = parse_record_line(row)
+-        kind = header["type"]
+-        if kind in {"DOCHEAD", "FILL", "REGION", "KEEPOUT", "ARC"}:
+-            raise ValueError(f"unsupported host source record {kind}")
+-        record = Eprj3Record(kind, header.get("ticket"), header["id"], body)
+-        records.append(record)
+-        if kind == "NET":
++    events = [parse_record_event(row) for row in rows]
++    if any(record.type == "DOCHEAD" for record in events):
++        raise ValueError("duplicate host document header")
++    records, nets = effective_records(events), []
++    for record in records:
++        if record.type in {"FILL", "REGION", "KEEPOUT", "ARC"}:
++            raise ValueError(f"unsupported host source record {record.type}")
++        if record.type == "NET":
+             name = _net_name(record.id)
+             if name is None:
+                 raise ValueError("invalid host net")
+@@ -53,6 +55,11 @@ def _inventory(records, *, round_dielectrics=False):
+             if isinstance(name, str) and name.startswith("{"):
+                 # The editor reorders the embedded device identity's keys.
+                 body["attrs"]["DeviceName"] = json.dumps(json.loads(name), sort_keys=True)
++        if kind == "ATTR" and body.get("key") in {"Footprint", "Designator"}:
++            # Native import/open can reorder these visible component labels.
++            # All identity, value, position, and attachment fields stay bound.
++            if type(body.get("zIndex")) is int:
++                body.pop("zIndex")
+         if body.get("specialColor") is None:
+             body.pop("specialColor", None)
+         if kind == "LAYER":
+@@ -202,8 +209,12 @@ def verify_projection(snapshot, raw, request):
+
+
+ def _components(host, project):
++    from .reconcile import _exact_number, _standalone_npth_matches
++    from .to_kicad import _hole_info
++
+     components = {r.id: r for r in project.components}
+     listed = Counter()
++    source_pads = {}
+     for row in host["components"]:
+         record = components.pop(row["PrimitiveId"])
+         fp, _, _ = _footprint_for_component(project, record)
+@@ -213,14 +224,79 @@ def _components(host, project):
+             raise ValueError("host component mismatch")
+         for pad in row["Pads"]:
+             listed[record.id + pad["primitiveId"], pad["padNumber"], pad["net"]] += 1
++        for pad in fp.by_type.get("PAD", []):
++            identity = record.id + pad.id
++            if identity in source_pads:
++                raise ValueError("ambiguous component pad source identity")
++            source_pads[identity] = pad.body
++    standalone = {}
++    for record in project.main.by_type.get("PAD", []):
++        from .to_kicad import _standalone_npth
++
++        if record.id in source_pads or record.id in standalone:
++            raise ValueError("ambiguous standalone pad identity")
++        standalone[record.id] = _standalone_npth(record)
++        listed[record.id, "", ""] += 1
+     if components or listed != Counter((p["PrimitiveId"], p["PadNumber"], p["Net"]) for p in host["pads"]):
+         raise ValueError("host component pad identity mismatch")
+     for p in host["pads"]:
+-        if (p["HoleOffsetX"] or p["HoleOffsetY"] or p["SpecialPad"]
++        identity = p["PrimitiveId"]
++        if identity in standalone:
++            if not _standalone_npth_matches(standalone[identity], p):
++                raise ValueError("host standalone NPTH geometry mismatch")
++            continue
++        source = source_pads[identity]
++        has_hole = _hole_info(source.get("hole")) is not None
++        # Hole offsets are expressed in LCEDA's local pad coordinates. The
++        # source gate admits only configurations with a proven transform.
++        # Offset/angle fields on a pad without a hole are inactive.
++        x = source.get("padOffsetX", 0) if has_hole else 0
++        y = source.get("padOffsetY", 0) if has_hole else 0
++        angle = source.get("relativeAngle", 0) if has_hole else 0
++        if (not _exact_number(p["HoleOffsetX"], x) or not _exact_number(p["HoleOffsetY"], y)
++                or not _exact_number(p.get("HoleRotation", 0), angle) or p["SpecialPad"]
+                 or (p["Hole"] is not None and p["Metallization"] is not True)):
+             raise ValueError("unsupported host pad geometry")
+
+
++def _historical_metric_vias(host, records, config, rules):
++    """Project the observed 4.1.128 native metric through-hole serialization."""
++    from .reconcile import _exact_number
++
++    by_id = {r.id: r.body for r in records if r.type == "VIA"}
++    for via in host["vias"]:
++        body = by_id[via["PrimitiveId"]]
++        sizes = (body["viaDiameter"], body["holeDiameter"])
++        if _exact_number(via["Diameter"], sizes[0]) and _exact_number(via["HoleDiameter"], sizes[1]):
++            continue
++        if (sizes != (24.0199, 12.01) or type(via["Diameter"]) is not int
++                or type(via["HoleDiameter"]) is not int
++                or (via["Diameter"], via["HoleDiameter"]) != (24, 12)
++                or via["ViaType"] != 0 or body["viaType"] != "NORMAL" or body.get("ruleName")
++                or body.get("unusedInnerLayers") or via["DesignRuleBlindViaName"]
++                or via["Net"] != body["netName"] or via["PrimitiveLock"] is not body["locked"]
++                or not _exact_number(via["X"], body["centerX"])
++                or not _exact_number(via["Y"], body["centerY"])):
++            raise ValueError("unproven historical via geometry")
++        radius = [r.body for r in records if r.type == "RULE" and r.id == '["RULE","RADIUS","viaSize"]']
++        sizes_config = config["Physics"]["Via Size"]
++        if len(radius) != 1 or set(sizes_config) != {"viaSize"}:
++            raise ValueError("unproven historical metric via rule")
++        context = radius[0]["ruleContext"]
++        if (rules["selection"]["RADIUS"] != "viaSize" or radius[0]["ruleState"] != "DEFAULT"
++                or context["unit"] != "mm" or (context["defRadius"], context["defInner"]) != (12.0079, 6.0039)
++                or sizes_config["viaSize"]["unit"] != "mm" or sizes_config["viaSize"]["isSetDefault"] is not True):
++            raise ValueError("unproven historical metric via rule")
++        form = sizes_config["viaSize"]["form"]
++        for label, key, size in zip(("Outer", "Inner"), ("Radius", "Inner"), sizes):
++            field = "via" + label + "diameter"
++            if (any(context[prefix + key] * 2 * 0.0254 != form[field + suffix]
++                    for prefix, suffix in (("min", "Min"), ("def", "Default"), ("max", "Max")))
++                    or not form[field + "Min"] <= size * 0.0254 <= form[field + "Max"]):
++                raise ValueError("unproven historical metric via rule")
++        via["Diameter"], via["HoleDiameter"] = sizes
++
++
+ def normalize_host(snapshot, request, project, rules):
+     """Validate host.json against the frozen container and its effective rules."""
+     from .effective_rules import validate_selectors, verify_host_rules
+@@ -241,6 +317,8 @@ def normalize_host(snapshot, request, project, rules):
+                 raise ValueError(f"host {source_kind} identity mismatch")
+         _components(host, project)
+         host["rules"] = verify_host_rules(rules, snapshot["rules"])
++        if "netRoutes" in request:
++            _historical_metric_vias(host, records, snapshot["rules"]["config"], rules)
+         return host
+     except (KeyError, IndexError, AttributeError, TypeError) as exc:
+         raise ValueError(f"invalid host snapshot: {exc}") from exc
+diff --git a/pcb_world/lceda/pair_spacing.py b/pcb_world/lceda/pair_spacing.py
+new file mode 100644
+index 0000000..87fb187
+--- /dev/null
++++ b/pcb_world/lceda/pair_spacing.py
+@@ -0,0 +1,181 @@
++"""Independently audit a narrower, verified LCEDA Track–Track clearance."""
++from __future__ import annotations
++
++import math
++from collections import Counter
++from decimal import Decimal
++from fractions import Fraction
++from hashlib import sha256
++from pathlib import Path
++from tempfile import TemporaryDirectory
++
++from pcb_world.engine.drc import DRC_SEVERITY_ERROR
++
++from .delta import _nm
++
++_CLEARANCE = 5
++_UNCONNECTED = 1
++_NM_PER_MM = 1_000_000
++_MIL_TO_MM = Decimal("0.0254")
++_TEMPLATE = "JLCPCB Capability(Two Layers Board)"
++
++
++def _positive_number(value):
++    if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
++        raise ValueError("invalid Track–Track clearance dimension")
++    return Decimal(str(value))
++
++
++def _rule(rules):
++    if rules.get("template") != _TEMPLATE:
++        return None
++    try:
++        rows = rules["safe_clearance"]
++        layers = [row["layerId"] for row in rows]
++        stack = rules["copper_stack"]
++        if (not stack or any(type(layer) is not int for layer in [*stack, *layers])
++                or len(set(stack)) != len(stack) or {1, 2} - set(stack)
++                or not rows
++                or len(set(layers)) != len(layers)
++                or (layers != [1] and set(layers) != set(stack))):
++            raise ValueError("incomplete Track–Track layer coverage")
++        if not all(row["isOpen"] is True and not row["columnNames"]
++                   and len(row["content"][0]) == 1 for row in rows):
++            raise ValueError("invalid Track–Track clearance axis")
++        values = [row["content"][0][0] for row in rows]
++        if any(type(value) not in (int, float) or not math.isfinite(value) or value < 0
++               for value in values):
++            raise ValueError("invalid Track–Track clearance dimension")
++        source_values = {Decimal(str(value)) * _MIL_TO_MM for value in values}
++        conservative = _positive_number(rules["safe_clearance_mm"])
++    except (KeyError, TypeError, IndexError, OverflowError) as exc:
++        raise ValueError("incomplete frozen Track–Track spacing") from exc
++    if len(source_values) != 1:
++        return None
++    source, = source_values
++    if not 1 <= source * _NM_PER_MM or _nm(float(source)) >= _nm(float(conservative)):
++        return None
++    contents = (
++        '(version 1)\n'
++        '(rule "LCEDA track track physical spacing"\n'
++        '  (condition "A.Type == \'Track\' && B.Type == \'Track\'")\n'
++        f'  (constraint clearance (min {source.normalize():f}mm)))\n'
++    ).encode("ascii")
++    return contents, source, conservative
++
++
++def _track_pair(violation, tracks):
++    if violation.error_code != _CLEARANCE:
++        return None
++    a, b = tracks.get(violation.item_a), tracks.get(violation.item_b)
++    if (a is None or b is None or a.layer != b.layer or a.layer != violation.layer
++            or not a.net_name or not b.net_name or a.net_name == b.net_name
++            or sorted(violation.net_names) != sorted((a.net_name, b.net_name))):
++        return None
++    return a, b
++
++
++def _signature(violation, tracks):
++    # A retained Track–Track clearance failure names the new threshold.
++    # KiCad also prints the unchanged default netclass by name when a
++    # custom file is loaded. Keep the required and actual values intact.
++    message = None if _track_pair(violation, tracks) else violation.message
++    if message is not None and violation.error_code == _CLEARANCE:
++        message = message.replace("(netclass 'Default' clearance ", "( clearance ")
++    return (violation.error_code, violation.error_type, violation.severity, violation.layer,
++            _nm(violation.x_mm), _nm(violation.y_mm), tuple(sorted(violation.net_names)),
++            tuple(sorted((violation.item_a, violation.item_b))), message)
++
++
++def _side(a, b, p):
++    return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
++
++
++def _point_distance_squared(p, a, b):
++    x, y = p[0] - a[0], p[1] - a[1]
++    dx, dy = b[0] - a[0], b[1] - a[1]
++    length_squared = dx * dx + dy * dy
++    projection = x * dx + y * dy
++    if 0 < projection < length_squared:
++        return Fraction((dx * y - dy * x) ** 2, length_squared)
++    if projection <= 0:
++        return x * x + y * y
++    return (x - dx) ** 2 + (y - dy) ** 2
++
++
++def _has_clearance(first, second, clearance):
++    # Route geometry is on KiCad's integer nanometre grid. Use an exact
++    # squared capsule distance, including the two half-widths.
++    def segment(track):
++        a = (_nm(track.x1_mm), _nm(track.y1_mm))
++        b = (_nm(track.x2_mm), _nm(track.y2_mm))
++        width = _nm(track.width_mm)
++        if a == b or width <= 0:
++            raise ValueError("invalid audited track geometry")
++        return a, b, width
++
++    a, b, w1 = segment(first)
++    c, d, w2 = segment(second)
++    if _side(a, b, c) * _side(a, b, d) < 0 and _side(c, d, a) * _side(c, d, b) < 0:
++        return False
++    minimum = Fraction(clearance) * _NM_PER_MM + Fraction(w1 + w2, 2)
++    distance_squared = min(_point_distance_squared(a, c, d), _point_distance_squared(b, c, d),
++                           _point_distance_squared(c, a, b), _point_distance_squared(d, a, b))
++    return distance_squared >= minimum ** 2
++
++
++def _rule_error_count(violations):
++    return sum(v.severity == DRC_SEVERITY_ERROR and v.error_code != _UNCONNECTED for v in violations)
++
++
++def audit_pair_spacing(engine, rules, conservative_violations):
++    """Recompute with verified source spacing and report both error counts.
++
++    The persisted board and its conservative routing project remain unchanged.
++    A caller must gate on `sourceRuleErrors` whenever this audit is present.
++    """
++    rule = _rule(rules)
++    if rule is None:
++        return None
++    contents, source, conservative = rule
++    inventory = list(engine.get_tracks())
++    original = list(conservative_violations)
++    with TemporaryDirectory(prefix="lceda-pair-spacing-") as directory:
++        path = Path(directory) / "pair-spacing.kicad_dru"
++        path.write_bytes(contents)
++        precise = list(engine.run_drc(str(path)))
++    # Track identity is evidence only for DRC items that reference it. Other
++    # tracks remain subject to the caller's complete copper geometry checks.
++    referenced = {item for v in original + precise for item in (v.item_a, v.item_b)}
++    tracks = {}
++    for track in inventory:
++        if track.uuid not in referenced:
++            continue
++        if not track.uuid or track.uuid in tracks:
++            raise ValueError("ambiguous track identity in Track–Track spacing audit")
++        tracks[track.uuid] = track
++    indexed = {_signature(v, tracks): v for v in original}
++    counts = Counter(_signature(v, tracks) for v in original)
++    new_counts = Counter(_signature(v, tracks) for v in precise)
++    if new_counts - counts:
++        raise ValueError("Track–Track spacing changed an existing diagnostic or introduced a new one")
++    suppressed = counts - new_counts
++    for key in suppressed:
++        pair = _track_pair(indexed[key], tracks)
++        if pair is None:
++            raise ValueError("Track–Track spacing suppressed an unrelated diagnostic")
++        if not _has_clearance(*pair, source):
++            raise ValueError("Track–Track spacing suppressed a source clearance violation")
++    conservative_errors = _rule_error_count(original)
++    source_errors = _rule_error_count(precise)
++    return {
++        "ruleSha256": sha256(contents).hexdigest(),
++        "trackTrackClearanceMm": float(source),
++        "conservativeClearanceMm": float(conservative),
++        "conservativeRuleErrors": conservative_errors,
++        "sourceRuleErrors": source_errors,
++        "conservativeViolations": len(original),
++        "sourceViolations": len(precise),
++        "suppressedTrackTrackErrors": conservative_errors - source_errors,
++        "suppressedTrackTrackViolations": suppressed.total(),
++    }
+diff --git a/pcb_world/lceda/readback.py b/pcb_world/lceda/readback.py
+index 293c9f1..5eee354 100644
+--- a/pcb_world/lceda/readback.py
++++ b/pcb_world/lceda/readback.py
+@@ -39,13 +39,20 @@ def _check_geometry(engine, geom):
+             or engine.layer_map.board_layer_order != LayerMapping(count).board_layer_order
+             or engine.get_keepouts() or engine.get_track_arcs() != {}):
+         raise ValueError("unexpected layers, keepouts, arcs or unavailable arc query")
++    native_pads = engine.get_pads()
+     pads = Counter((p.footprint_ref, p.pad_name, p.net_name, p.layer, _nm(p.x_mm),
+-                    _nm(p.y_mm), _nm(p.width_mm), _nm(p.height_mm)) for p in engine.get_pads())
++                    _nm(p.y_mm), _nm(p.width_mm), _nm(p.height_mm)) for p in native_pads)
+     expected = Counter((p["reference"], p["number"], p["net"], {1: 0, 2: 2, 12: -2}[p["layer"]],
+                         _nm(p["x"]), _nm(p["y"]), _nm(p["width"]), _nm(p["height"]))
+                        for p in geom["pads"])
+     if pads != expected:
+         raise ValueError("engine pad mismatch")
++    holes = Counter((p.footprint_ref, p.pad_name, p.pad_type, p.shape)
++                    for p in native_pads if p.pad_type == "np_thru_hole")
++    expected_holes = Counter((p["reference"], p["number"], "np_thru_hole", "circle")
++                             for p in geom["pads"] if p.get("standalone") is True)
++    if holes != expected_holes:
++        raise ValueError("engine standalone NPTH type or shape mismatch")
+
+     def edge(x, y, u, v, width):
+         return (*sorted(((_nm(x), _nm(y)), (_nm(u), _nm(v)))), _nm(width))
+@@ -72,7 +79,8 @@ def source_copper(geom):
+                       drill=v["drill"], layers=[layers[i] for i in v.get("layers", [1, 2])]) for v in geom["vias"]]}
+
+
+-def read_board(board: Path, project: Path, geom: dict, nets: list[str], *, baseline: bool):
++def read_board(board: Path, project: Path, geom: dict, nets: list[str], *, baseline: bool,
++               source_spacing: bool = False):
+     from pcb_world.engine.kicad_engine import KiCadEngine
+
+     if os.environ.get("PCBWORLD_ENGINE_ALLOW_MISMATCH"):
+@@ -118,8 +126,9 @@ def read_board(board: Path, project: Path, geom: dict, nets: list[str], *, basel
+         if baseline and any(not wires or group < 2 for group, wires in targets.values()):
+             raise ValueError("target requires a baseline airwire between pad groups")
+         # UUIDs may be assigned afresh when loading a converter-produced board.
++        raw_violations = engine.run_drc("")
+         violations = sorted((v.error_code, v.severity, v.layer, _nm(v.x_mm), _nm(v.y_mm),
+-                             tuple(sorted(v.net_names))) for v in engine.run_drc(""))
++                             tuple(sorted(v.net_names))) for v in raw_violations)
+         angles = []
+         if "template" in geom["rules"]:
+             from eval.metrics import _ALLOWED_ANGLES, _check_routing_angles
+@@ -132,6 +141,12 @@ def read_board(board: Path, project: Path, geom: dict, nets: list[str], *, basel
+                       otherNets=others, violations=violations)
+         if "netRoutes" in geom:
+             result["targetNets"] = targets
++        if source_spacing:
++            from .pair_spacing import audit_pair_spacing
++
++            audit = audit_pair_spacing(engine, geom["rules"], raw_violations)
++            if audit is not None:
++                result["sourceSpacingAudit"] = audit
+         return result
+     finally:
+         engine.close()
+diff --git a/pcb_world/lceda/reconcile.py b/pcb_world/lceda/reconcile.py
+index 7512106..d0b6ced 100644
+--- a/pcb_world/lceda/reconcile.py
++++ b/pcb_world/lceda/reconcile.py
+@@ -183,6 +183,64 @@ def _actual_pad_features(pad: dict[str, Any]) -> dict[str, Any]:
+     return {"shape": str(pad.get("shape", "INVALID")).upper(), "width": _number(pad.get("width"), math.inf), "height": _number(pad.get("height"), math.inf), "radius": _number(pad.get("radius")), "rotation": _number(pad.get("rotation", pad.get("angle"))), "hole": _hole(pad.get("hole")), "layer": pad.get("layer"), "net": str(pad.get("net") or "")}
+
+
++def _exact_number(value: Any, expected: float) -> bool:
++    return (type(value) in (int, float) and math.isfinite(value)
++            and type(expected) in (int, float) and math.isfinite(expected)
++            and math.isclose(value, expected, rel_tol=0, abs_tol=1e-9))
++
++
++def _standalone_npth_matches(pad: dict[str, Any], getter: dict[str, Any]) -> bool:
++    """Bind the independently sourced round, unplated drill to its actual getter."""
++    hole = pad.get("hole")
++    if (pad.get("standalone") is not True or pad.get("plated") is not False
++            or pad.get("component") != "" or pad.get("net") != "" or pad.get("number") != ""
++            or pad.get("layer") != 12 or pad.get("shape") != "ELLIPSE"
++            or not hole or hole.get("shape") != "ROUND"
++            or not pad.get("id") or pad["id"] != getter.get("PrimitiveId")):
++        return False
++    width = pad["width"]
++    height = pad["height"]
++    if (type(width) not in (int, float) or not math.isfinite(width) or width <= 0
++            or not all(_exact_number(value, width) for value in (height, hole.get("width"), hole.get("height")))
++            or not _exact_number(pad.get("rotation"), 0) or not _exact_number(pad.get("radius"), 0)):
++        return False
++    diameter = width / MIL_TO_MM
++    shape, drill = getter.get("Pad"), getter.get("Hole")
++    return (
++        getter.get("PrimitiveType") == "Pad"
++        and type(getter.get("Layer")) is int and getter["Layer"] == 12
++        and getter.get("Net") == "" and getter.get("PadNumber") == ""
++        and getter.get("Metallization") is False and getter.get("SpecialPad") == []
++        and type(getter.get("PadType")) is int and getter["PadType"] == 0
++        and isinstance(shape, list) and len(shape) == 3 and shape[0] == "ELLIPSE"
++        and all(_exact_number(value, diameter) for value in shape[1:])
++        and isinstance(drill, list) and len(drill) == 2 and drill[0] == "ROUND"
++        and _exact_number(drill[1], diameter)
++        and _exact_number(getter.get("X"), pad["x"] / MIL_TO_MM)
++        and _exact_number(getter.get("Y"), -pad["y"] / MIL_TO_MM)
++        and all(_exact_number(getter.get(key), 0) for key in
++                ("Rotation", "HoleOffsetX", "HoleOffsetY", "HoleRotation"))
++    )
++
++
++def _hole_attributes_match(pad: dict[str, Any], getter: dict[str, Any]) -> bool:
++    offset = pad.get("holeOffset", {"x": 0, "y": 0})
++    angle = pad.get("holeRotation", 0)
++    if (not isinstance(offset, dict) or set(offset) != {"x", "y"}
++            or not all(type(value) in (int, float) and math.isfinite(value)
++                       for value in (*offset.values(), angle))):
++        return False
++    if not pad.get("hole") and any((*offset.values(), angle)):
++        return False
++    # The offsets in geometry are millimetres in source Y-up coordinates.
++    # Getter fields remain in mils in exactly that frame.
++    x, y, rotation = (getter.get(key, 0) for key in ("HoleOffsetX", "HoleOffsetY", "HoleRotation"))
++    return (all(type(value) in (int, float) and math.isfinite(value) for value in (x, y, rotation))
++            and _exact_number(x * MIL_TO_MM, offset["x"])
++            and _exact_number(y * MIL_TO_MM, offset["y"])
++            and _exact_number(rotation, angle))
++
++
+ def _shape_match(actual: dict[str, Any], expected: dict[str, Any], tolerance_mm: float) -> tuple[bool, dict[str, Any]]:
+     hole_a, hole_e = actual["hole"], expected["hole"]
+     hole_equal = hole_a is None and hole_e is None
+@@ -219,9 +277,17 @@ def _compare_pads(geometry: dict[str, Any], reference: dict[str, Any], tolerance
+                 component_refs[primitive] = designator
+                 if component_id:
+                     component_refs[component_id + primitive] = designator
++    standalone = {pad["id"]: pad for pad in actual if pad.get("standalone") is True}
+     for pad in expected:
++        pad.pop("_standalone_verified", None)
+         primitive = _norm_key(pad.get("PrimitiveId"))
+-        pad["_component"] = component_refs.get(primitive, "")
++        # Standalone holes have no designator, pad number or net in the host.
++        # The unique synthetic footprint identity is derived from their source ID.
++        if primitive in standalone and primitive not in component_refs:
++            pad["_component"] = _pad_component(standalone[primitive])
++            pad["_standalone_verified"] = _standalone_npth_matches(standalone[primitive], pad)
++        else:
++            pad["_component"] = component_refs.get(primitive, "")
+     # Geometry already carries both stable component id and human reference; use
+     # reference when available so the two sides share the same identity domain.
+     for pad in actual:
+@@ -232,7 +298,11 @@ def _compare_pads(geometry: dict[str, Any], reference: dict[str, Any], tolerance
+         side + ":" + str(index)
+         for side, items in (("converted", actual), ("reference", expected))
+         for index, item in enumerate(items)
+-        if not _pad_number(item) or not _pad_net(item) or (component_identity_present and not _pad_component(item))
++        if (
++            (not _pad_number(item) and not (item.get("standalone") is True or item.get("_standalone_verified") is True))
++            or not isinstance(item.get("net", item.get("Net")), str)
++            or (component_identity_present and not _pad_component(item))
++        )
+     ]
+     stats["missing_identity_keys"] = missing_keys
+     errors: list[float] = []
+@@ -242,6 +312,11 @@ def _compare_pads(geometry: dict[str, Any], reference: dict[str, Any], tolerance
+     for pad, ref in pairs:
+         errors.append(_distance(_xy(pad), _xy(ref, True)))
+         ok, detail = _shape_match(_actual_pad_features(pad), _ref_pad_features(ref), tolerance_mm)
++        detail["hole_attributes"] = _hole_attributes_match(pad, ref)
++        ok = ok and detail["hole_attributes"]
++        if pad.get("standalone") is True:
++            detail["standalone_npth"] = ref.get("_standalone_verified") is True
++            ok = ok and detail["standalone_npth"]
+         details.append(detail)
+         if detail["explained_implicit_hole"]:
+             explained.append({"id": ref.get("PrimitiveId"), "reason": "client POLYGON Hole is ROUND; source pad hole is null"})
+@@ -332,7 +407,31 @@ def _outline_error(actual: dict[str, Any], expected: dict[str, Any]) -> float:
+
+
+ def _compare_outline(geometry: dict[str, Any], reference: dict[str, Any], tolerance_mm: float) -> dict[str, Any]:
+-    actual, expected = _outline_segments(geometry.get("outlines", [])), _outline_segments(reference.get("boardOutline", []), True)
++    source = geometry.get("outlines", [])
++    host = [dict(item) for item in reference.get("boardOutline", [])]
++    closed_ids = []
++    implicit_ok = True
++    for outline in source:
++        if "sourcePath" not in outline:
++            continue
++        from .to_kicad import _routing_outline_path
++
++        matches = [row for row in host if row.get("PrimitiveId") == outline.get("id")]
++        raw = outline["sourcePath"]
++        if (len(matches) != 1 or matches[0].get("Polygon", {}).get("polygon") != raw):
++            implicit_ok = False
++            continue
++        try:
++            normalized = _routing_outline_path(raw)
++        except ValueError:
++            implicit_ok = False
++            continue
++        if normalized == raw or normalized != outline.get("path"):
++            implicit_ok = False
++            continue
++        matches[0]["Polygon"] = dict(matches[0]["Polygon"], polygon=normalized)
++        closed_ids.append(outline["id"])
++    actual, expected = _outline_segments(source), _outline_segments(host, True)
+     available = list(actual)
+     errors, widths = [], []
+     missing = 0
+@@ -344,8 +443,8 @@ def _compare_outline(geometry: dict[str, Any], reference: dict[str, Any], tolera
+         segment = available.pop(index)
+         errors.append(_outline_error(segment, ref)); widths.append(abs(segment["width"] - ref["width"]))
+     closed = _outline_closed(geometry)
+-    passed = not missing and not available and max(errors + widths, default=0.0) <= tolerance_mm and (closed or not expected)
+-    return {"reference_segments": len(expected), "converted_segments": len(actual), "matched": len(expected) - missing, "unmatched": missing, "extra_converted": len(available), "max_endpoint_error_mm": max(errors, default=0.0), "max_width_error_mm": max(widths, default=0.0), "closed": closed, "closure_tolerance_mm": 0.2 * MIL_TO_MM, "passed": passed}
++    passed = implicit_ok and not missing and not available and max(errors + widths, default=0.0) <= tolerance_mm and (closed or not expected)
++    return {"reference_segments": len(expected), "converted_segments": len(actual), "matched": len(expected) - missing, "unmatched": missing, "extra_converted": len(available), "max_endpoint_error_mm": max(errors, default=0.0), "max_width_error_mm": max(widths, default=0.0), "closed": closed, "closure_tolerance_mm": 0.2 * MIL_TO_MM, "implicit_closed_ids": closed_ids, "passed": passed}
+
+
+ def _arc_error(actual: dict[str, Any], expected: dict[str, Any]) -> float:
+diff --git a/pcb_world/lceda/serialized.py b/pcb_world/lceda/serialized.py
+index b950cdc..bc57a5f 100644
+--- a/pcb_world/lceda/serialized.py
++++ b/pcb_world/lceda/serialized.py
+@@ -31,6 +31,20 @@ def _check_pad(node, pad):
+     shape, ratio = _pad_kind(pad["shape"], pad["width"], pad["height"], pad["radius"])
+     hole = pad["hole"]
+     kind = "thru_hole" if hole else "smd"
++    if pad.get("standalone") is True:
++        # The standalone source primitive is a round mechanical hole, with
++        # the LCEDA elliptical pad diameter exactly equal to the drill.
++        if (pad.get("plated") is not False or pad.get("net") != "" or pad.get("number") != ""
++                or pad.get("layer") != 12 or pad["shape"] != "ELLIPSE" or not hole
++                or pad["width"] != pad["height"] or pad["width"] != hole["width"]):
++            raise ValueError("invalid standalone NPTH geometry")
++        kind, shape, ratio = "np_thru_hole", "circle", 0.0
++        size = _field(node, "size")
++        if (len(size) != 2 or any(not math.isclose(float(value), pad["width"], abs_tol=5e-7)
++                                  for value in size)
++                or [_text(value) for value in _field(node, "layers")] != ["*.Cu", "*.Mask"]
++                or _field(node, "net", []) not in ([], ["0"], ["0", '"'])):
++            raise ValueError("standalone NPTH dimensions, layers or net mismatch")
+     if node[2:4] != [kind, shape]:
+         raise ValueError("pad kind or shape mismatch")
+     at = _field(node, "at")
+@@ -40,12 +54,27 @@ def _check_pad(node, pad):
+     ):
+         raise ValueError("pad rotation mismatch")
+     drill = _field(node, "drill", [])
++    offset = pad.get("holeOffset", {"x": 0, "y": 0})
++    if (not isinstance(offset, dict) or set(offset) != {"x", "y"}
++            or not all(type(value) in (float, int) and math.isfinite(value) for value in offset.values())):
++        raise ValueError("invalid source hole offset")
++    offset_pair = (offset["x"], -offset["y"])
+     if hole:
+-        if (len(drill) != 1 or hole["shape"] not in ("ROUND", "CIRCLE")
++        if (len(drill) not in (1, 2) or hole["shape"] not in ("ROUND", "CIRCLE")
+                 or hole["width"] != hole["height"]
+                 or not math.isclose(float(drill[0]), hole["width"], abs_tol=5e-7)):
+             raise ValueError("pad drill mismatch")
+-    elif drill:
++        if len(drill) == 2:
++            field = drill[1]
++            if (not isinstance(field, list) or len(field) != 3 or field[0] != "offset"
++                    or any(not math.isclose(float(value), expected, rel_tol=0, abs_tol=5e-7)
++                           for value, expected in zip(field[1:], offset_pair, strict=True))):
++                raise ValueError("pad drill offset mismatch")
++        elif any(offset_pair):
++            raise ValueError("missing pad drill offset")
++        if pad.get("standalone") is True and any(offset_pair):
++            raise ValueError("standalone NPTH hole offset")
++    elif drill or any(offset_pair):
+         raise ValueError("unexpected pad drill")
+     actual, = _field(node, "roundrect_rratio", ["0"])
+     if not math.isclose(float(actual), ratio, abs_tol=5e-7):
+diff --git a/pcb_world/lceda/strict_source.py b/pcb_world/lceda/strict_source.py
+index b4ba3c1..421d8c2 100644
+--- a/pcb_world/lceda/strict_source.py
++++ b/pcb_world/lceda/strict_source.py
+@@ -5,12 +5,22 @@ import hashlib
+ import math
+ from pathlib import Path
+
+-from .eprj3 import PcbProject, load_project
+ from .blind import check_via_size, via_span
+ from .effective_rules import effective_rules
+-from .stack import source_stack
++from .eprj3 import PcbProject, load_project
+ from .planes import copper_zones, plane_ids
+-from .to_kicad import _extract_rules, _hole_info, _id_parts, _pad_shape
++from .stack import source_stack
++from .to_kicad import (
++    _board_non_copper,
++    _extract_rules,
++    _footprint_for_component,
++    _hole_info,
++    _id_parts,
++    _pad_shape,
++    _source_layers,
++    _standalone_npth,
++    _unverified_hole_offset,
++)
+
+
+ def _number(value, *, positive=False):
+@@ -98,10 +108,11 @@ def _pad(body, *, template=False):
+     _number(width, positive=True)
+     _number(height, positive=True)
+     _number(body.get("padAngle", 0))
+-    # Small library offsets occur on Blink SMDs with no drill. Accept them
+-    # only with the independent host pad check on the template path.
+-    limit = 0.005 if template and body.get("hole") is None else 0
+-    if any(abs(_number(body.get(key, 0))) > limit for key in ("padOffsetX", "padOffsetY")):
++    offsets = tuple(_number(body.get(key, 0)) for key in ("padOffsetX", "padOffsetY"))
++    _number(body.get("relativeAngle", 0))
++    # These are drill offsets, not copper offsets. With no drill the
++    # template path requires the independent host pad's inactive-hole proof.
++    if any(offsets) and not template:
+         raise ValueError("unsupported pad offset")
+     if body["layerId"] == 12:
+         hole = _hole_info(body.get("hole"))
+@@ -113,6 +124,15 @@ def _pad(body, *, template=False):
+         raise ValueError("unknown PAD span")
+
+
++def _pad_instance_offsets(project, component):
++    """Only the verified, top-side, unrotated round-hole offset is writable."""
++    footprint, _, _ = _footprint_for_component(project, component)
++    for record in footprint.by_type.get("PAD", []):
++        pad = record.body
++        if _unverified_hole_offset(pad, component.body):
++            raise ValueError("unsupported rotated or mirrored pad hole offset")
++
++
+ _METADATA = {
+     "META", "LAYER", "LAYER_PHYS", "ACTIVE_LAYER", "CANVAS", "PRIMITIVE",
+     "ELE_PLACEHOLDER", "ATTR", "SILK_OPTS", "D3_ATTRIBUTE", "PREFERENCE",
+@@ -150,7 +170,8 @@ def _outline(path):
+
+
+ _GRAPHIC_LAYERS = {3: "TOP_SILK", 7: "TOP_PASTE_MASK", 13: "DOCUMENT",
+-                   48: "COMPONENT_SHAPE", 49: "COMPONENT_MARKING", 50: "PIN_SOLDERING"}
++                   48: "COMPONENT_SHAPE", 49: "COMPONENT_MARKING", 50: "PIN_SOLDERING",
++                   51: "PIN_FLOATING"}
+
+
+ def _non_copper(record, layers):
+@@ -162,7 +183,8 @@ def _non_copper(record, layers):
+     layer = body["layerId"]
+     return (type(layer) is int and layer in _GRAPHIC_LAYERS
+             and layers.get(layer) == _GRAPHIC_LAYERS[layer]
+-            and not any(body.get(key) for key in ("netName", "networkList", "isBridgingCopper")))
++            and not any(body.get(key) for key in ("netName", "networkList", "isBridgingCopper"))
++            and (layer != 51 or not body.get("refs")))
+
+
+ def _geometry(project, stack, rules):
+@@ -172,13 +194,7 @@ def _geometry(project, stack, rules):
+     copper_zones(project, stack)
+     for doc in [project.main, *project.footprints.values()]:
+         supported = _BOARD if doc is project.main else {"PAD"}
+-        layers = {}
+-        if template and doc is not project.main:
+-            for row in doc.by_type.get("LAYER", []):
+-                tag, lid = _id_parts(row.id)
+-                if tag != "LAYER" or lid in layers:
+-                    raise ValueError("ambiguous footprint layer")
+-                layers[lid] = row.body["layerType"]
++        layers = _source_layers(doc) if template else {}
+         for record in doc.records:
+             kind, body = record.type, record.body
+             if doc is project.main and kind in {"POUR", "POURED", "LAYER_FILL"}:
+@@ -191,6 +207,11 @@ def _geometry(project, stack, rules):
+                         continue  # validated by effective_rules
+                     if kind == "PANELIZE" and body.get("on") is False:
+                         continue
++                    if _board_non_copper(record, layers):
++                        continue
++                    if kind == "PAD":
++                        _standalone_npth(record)
++                        continue
+                 elif _non_copper(record, layers):
+                     continue
+             if kind not in supported:
+@@ -218,6 +239,8 @@ def _geometry(project, stack, rules):
+                 _number(body["x"])
+                 _number(body["y"])
+                 _number(body.get("angle", 0))
++                if template:
++                    _pad_instance_offsets(project, record)
+             if kind == "POLY":
+                 if body["layerId"] != 11:
+                     raise ValueError("unmodelled POLY outside board outline")
+@@ -229,10 +252,11 @@ def load_strict(path: Path, board_uuid: str, source_digest: str) -> PcbProject:
+     path = Path(path)
+     if path.suffix.lower() != ".epcb2" or not path.is_file():
+         raise ValueError("expected an explicit .epcb2 file")
+-    if hashlib.sha256(path.read_bytes()).hexdigest() != source_digest:
++    source_bytes = path.read_bytes()
++    if hashlib.sha256(source_bytes).hexdigest() != source_digest:
+         raise ValueError("sourceDigest mismatch")
+     try:
+-        project = load_project(path)
++        project = load_project(path, source_bytes=source_bytes, strict=True)
+         if (not isinstance(board_uuid, str) or not board_uuid.strip() or project.warnings
+                 or project.main.head["uuid"] != board_uuid):
+             raise ValueError("missing, ambiguous or mismatched PCB UUID")
+diff --git a/pcb_world/lceda/to_kicad.py b/pcb_world/lceda/to_kicad.py
+index ee3176b..52a21e1 100644
+--- a/pcb_world/lceda/to_kicad.py
++++ b/pcb_world/lceda/to_kicad.py
+@@ -2,6 +2,7 @@
+ from __future__ import annotations
+
+ import argparse
++import hashlib
+ import json
+ import math
+ import re
+@@ -11,9 +12,6 @@ from pathlib import Path
+ from typing import Any
+
+ from .blind import via_span
+-from .stack import physical_order
+-from .planes import copper_zones, plane_ids
+-from .zones import zone_lines
+ from .eprj3 import (
+     MIL_TO_MM,
+     PcbProject,
+@@ -26,6 +24,9 @@ from .eprj3 import (
+     pad_board_mil,
+     point_mm,
+ )
++from .planes import copper_zones, plane_ids
++from .stack import physical_order
++from .zones import _canonical, zone_lines
+
+
+ def _num(value: Any, default: float = 0.0) -> float:
+@@ -42,6 +43,16 @@ def _fmt(value: Any) -> str:
+     return f"{number:.6f}".rstrip("0").rstrip(".") or "0"
+
+
++def _fmt_copper_mm(value: float) -> str:
++    """Use exactly the same integer nanometre grid as protected copper comparison."""
++    from .delta import _nm
++
++    nm = _nm(value)
++    whole, fraction = divmod(abs(nm), 1_000_000)
++    sign = "-" if nm < 0 else ""
++    return f"{sign}{whole}.{fraction:06d}".rstrip("0").rstrip(".")
++
++
+ def _quote(value: Any) -> str:
+     return json.dumps(str(value), ensure_ascii=False)
+
+@@ -156,6 +167,85 @@ def _pad_shape(pad: dict[str, Any]) -> tuple[str, float, float, float, Any]:
+     return kind, width, height, radius, path
+
+
++def _source_layers(doc) -> dict[int, str]:
++    """Accept only unambiguous source-declared identities for layer checks."""
++    layers = {}
++    for record in doc.by_type.get("LAYER", []):
++        parts = _id_parts(record.id)
++        if (len(parts) != 2 or parts[0] != "LAYER" or type(parts[1]) is not int
++                or parts[1] in layers or type(record.body.get("layerType")) is not str):
++            raise ValueError("ambiguous layer declaration")
++        layers[parts[1]] = record.body["layerType"]
++    return layers
++
++
++def _board_non_copper(record, layers):
++    """A PCB silk label has no electrical obstacle in a routing workboard."""
++    if record.type != "STRING":
++        return False
++    body = record.body
++    fields = {"partitionId", "groupId", "layerId", "x", "y", "text", "fontFamily",
++              "fontSize", "strokeWidth", "bold", "italic", "origin", "angle",
++              "reverse", "expansion", "mirror", "locked", "zIndex", "specialColor",
++              "netName", "networkList", "isBridgingCopper"}
++    return (not body.keys() - fields and type(body.get("layerId")) is int
++            and body["layerId"] == 3 and layers.get(3) == "TOP_SILK"
++            and type(body.get("text")) is str
++            and not any(body.get(key) for key in ("netName", "networkList", "isBridgingCopper"))
++            and all(type(body.get(key)) in (int, float) and math.isfinite(body[key])
++                    for key in ("x", "y", "fontSize", "strokeWidth", "angle"))
++            and body["fontSize"] > 0 and body["strokeWidth"] >= 0)
++
++
++def _standalone_npth(record) -> dict[str, Any]:
++    """Project the proven round, unplated, zero-offset mechanical PAD form."""
++    body = record.body
++    fields = {"partitionId", "groupId", "netName", "layerId", "num", "centerX",
++              "centerY", "padAngle", "hole", "defaultPad", "specialPad",
++              "padOffsetX", "padOffsetY", "relativeAngle", "plated", "padType",
++              "topSolderExpansion", "bottomSolderExpansion", "topPasteExpansion",
++              "bottomPasteExpansion", "locked", "zIndex", "connectMode", "spokeSpace",
++              "spokeWidth", "spokeAngle", "unusedInnerLayers", "padLen", "attrsMap",
++              "propagationDelay"}
++    hole, pad = body.get("hole"), body.get("defaultPad")
++    if (record.type != "PAD" or type(record.id) is not str or not record.id
++            or not record.id.isprintable() or body.keys() - fields
++            or type(body.get("layerId")) is not int or body["layerId"] != 12
++            or body.get("plated") is not False or body.get("netName") != ""
++            or body.get("num") != "" or body.get("padType") != "NORMAL"
++            or body.get("specialPad") != [] or body.get("unusedInnerLayers") != []
++            or body.get("attrsMap") != {} or body.get("partitionId") != ""
++            or type(body.get("groupId")) not in (int, str) or body["groupId"] not in (0, "0")
++            or any(type(body.get(key)) not in (float, int) or body[key] != 0
++                   for key in ("padAngle", "padOffsetX", "padOffsetY", "relativeAngle",
++                               "padLen", "propagationDelay"))
++            or any(body.get(key) is not None for key in
++                   ("topSolderExpansion", "bottomSolderExpansion", "topPasteExpansion",
++                    "bottomPasteExpansion", "connectMode", "spokeSpace", "spokeWidth", "spokeAngle"))
++            or not isinstance(hole, dict) or hole.keys() - {"holeType", "width", "height", "cornerRadius"}
++            or hole.get("holeType") != "ROUND" or not isinstance(pad, dict)
++            or set(pad) != {"padType", "width", "height"} or pad["padType"] != "ELLIPSE"):
++        raise ValueError("unsupported standalone NPTH pad")
++    diameter = hole.get("width")
++    values = (diameter, hole.get("height"), pad["width"], pad["height"])
++    if (any(type(value) not in (int, float) or not math.isfinite(value) or value <= 0 for value in values)
++            or len(set(values)) != 1
++            or any(type(body.get(key)) not in (int, float) or not math.isfinite(body[key])
++                   for key in ("centerX", "centerY"))):
++        raise ValueError("unsupported standalone NPTH geometry")
++    corner = hole.get("cornerRadius", 0)
++    if type(corner) not in (int, float) or not math.isfinite(corner) or not 0 <= corner <= diameter / 2:
++        raise ValueError("unsupported standalone NPTH drill")
++    x, y = point_mm(body["centerX"], body["centerY"])
++    diameter *= MIL_TO_MM
++    reference = "__LCEDA_NPTH_" + hashlib.sha256(record.id.encode("utf-8")).hexdigest()
++    return {"component": "", "reference": reference, "id": record.id, "number": "",
++            "x": x, "y": y, "layer": 12, "net": "", "shape": "ELLIPSE",
++            "width": diameter, "height": diameter, "radius": 0.0, "rotation": 0.0,
++            "angle": 0.0, "hole": {"shape": "ROUND", "width": diameter, "height": diameter},
++            "standalone": True, "plated": False}
++
++
+ def _pad_kind(kind: str, width: float, height: float, radius: float) -> tuple[str, float]:
+     key = kind.upper().replace("_", "")
+     if key in {"ROUND", "CIRCLE"}:
+@@ -274,6 +364,16 @@ def _custom_points(path: Any) -> list[tuple[float, float]]:
+     return points
+
+
++def _unverified_hole_offset(pad: dict[str, Any], component: dict[str, Any]) -> bool:
++    """The proven offset frame is an unrotated top-side round drill."""
++    hole = _hole_info(pad.get("hole"))
++    if hole is None or not any(body_number(pad, k) for k in ("padOffsetX", "padOffsetY")):
++        return False
++    return (hole[0] not in {"ROUND", "CIRCLE"} or hole[1] != hole[2]
++            or _layer_id(component.get("layerId")) != 1
++            or body_number(component, "angle") != 0 or body_number(pad, "padAngle") != 0)
++
++
+ def _pad_line(
+     project: PcbProject,
+     pad: dict[str, Any],
+@@ -304,10 +404,15 @@ def _pad_line(
+         line += f"      (roundrect_rratio {_fmt(ratio)})\n"
+     if hole is not None:
+         hole_shape, hole_width, hole_height = hole
++        offset = ""
++        if not _unverified_hole_offset(pad, component):
++            offset_x, offset_y = point_mm(body_number(pad, "padOffsetX"), body_number(pad, "padOffsetY"))
++            if offset_x or offset_y:
++                offset = f" (offset {_fmt(offset_x)} {_fmt(offset_y)})"
+         if hole_shape in {"SLOT", "RECT", "ROUND_RECT"} and abs(hole_width - hole_height) > 1e-12:
+-            line += f"      (drill oval {_fmt(hole_width * MIL_TO_MM)} {_fmt(hole_height * MIL_TO_MM)})\n"
++            line += f"      (drill oval {_fmt(hole_width * MIL_TO_MM)} {_fmt(hole_height * MIL_TO_MM)}{offset})\n"
+         else:
+-            line += f"      (drill {_fmt(hole_width * MIL_TO_MM)})\n"
++            line += f"      (drill {_fmt(hole_width * MIL_TO_MM)}{offset})\n"
+     if through and hole is None:
+         line += "      (drill 0.3)\n"
+     if net_number:
+@@ -558,9 +663,42 @@ def _arc_points_mil(start: tuple[float, float], end: tuple[float, float], sweep:
+     return center, arc_midpoint(start, end, center, sweep)
+
+
++def _routing_outline_path(path: Any) -> Any:
++    """Close a simple multi-vertex straight POLY ring by its format semantics.
++
++    A two-point POLY is an edge, not a ring. Arc-bearing and rectangular
++    paths retain their existing parser semantics. Never edit source records.
++    """
++    if not isinstance(path, list) or not path:
++        return path
++    if isinstance(path[0], list):
++        return [_routing_outline_path(ring) for ring in path]
++    if len(path) < 7 or type(path[0]) not in (int, float) or path[2] != "L":
++        return path
++    index, points = 3, [(path[0], path[1])]
++    while index < len(path):
++        if (index + 1 >= len(path) or type(path[index]) not in (int, float)
++                or type(path[index + 1]) not in (int, float)):
++            return path
++        points.append((path[index], path[index + 1]))
++        index += 2
++        if index < len(path) and path[index] == "L":
++            index += 1
++            if index == len(path):
++                return path
++    if (not all(type(v) in (int, float) and math.isfinite(v) for point in points for v in point)
++            or len(set(points)) != len(points) or len(points) < 3):
++        return path
++    try:
++        _canonical(points)
++    except ValueError:
++        return path  # only unambiguously convex simple rings are closed
++    return [*path, *points[0]]
++
++
+ def _outline_lines(record: Any, width_mm: float, warnings: list[str]) -> list[str]:
+     result: list[str] = []
+-    path = record.body.get("path", [])
++    path = _routing_outline_path(record.body.get("path", []))
+     for segment in iter_path_segments_ex(path):
+         start, end = segment.start, segment.end
+         start_mm = point_mm(*start)
+@@ -609,6 +747,7 @@ def _write_pcb(project: PcbProject, output: Path, strip_copper: bool, rules: dic
+     lines.append("")
+     component_count = 0
+     pad_count = 0
++    references: set[str] = set()
+     for component in project.components:
+         try:
+             footprint, attrs, title = _footprint_for_component(project, component)
+@@ -619,6 +758,7 @@ def _write_pcb(project: PcbProject, output: Path, strip_copper: bool, rules: dic
+         layer = _layer_id(body.get("layerId"))
+         board_x, board_y = point_mm(body_number(body, "x"), body_number(body, "y"))
+         reference = str(attrs.get("Designator") or body.get("attrs", {}).get("Designator") or "REF**")
++        references.add(reference)
+         angle = body_number(body, "angle")
+         footprint_uuid = footprint.uuid
+         footprint_uuid_text = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{source_id or project.source}:{component.id}"))
+@@ -632,10 +772,38 @@ def _write_pcb(project: PcbProject, output: Path, strip_copper: bool, rules: dic
+             key = (str(component.id), str(pad.get("num", "")), str(pad_record.id))
+             net_name = pad_net_map.get(key, str(pad.get("netName") or ""))
+             net_number = net_numbers.get(net_name, 0)
++            if _unverified_hole_offset(pad, body):
++                warnings.append(f"PAD {component.id}/{pad_record.id}: unverified hole offset frame")
+             lines.append(_pad_line(project, pad, body, net_number, net_name))
+             pad_count += 1
+         lines.append("  )")
+         component_count += 1
++    standalone_count = 0
++    for record in project.main.by_type.get("PAD", []):
++        try:
++            pad = _standalone_npth(record)
++        except ValueError as exc:
++            warnings.append(f"PAD {record.id}: {exc}")
++            continue
++        reference = pad["reference"]
++        if reference in references:
++            raise ValueError("standalone NPTH footprint reference collision")
++        references.add(reference)
++        footprint_uuid_text = str(uuid.uuid5(uuid.NAMESPACE_URL,
++                                             f"{source_id or project.source}:npth:{record.id}"))
++        diameter = _fmt(pad["width"])
++        lines.extend([
++            '  (footprint "LCEDA_NPTH" (layer "F.Cu")',
++            f'    (at {_fmt(pad["x"])} {_fmt(pad["y"])} 0)',
++            f'    (uuid "{footprint_uuid_text}")',
++            (f'    (property "Reference" {_quote(reference)} (at 0 0 0) (layer "F.Fab") '
++             '(effects (font (size 1 1) (thickness 0.15))))'),
++            '    (pad "" np_thru_hole circle (at 0 0 0)',
++            f'      (size {diameter} {diameter}) (drill {diameter}) (layers "*.Cu" "*.Mask"))',
++            "  )",
++        ])
++        standalone_count += 1
++        pad_count += 1
+     outline_count = 0
+     track_count = 0
+     arc_count = 0
+@@ -657,7 +825,11 @@ def _write_pcb(project: PcbProject, output: Path, strip_copper: bool, rules: dic
+             end = point_mm(body_number(body, "endX"), body_number(body, "endY"))
+             net_name = str(body.get("netName") or "")
+             net_number = net_numbers.get(net_name, 0)
+-            lines.append(f'  (segment (start {_fmt(start[0])} {_fmt(start[1])}) (end {_fmt(end[0])} {_fmt(end[1])}) (width {_fmt(_num(body.get("width"), rules["track_width_mm"] * 39.3700787) * MIL_TO_MM)}) (layer {_quote(_layer_name_for(project, layer))}) (net {net_number}))')
++            width = _num(body.get("width"), rules["track_width_mm"] * 39.3700787) * MIL_TO_MM
++            lines.append(f'  (segment (start {_fmt_copper_mm(start[0])} {_fmt_copper_mm(start[1])}) '
++                         f'(end {_fmt_copper_mm(end[0])} {_fmt_copper_mm(end[1])}) '
++                         f'(width {_fmt_copper_mm(width)}) (layer {_quote(_layer_name_for(project, layer))}) '
++                         f'(net {net_number}))')
+             track_count += 1
+         elif record.type == "ARC" and not strip_copper:
+             body = record.body
+@@ -680,7 +852,11 @@ def _write_pcb(project: PcbProject, output: Path, strip_copper: bool, rules: dic
+             net_name = str(body.get("netName") or "")
+             net_number = net_numbers.get(net_name, 0)
+             width = _num(body.get("width"), rules["track_width_mm"] / MIL_TO_MM) * MIL_TO_MM
+-            lines.append(f'  (arc (start {_fmt(start[0])} {_fmt(start[1])}) (mid {_fmt(mid[0])} {_fmt(mid[1])}) (end {_fmt(end[0])} {_fmt(end[1])}) (width {_fmt(width)}) (layer {_quote(_layer_name_for(project, layer))}) (net {net_number}))')
++            lines.append(f'  (arc (start {_fmt_copper_mm(start[0])} {_fmt_copper_mm(start[1])}) '
++                         f'(mid {_fmt_copper_mm(mid[0])} {_fmt_copper_mm(mid[1])}) '
++                         f'(end {_fmt_copper_mm(end[0])} {_fmt_copper_mm(end[1])}) '
++                         f'(width {_fmt_copper_mm(width)}) (layer {_quote(_layer_name_for(project, layer))}) '
++                         f'(net {net_number}))')
+             arc_count += 1
+         elif record.type == "VIA" and not strip_copper:
+             body = record.body
+@@ -693,13 +869,19 @@ def _write_pcb(project: PcbProject, output: Path, strip_copper: bool, rules: dic
+             endpoints = via_span(rules, body["ruleName"]) if blind else [1, 2]
+             via_layers = " ".join(json.dumps(_layer_name_for(project, lid)) for lid in endpoints)
+             via_kind = " blind" if blind else ""
+-            lines.append(f'  (via{via_kind} (at {_fmt(point[0])} {_fmt(point[1])}) (size {_fmt(diameter)}) (drill {_fmt(drill)}) (layers {via_layers}) (net {net_number}))')
++            lines.append(f'  (via{via_kind} (at {_fmt_copper_mm(point[0])} {_fmt_copper_mm(point[1])}) '
++                         f'(size {_fmt_copper_mm(diameter)}) (drill {_fmt_copper_mm(drill)}) '
++                         f'(layers {via_layers}) (net {net_number}))')
+             via_count += 1
+     lines.extend(zone_lines(rules.get("frozen_zones", []), _copper_layer_names(project),
+                             net_numbers, rules["safe_clearance_mm"]))
+     lines.append(")")
+     output.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+-    return {"components": component_count, "pads": pad_count, "outline_segments": outline_count, "tracks": track_count, "arcs": arc_count, "vias": via_count, "warnings": warnings}
++    stats = {"components": component_count, "pads": pad_count, "outline_segments": outline_count,
++             "tracks": track_count, "arcs": arc_count, "vias": via_count, "warnings": warnings}
++    if standalone_count:
++        stats["standalone_npth"] = standalone_count
++    return stats
+
+
+ def _geometry(project: PcbProject, rules: dict[str, Any]) -> dict[str, Any]:
+@@ -734,6 +916,21 @@ def _geometry(project: PcbProject, rules: dict[str, Any]) -> dict[str, Any]:
+             if _layer_id(component.body.get("layerId")) == 2 and pad_layer in {1, 2}:
+                 pad_layer = 3 - pad_layer
+             pads.append({"component": str(component.id), "reference": attrs.get("Designator", ""), "id": str(record.id), "number": str(pad.get("num", "")), "x": board[0], "y": board[1], "layer": pad_layer, "net": net, "shape": kind, "width": width * MIL_TO_MM, "height": height * MIL_TO_MM, "radius": radius * MIL_TO_MM, "rotation": pad_rotation, "angle": pad_rotation, "hole": hole_json})
++            offset = {"x": body_number(pad, "padOffsetX") * MIL_TO_MM,
++                      "y": body_number(pad, "padOffsetY") * MIL_TO_MM}
++            hole_angle = body_number(pad, "relativeAngle")
++            if any(offset.values()) or hole_angle:
++                # Source offsets are expressed in the Y-up pad frame. With
++                # no drill, these fields must be inactive in the host getter.
++                pads[-1].update(holeOffset=offset if hole else {"x": 0.0, "y": 0.0},
++                                holeRotation=hole_angle if hole else 0.0)
++                if not hole:
++                    pads[-1].update(sourceHoleOffset=offset, sourceHoleRotation=hole_angle)
++    for record in project.main.by_type.get("PAD", []):
++        try:
++            pads.append(_standalone_npth(record))
++        except ValueError:
++            continue  # _write_pcb reported the unsupported standalone PAD
+     for record in project.records:
+         body = record.body
+         if record.type == "LINE" and "startX" in body:
+@@ -757,7 +954,11 @@ def _geometry(project: PcbProject, rules: dict[str, Any]) -> dict[str, Any]:
+             if body.get("viaType") == "BLIND":
+                 vias[-1].update(layers=via_span(rules, body["ruleName"]), blindRule=body["ruleName"])
+         elif record.type == "POLY" and _layer_id(body.get("layerId")) == 11:
+-            outlines.append({"id": str(record.id), "path": body.get("path", []), "width": _num(body.get("width"))})
++            source_path = body.get("path", [])
++            path = _routing_outline_path(source_path)
++            outlines.append({"id": str(record.id), "path": path, "width": _num(body.get("width"))})
++            if path != source_path:
++                outlines[-1]["sourcePath"] = source_path
+     layer_payload = [{"id": layer_id, **body, "kicad": _layer_name_for(project, layer_id) if layer_id in _copper_layer_names(project) else None} for layer_id, body in _layer_records(project)]
+     coverage = _coverage(project)
+     return {"units": "mm", "source_units": "mil", "copper_layers": [{"id": layer_id, "name": _layer_name_for(project, layer_id)} for layer_id in _copper_layer_ids(project)], "layers": layer_payload, "components": components, "pads": pads, "lines": lines, "arcs": arcs, "vias": vias, "outlines": outlines, "rules": rules, "coverage": coverage}
+@@ -769,11 +970,35 @@ def _coverage(project: PcbProject) -> dict[str, Any]:
+     unsupported = {"LAYER_FILL", "POUR", "POURED", "FILL", "REGION", "STRING", "IMAGE", "DIMENSION", "GROUP", "ELE_PLACEHOLDER"}
+     counts = {record_type: len(records) for record_type, records in project.main.by_type.items()}
+     dropped = {record_type: count for record_type, count in counts.items() if record_type in unsupported and count}
+-    return {
+-        "converted": {record_type: count for record_type, count in counts.items() if record_type in supported and count},
++    converted = {record_type: count for record_type, count in counts.items() if record_type in supported and count}
++    standalone = 0
++    for record in project.main.by_type.get("PAD", []):
++        try:
++            _standalone_npth(record)
++        except ValueError:
++            continue
++        standalone += 1
++    if standalone:
++        converted["PAD"] = standalone
++    if standalone != counts.get("PAD", 0):
++        dropped["PAD"] = counts["PAD"] - standalone
++    non_copper = 0
++    if project.main.by_type.get("RULE_TEMPLATE"):
++        layers = _source_layers(project.main)
++        non_copper = sum(_board_non_copper(record, layers)
++                         for record in project.main.by_type.get("STRING", []))
++        if non_copper and dropped.get("STRING") == non_copper:
++            del dropped["STRING"]
++        elif non_copper:
++            dropped["STRING"] -= non_copper
++    coverage = {
++        "converted": converted,
+         "dropped": dropped,
+-        "unverified": sorted({"POUR/POURED/FILL copper pours", "REGION keepouts", "silk STRING/IMAGE/DIMENSION" if any(counts.get(key) for key in ("STRING", "IMAGE", "DIMENSION")) else "", "GROUP" if counts.get("GROUP") else ""} - {""}),
++        "unverified": sorted({"POUR/POURED/FILL copper pours", "REGION keepouts", "silk STRING/IMAGE/DIMENSION" if any(dropped.get(key) for key in ("STRING", "IMAGE", "DIMENSION")) else "", "GROUP" if counts.get("GROUP") else ""} - {""}),
+     }
++    if non_copper:
++        coverage["nonCopper"] = {"STRING": non_copper}
++    return coverage
+
+
+ def convert(input_path: str | Path, output_dir: str | Path, strip_copper: bool = False,
+diff --git a/pcb_world/lceda/writeback.py b/pcb_world/lceda/writeback.py
+index 14364d8..2fb5442 100644
+--- a/pcb_world/lceda/writeback.py
++++ b/pcb_world/lceda/writeback.py
+@@ -37,7 +37,7 @@ import tempfile
+ from pathlib import Path
+ from typing import Any, Iterable
+
+-from .eprj3 import load_project
++from .eprj3 import _find_epcb2, load_project
+
+ MIL_TO_MM = 0.0254
+ COPPER_RECORD_TYPES = {"LINE", "ARC", "VIA"}
+@@ -357,11 +357,24 @@ def writeback(
+     remove_nets: Iterable[str] | None = None,
+     remove_all: bool = False,
+ ) -> dict[str, Any]:
+-    """Append copper records to an eprj3 PCB main document and return a report."""
++    """Append copper records and remove the complete history of selected copper.
++
++    The removed count is the number of raw records stripped from the main
++    document, including obsolete versions of the selected active identities.
++    """
+     lines = list(lines)
+     vias = list(vias)
+-    project = load_project(project_path)
+-    source = Path(project.source)
++    source = _find_epcb2(Path(project_path))
++    text, bom, eol, final_newline = _read_text(source)
++    source_bytes = (b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8")
++    try:
++        project = load_project(source, source_bytes=source_bytes)
++    except ValueError as exc:
++        raise WritebackError(f"invalid source record history: {exc}") from exc
++    if len({(doc.doc_type, doc.uuid) for doc in project.documents}) != len(project.documents):
++        raise WritebackError("ambiguous duplicate source document")
++    if project.main.by_type.get("DELETE_DOC"):
++        raise WritebackError("cannot write a PCB with an unresolved document lifecycle")
+     nets = set(project.nets)
+     to_id, from_id = layer_ids(project)
+     requested_remove = set(remove_nets or ())
+@@ -373,19 +386,34 @@ def writeback(
+     normalised_lines = [_normalise_line(item, index, nets, to_id, from_id) for index, item in enumerate(lines)]
+     normalised_vias = [_normalise_via(item, index, nets) for index, item in enumerate(vias)]
+
+-    text, bom, eol, final_newline = _read_text(source)
+-    raw_lines = text.splitlines()
++    # Only physical line endings delimit records. Unicode separators may
++    # occur inside JSON string values in otherwise unrelated documents.
++    raw_lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
++    if raw_lines[-1] == "":
++        raw_lines.pop()
+     start, end = _main_span(raw_lines)
+     span = raw_lines[start:end]
++    if (_record_body(span[0]).get("docType"), _record_body(span[0]).get("uuid")) != (
++            project.main.doc_type, project.main.uuid):
++        raise WritebackError("raw PCB document does not match effective source")
++    selected = {
++        (record.type, json.dumps(record.id, sort_keys=True, allow_nan=False))
++        for record in project.records
++        if record.type in COPPER_RECORD_TYPES and str(record.body.get("netName") or "") in requested_remove
++    }
+     retained: list[str] = []
+     removed = 0
+     for raw in span:
+-        record_type = _record_type(raw)
++        head = _record_head(raw)
++        record_type = head.get("type")
+         if record_type not in COPPER_RECORD_TYPES:
+             retained.append(raw)
+             continue
+-        net = str(_record_body(raw).get("netName") or "")
+-        if remove_all or net in requested_remove:
++        identity = (record_type, json.dumps(head["id"], sort_keys=True, allow_nan=False))
++        # Keep the entire history of unselected identities. Matching only
++        # the old row's net could delete a current version and resurrect an
++        # earlier version on another network.
++        if remove_all or identity in selected:
+             removed += 1
+         else:
+             retained.append(raw)
+@@ -411,14 +439,23 @@ def writeback(
+     if not changed:
+         return result
+
+-    trailing_separator = bool(raw_lines and raw_lines[-1].rstrip().endswith("|"))
+-    output = raw_lines[:start] + retained + appended + raw_lines[end:]
+-    for index in range(len(output) - 1):
+-        if not output[index].endswith("|"):
+-            output[index] += "|"
+-    if trailing_separator and not output[-1].endswith("|"):
+-        output[-1] += "|"
++    last_original = next(row for row in reversed(raw_lines) if row.strip())
++    trailing_separator = last_original.endswith("|")
++    output = raw_lines[:start] + retained
++    if appended:
++        # New records use the standard separator, and a former final record
++        # without one becomes an internal record. Other retained rows keep
++        # their original spelling and separators.
++        previous = next(index for index in reversed(range(len(output))) if output[index].strip())
++        if not output[previous].endswith("|"):
++            output[previous] += "|"
++        output.extend(row + "|" for row in appended)
++    output.extend(raw_lines[end:])
++    last_index = next(index for index in reversed(range(len(output))) if output[index].strip())
++    output[last_index] = output[last_index].removesuffix("|") + ("|" if trailing_separator else "")
+     payload = eol.join(output) + (eol if final_newline else "")
++    if source.read_bytes() != source_bytes:
++        raise WritebackError("source changed during writeback")
+     _write_atomic(source, payload, bom)
+     result["trailing_separator"] = trailing_separator
+     result["final_newline"] = final_newline
+diff --git a/tests/lceda/test_writeback.py b/tests/lceda/test_writeback.py
+index 820a52f..8097ed6 100644
+--- a/tests/lceda/test_writeback.py
++++ b/tests/lceda/test_writeback.py
+@@ -172,6 +172,165 @@ def test_remove_nets_strips_matching_net_only(tmp_path: Path) -> None:
+     assert _records(target, "VIA")
+
+
++def _append_history(target: Path, *records: str) -> None:
++    with target.open("a", encoding="utf-8", newline="") as handle:
++        handle.write("\n".join(records) + "\n")
++
++
++def _tombstone(kind: str, ticket: int, identity: object) -> str:
++    return json.dumps({"type": kind, "ticket": ticket, "id": identity}) + "|||"
++
++
++@pytest.mark.parametrize("remove_selected", [True, False])
++def test_remove_nets_uses_only_current_net_and_removes_complete_history(
++        tmp_path: Path, remove_selected: bool) -> None:
++    target = _board(tmp_path)
++    old = _records(target, "LINE")[0].body
++    latest = _rec("LINE", 20, "l_old", dict(old, netName="GND", endX=130))
++    # Even a late-arriving old ticket cannot be resurrected by pruning.
++    history = _rec("LINE", 17, "l_old", dict(old, endX=120))
++    _append_history(target, latest, history)
++    before = target.read_text(encoding="utf-8").splitlines()
++    assert _records(target, "LINE")[0].body["netName"] == "GND"
++
++    result = writeback(target, remove_nets=["GND" if remove_selected else "SIG"])
++    after = target.read_text(encoding="utf-8").splitlines()
++    if remove_selected:
++        # Three versions of l_old and one GND arc.
++        assert result["removed"] == 4
++        assert _records(target, "LINE") == []
++        assert _records(target, "ARC") == []
++        assert _records(target, "VIA")[0].id == "v_old"
++        assert all('"id":"l_old"' not in row for row in after)
++        assert after == [row for row in before if '"id":"l_old"' not in row and '"id":"a_old"' not in row]
++    else:
++        # l_old's historical SIG rows belong to the current GND identity.
++        assert result["removed"] == 1
++        assert _records(target, "LINE")[0].body["netName"] == "GND"
++        assert _records(target, "VIA") == []
++        assert after == [row for row in before if '"id":"v_old"' not in row]
++
++
++def test_deleted_copper_history_stays_deleted_and_unchanged(tmp_path: Path) -> None:
++    target = _board(tmp_path)
++    line = dict(_records(target, "LINE")[0].body, netName="GND")
++    # Finish deleting the original GND arc, then write a separate
++    # already-deleted GND trace history.
++    writeback(target, remove_nets=["GND"])
++    deleted = [_rec("LINE", 14, "deleted", line), _tombstone("LINE", 16, "deleted"),
++               _rec("LINE", 15, "deleted", dict(line, endX=200))]
++    _append_history(target, *deleted)
++    before = target.read_bytes()
++    result = writeback(target, remove_nets=["GND"])
++    assert result["changed"] is False
++    assert result["removed"] == 0
++    assert target.read_bytes() == before
++    assert [r.id for r in _records(target, "LINE")] == ["l_old"]
++
++
++def test_remove_restored_structured_identity_keeps_other_copper(tmp_path: Path) -> None:
++    target = _board(tmp_path)
++    identity = ["LINE", "structured"]
++    line = _records(target, "LINE")[0].body
++    restored = [
++        _rec("LINE", 20, identity, dict(line, netName="SIG")),
++        _tombstone("LINE", 21, identity),
++        _rec("LINE", 22, identity, dict(line, netName="GND")),
++    ]
++    _append_history(target, *restored)
++    before = target.read_text(encoding="utf-8").splitlines()
++    result = writeback(target, remove_nets=["GND"])
++    assert result["removed"] == 4  # three versions and the original GND arc
++    assert [r.id for r in _records(target, "LINE")] == ["l_old"]
++    assert target.read_text(encoding="utf-8").splitlines() == [
++        row for row in before if row not in restored and '"id":"a_old"' not in row
++    ]
++
++
++def test_remove_all_strips_inactive_copper_history_too(tmp_path: Path) -> None:
++    target = _board(tmp_path)
++    line = _records(target, "LINE")[0].body
++    _append_history(target, _rec("LINE", 20, "deleted", line), _tombstone("LINE", 21, "deleted"))
++    assert writeback(target, remove_all=True)["removed"] == 5
++    assert all(record.type not in {"LINE", "ARC", "VIA"} for record in load_project(target).records)
++    assert '"deleted"' not in target.read_text(encoding="utf-8")
++
++
++@pytest.mark.parametrize("remove_all", [False, True])
++def test_conflicting_history_rejected_before_write(tmp_path: Path, remove_all: bool) -> None:
++    target = _board(tmp_path)
++    line = _records(target, "LINE")[0].body
++    # The later tombstone cannot hide a collision at an earlier ticket.
++    _append_history(target, _rec("LINE", 20, "l_old", line),
++                    _tombstone("LINE", 21, "l_old"),
++                    _rec("LINE", 20, "l_old", dict(line, netName="GND")))
++    before = target.read_bytes()
++    with pytest.raises(WritebackError, match="conflicting record ticket"):
++        writeback(target, remove_nets=["SIG"], remove_all=remove_all)
++    assert target.read_bytes() == before
++
++
++def test_remove_legacy_static_record_without_ticket(tmp_path: Path) -> None:
++    target = _board(tmp_path)
++    text = target.read_text(encoding="utf-8").replace('"type":"LINE","ticket":9,', '"type":"LINE",')
++    target.write_text(text, encoding="utf-8")
++    assert _records(target, "LINE")[0].ticket is None
++    assert writeback(target, remove_nets=["SIG"])["removed"] == 2
++    assert _records(target, "LINE") == []
++    assert _records(target, "ARC")
++
++
++def test_removal_preserves_other_document_and_physical_format(tmp_path: Path) -> None:
++    target = tmp_path / "PCB1.epcb2"
++    # The same type/id in a separate document must not be stripped. The
++    # literal Unicode separator in its label is part of JSON string data.
++    other = [
++        _rec("DOCHEAD", 1, None, {"docType": "FOOTPRINT", "uuid": "fp"}),
++        _rec("LINE", 2, "l_old", {"netName": "GND", "label": "A\u2028B"}).replace("\\u2028", "\u2028"),
++        "",
++    ]
++    prefix = "\r\n".join(other) + "\r\n"
++    base = _container(eol="\r\n")
++    target.write_bytes(b"\xef\xbb\xbf" + (prefix + base).encode("utf-8"))
++    line = _records(target, "LINE")[0].body
++    latest = _rec("LINE", 20, "l_old", dict(line, netName="GND"))[:-1]
++    with target.open("a", encoding="utf-8", newline="") as handle:
++        handle.write(latest)
++    result = writeback(target, remove_nets=["GND"])
++    raw = target.read_bytes()
++    assert result["removed"] == 3
++    assert raw.startswith(b"\xef\xbb\xbf" + prefix.encode("utf-8"))
++    assert raw.count(b"\n") == raw.count(b"\r\n")
++    assert not raw.endswith((b"|", b"\n"))
++    project = load_project(target)
++    assert project.footprints["fp"].first("LINE").body["label"] == "A\u2028B"
++    assert _records(target, "LINE") == [] and _records(target, "ARC") == []
++
++
++def test_removal_preserves_legacy_unrelated_internal_separator(tmp_path: Path) -> None:
++    target = _board(tmp_path)
++    rows = target.read_text(encoding="utf-8").splitlines()
++    rows[1] = rows[1].removesuffix("|")
++    target.write_text("\n".join(rows) + "\n", encoding="utf-8")
++    writeback(target, remove_nets=["GND"])
++    assert target.read_text(encoding="utf-8").splitlines() == [
++        row for row in rows if '"id":"a_old"' not in row
++    ]
++
++
++@pytest.mark.parametrize("extra, reason", [
++    (_rec("DOCHEAD", 20, None, {"docType": "PCB", "uuid": "pcb1"}), "duplicate source document"),
++    (_rec("DELETE_DOC", 20, "DELETE_DOC", {"isDelete": True}), "unresolved document lifecycle"),
++])
++def test_ambiguous_document_cannot_be_written(tmp_path: Path, extra: str, reason: str) -> None:
++    target = _board(tmp_path)
++    _append_history(target, extra)
++    before = target.read_bytes()
++    with pytest.raises(WritebackError, match=reason):
++        writeback(target, remove_all=True)
++    assert target.read_bytes() == before
++
++
+ def test_unknown_remove_net_is_rejected(tmp_path: Path) -> None:
+     target = _board(tmp_path)
+     with pytest.raises(WritebackError, match="unknown net"):
+diff --git a/tests/test_lceda_active_records.py b/tests/test_lceda_active_records.py
+new file mode 100644
+index 0000000..1a734a4
+--- /dev/null
++++ b/tests/test_lceda_active_records.py
+@@ -0,0 +1,188 @@
++"""Native EPRJ3 ticket histories and explicit empty-value compatibility."""
++import hashlib
++import json
++from pathlib import Path
++
++import pytest
++
++from pcb_world.lceda.eprj3 import load_project, parse_container
++from pcb_world.lceda.host_snapshot import _inventory, _source, normalize_host
++from pcb_world.lceda.strict_source import load_strict
++from pcb_world.lceda.to_kicad import convert
++
++_MISSING = object()
++_LINE = {"layerId": 1, "netName": "N", "startX": 0, "startY": 0, "endX": 100, "endY": 0, "width": 6}
++_RULE = {"ruleContext": {
++    "track": {"content": [{"stroMin": 5, "stroDef": 6}]},
++    "safeSpacing": [{"content": [[6]]}],
++    "minRadius": 20, "defRadius": 24, "minInner": 10, "defInner": 12,
++}}
++
++
++def _record(kind, identity, ticket, body):
++    head = {"type": kind}
++    if identity is not None:
++        head["id"] = identity
++    if ticket is not _MISSING:
++        head["ticket"] = ticket
++    payload = json.dumps(body, ensure_ascii=False) if body is not _MISSING else ""
++    return json.dumps(head) + "||" + payload + "|\n"
++
++
++def _doc(kind="PCB", uuid="pcb"):
++    return _record("DOCHEAD", None, 0, {"docType": kind, "uuid": uuid})
++
++
++def _net():
++    return _record("NET", '["NET","N"]', 1, {})
++
++
++def _rows():
++    """A deleted outline duplicate plus one updated and one deleted trace."""
++    return (
++        _doc() + _net() + _record("RULE", "r1", 2, _RULE)
++        + _record("LAYER", '["LAYER",1]', 2, {"layerType": "TOP"})
++        + _record("LAYER", '["LAYER",2]', 2, {"layerType": "BOTTOM"})
++        + _record("RULE_SELECTOR", "off", 3, {})
++        + _record("POLY", "outline", 4, {"layerId": 11, "path": ["R", 0, 100, 200, 100, 0, 0]})
++        + _record("POLY", "removed-edge", 5, _MISSING)
++        + _record("LINE", "deleted", 6, _LINE)
++        + _record("LINE", "deleted", 9, _MISSING)
++        + _record("LINE", "updated", 11, dict(_LINE, endX=200))
++        + _record("LINE", "updated", 10, _LINE)
++        + _record("LINE", "deleted", 6, _LINE)
++    )
++
++
++def test_raw_history_and_converted_active_geometry(tmp_path):
++    path = tmp_path / "board.epcb2"
++    path.write_text(_rows(), encoding="utf-8")
++    digest = hashlib.sha256(path.read_bytes()).hexdigest()
++
++    raw = parse_container(path)[0].records
++    assert [r.id for r in raw if r.tombstone] == ["removed-edge", "deleted"]
++    assert next(r for r in raw if r.type == "NET").tombstone is False
++    project = load_strict(path, "pcb", digest)
++    assert project.nets == ["N"]
++    assert project.main.first("RULE_SELECTOR").body == {}
++    assert [(r.id, r.ticket, r.body["endX"]) for r in project.main.by_type["LINE"]] == [
++        ("updated", 11, 200)
++    ]
++    # The ordinary conversion and strict source gate must use the same
++    # effective records rather than converting superseded/tombstoned copper.
++    output = convert(path, tmp_path / "work")
++    geometry = json.loads(Path(output["geometry"]).read_text(encoding="utf-8"))
++    assert [line["id"] for line in geometry["lines"]] == ["updated"]
++    assert geometry["lines"][0]["end"]["x"] == pytest.approx(5.08)
++    assert [outline["id"] for outline in geometry["outlines"]] == ["outline"]
++    assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
++
++
++def test_later_record_restores_identity_in_its_own_document(tmp_path):
++    path = tmp_path / "board.epcb2"
++    path.write_text(
++        _doc("FOOTPRINT", "first")
++        + _record("PAD", "same", 1, {"num": "1"})
++        + _doc("PCB", "pcb")
++        + _record("LINE", "same", 1, _LINE)
++        + _record("LINE", "same", 2, _MISSING)
++        + _record("LINE", "same", 3, dict(_LINE, endX=20)),
++        encoding="utf-8",
++    )
++    project = load_project(path)
++    assert project.footprints["first"].first("PAD").body == {"num": "1"}
++    assert project.main.first("LINE").body["endX"] == 20
++
++
++def test_malformed_active_copper_cannot_be_discarded_as_tombstone(tmp_path):
++    path = tmp_path / "board.epcb2"
++    path.write_text(_rows() + _record("LINE", "updated", 12, {}), encoding="utf-8")
++    assert load_project(path).main.first("LINE").tombstone is False
++    with pytest.raises(ValueError, match="malformed or incomplete source record"):
++        load_strict(path, "pcb", hashlib.sha256(path.read_bytes()).hexdigest())
++
++
++@pytest.mark.parametrize("history", [
++    _record("LINE", "l", 1, _LINE) + _record("LINE", "l", 3, _MISSING)
++    + _record("LINE", "l", 1, dict(_LINE, endX=200)),
++    _record("LINE", "l", 1, {}) + _record("LINE", "l", 1, _MISSING),
++    _record("LINE", "l", _MISSING, _LINE) + _record("LINE", "l", 2, _LINE),
++    _record("LINE", "l", _MISSING, _LINE) + _record("LINE", "l", _MISSING, _LINE),
++    _record("LINE", "l", True, _LINE),
++    _record("LINE", "l", -1, _LINE),
++    _record("LINE", "l", None, _LINE),
++    _record("LINE", "l", _MISSING, _MISSING),
++    '{"type":"LINE","id":"l","ticket":2,"ticket":3}||{}|\n',
++    '{"type":"LINE","id":"l","ticket":2}||{"width":5,"width":6}|\n',
++])
++def test_log_conflict_or_ambiguous_history_fails(tmp_path, history):
++    text = _doc() + history
++    path = tmp_path / "board.epcb2"
++    path.write_text(text, encoding="utf-8")
++    with pytest.raises(ValueError):
++        load_project(path)
++    with pytest.raises(ValueError):
++        _source(text, "pcb")
++
++
++@pytest.mark.parametrize("record", [
++    '{"type":"LINE","id":"l","ticket":20,"other":1}||{}|\n',
++    '{"type":"LINE","id":123,"ticket":20}||{}|\n',
++    '{"type":"LINE","id":"l","ticket":20}||null|\n',
++    _record("DELETE_DOC", "DELETE_DOC", 20, {"isDelete": True}),
++])
++def test_strict_routing_requires_native_event_shape(tmp_path, record):
++    path = tmp_path / "board.epcb2"
++    text = _rows() + record
++    path.write_text(text, encoding="utf-8")
++    with pytest.raises(ValueError):
++        load_strict(path, "pcb", hashlib.sha256(path.read_bytes()).hexdigest())
++    with pytest.raises(ValueError):
++        _source(text, "pcb")
++
++
++def test_ordinary_inspection_preserves_opaque_library_value(tmp_path):
++    path = tmp_path / "board.epcb2"
++    path.write_text(
++        _doc("FONT", "font") + _record("CONTENT", "data", 1, "opaque content") + _doc(),
++        encoding="utf-8",
++    )
++    assert load_project(path).documents[0].first("CONTENT").body == {"value": "opaque content"}
++
++
++def test_host_projection_uses_same_history_and_rejects_missing_active_copper(tmp_path):
++    path = tmp_path / "board.epcb2"
++    source = _rows()
++    # The host getter may omit historical tombstones, but the active geometry
++    # cannot differ from the frozen source.
++    path.write_text(source, encoding="utf-8")
++    original = load_project(path)
++    records, nets = _source(source, "pcb")
++    assert nets == ["N"]
++    assert _inventory(records) == _inventory(original.records)
++    incomplete = source + _record("LINE", "updated", 20, _MISSING)
++    records, _ = _source(incomplete, "pcb")
++    assert _inventory(records) != _inventory(original.records)
++
++    kinds = ("Arc", "Line", "Via", "Component", "Pad", "Polyline", "Fill", "Pour", "Poured", "Region")
++    snapshot = {
++        "source": incomplete, "state": {kind: [] for kind in kinds}, "rules": {"config": {}},
++        "layers": [{"id": i, "type": "SIGNAL", "layerStatus": 1, "locked": False} for i in (1, 2)],
++    }
++    request = {"boardUuid": "pcb", "sourceDigest": hashlib.sha256(path.read_bytes()).hexdigest()}
++    with pytest.raises(ValueError, match="host document differs from frozen PCB"):
++        normalize_host(snapshot, request, original, {})
++
++
++def test_host_deleted_obstacle_and_unicode_string_in_active_record():
++    source = (
++        _doc() + _record("NET", '["NET","N"]', 1, {})
++        + _record("ARC", "deleted", 2, _MISSING)
++        + _record("STRING", "label", 3, {"text": "A\u2028B"})
++    )
++    records, nets = _source(source, "pcb")
++    assert nets == ["N"]
++    assert [r.type for r in records] == ["NET", "STRING"]
++    assert records[1].body["text"] == "A\u2028B"
++    with pytest.raises(ValueError, match="unsupported host source record ARC"):
++        _source(source + _record("ARC", "deleted", 4, {}), "pcb")
+diff --git a/tests/test_lceda_complex_geometry.py b/tests/test_lceda_complex_geometry.py
+new file mode 100644
+index 0000000..655f237
+--- /dev/null
++++ b/tests/test_lceda_complex_geometry.py
+@@ -0,0 +1,189 @@
++"""Exact mechanical-pad, hole-offset and implicit-outline readback proofs."""
++from copy import deepcopy
++from pathlib import Path
++from types import SimpleNamespace
++
++import pytest
++
++from pcb_world.engine.layer_mapping import LayerMapping
++from pcb_world.engine.wire import PadInfo
++from pcb_world.lceda.eprj3 import Eprj3Document, Eprj3Record, PcbProject
++from pcb_world.lceda.effective_rules import validate_selectors
++from pcb_world.lceda.host_snapshot import _components, _historical_metric_vias, _inventory
++from pcb_world.lceda.readback import _check_geometry
++from pcb_world.lceda.reconcile import _compare_outline, _compare_pads
++from pcb_world.lceda.serialized import validate_serialized
++from pcb_world.lceda.to_kicad import _fmt_copper_mm, _routing_outline_path, _standalone_npth
++from pcb_world.lceda.delta import _nm
++
++
++def _hole():
++    body = {
++        "partitionId": "", "groupId": 0, "layerId": 12, "num": "", "netName": "",
++        "centerX": 197, "centerY": 197, "padAngle": 0,
++        "hole": {"holeType": "ROUND", "width": 126, "height": 126, "cornerRadius": 11.811},
++        "defaultPad": {"padType": "ELLIPSE", "width": 126, "height": 126},
++        "specialPad": [], "padOffsetX": 0, "padOffsetY": 0, "relativeAngle": 0,
++        "plated": False, "padType": "NORMAL", "unusedInnerLayers": [],
++        "padLen": 0, "propagationDelay": 0, "attrsMap": {},
++    }
++    source = Eprj3Record("PAD", 1, "mount", body)
++    getter = {
++        "PrimitiveType": "Pad", "PrimitiveId": "mount", "Layer": 12,
++        "PadNumber": "", "Net": "", "X": 197, "Y": 197, "Rotation": 0,
++        "Pad": ["ELLIPSE", 126, 126], "Hole": ["ROUND", 126],
++        "HoleOffsetX": 0, "HoleOffsetY": 0, "HoleRotation": 0,
++        "Metallization": False, "PadType": 0, "SpecialPad": [],
++    }
++    return source, _standalone_npth(source), getter
++
++
++@pytest.mark.parametrize("change", [
++    {"Metallization": True}, {"Hole": ["ROUND", 125]}, {"Pad": ["ELLIPSE", 126, 127]},
++    {"PrimitiveId": "other"}, {"Layer": 1}, {"Net": "GND"}, {"PadNumber": "1"},
++    {"HoleOffsetX": 0.001}, {"HoleRotation": 1}, {"X": 197.001},
++])
++def test_standalone_hole_exact_source_host_proof(change):
++    source, geometry, getter = _hole()
++    board = Eprj3Document("PCB", "board", {}, [source])
++    project = PcbProject(Path("unused.epcb2"), [board], board)
++    host = dict(components=[], pads=[getter])
++    _components(host, project)
++    assert _compare_pads(dict(pads=[geometry]), host, 0.002)["passed"]
++    getter.update(change)
++    with pytest.raises(ValueError):
++        _components(host, project)
++    assert not _compare_pads(dict(pads=[geometry]), host, 0.002)["passed"]
++
++
++def _npth_board(pad):
++    return f'''(kicad_pcb
++    (footprint "mount" (property "Reference" "{pad["reference"]}" (layer "F.SilkS"))
++        (pad "" np_thru_hole circle (at 0 0) (size 3.2004 3.2004)
++            (drill 3.2004) (layers "*.Cu" "*.Mask"))))'''
++
++
++@pytest.mark.parametrize("old,new", [
++    ("np_thru_hole", "thru_hole"), ("circle", "oval"),
++    ("3.2004 3.2004", "3.2004 3.2005"), ("drill 3.2004", "drill 3.2003"),
++    ('"*.Cu" "*.Mask"', '"F.Cu" "*.Mask"'), ("(drill", '(net 1 "GND") (drill'),
++    ("drill 3.2004", "drill 3.2004 (offset 0.001 0)"),
++])
++def test_standalone_hole_serialized_proof(tmp_path, old, new):
++    _, geometry, _ = _hole()
++    board = _npth_board(geometry)
++    path = tmp_path / "board.kicad_pcb"
++    path.write_text(board)
++    validate_serialized(path, dict(pads=[geometry]))
++    path.write_text(board.replace(old, new))
++    with pytest.raises(ValueError):
++        validate_serialized(path, dict(pads=[geometry]))
++
++
++def test_unplated_type_and_circle_are_confirmed_in_engine_readback():
++    _, pad, _ = _hole()
++    pad_info = PadInfo(pad["x"], pad["y"], pad["width"], pad["height"], -2, 0, "", "",
++                       pad["reference"], "np_thru_hole", "circle")
++    lines = [SimpleNamespace(x1_mm=x, y1_mm=y, x2_mm=u, y2_mm=v, width_mm=0.254)
++             for x, y, u, v in ((0, 0, 2.54, 0), (2.54, 0, 2.54, -2.54),
++                                (2.54, -2.54, 0, -2.54), (0, -2.54, 0, 0))]
++    engine = SimpleNamespace(
++        get_copper_layer_count=lambda: 2, layer_map=LayerMapping(2),
++        get_keepouts=lambda: [], get_track_arcs=lambda: {},
++        get_board_outline=lambda: lines, get_pads=lambda: [pad_info],
++    )
++    geometry = dict(pads=[pad], copper_layers=[dict(id=1), dict(id=2)],
++                    outlines=[dict(path=[0, 0, "L", 100, 0, 100, 100, 0, 100, 0, 0], width=10)])
++    _check_geometry(engine, geometry)
++    for change in (dict(pad_type="thru_hole"), dict(shape="oval")):
++        engine.get_pads = lambda: [pad_info._replace(**change)]
++        with pytest.raises(ValueError, match="NPTH"):
++            _check_geometry(engine, geometry)
++
++
++def test_implicit_outline_closes_only_the_same_source_path():
++    raw = [0, 0, "L", 3885, 0, 3885, 3543, 0, 3543]
++    geometry = dict(outlines=[dict(id="outline", path=_routing_outline_path(raw),
++                                   sourcePath=raw, width=10)])
++    host = dict(boardOutline=[dict(PrimitiveId="outline", Polygon={"polygon": raw}, LineWidth=10)])
++    report = _compare_outline(geometry, host, 1e-6)
++    assert report["passed"] and report["closed"] and report["matched"] == 4
++    assert report["implicit_closed_ids"] == ["outline"]
++    shifted = deepcopy(host)
++    shifted["boardOutline"][0]["Polygon"]["polygon"][3] += 1
++    assert not _compare_outline(geometry, shifted, 1e-6)["passed"]
++    malformed = deepcopy(geometry)
++    malformed["outlines"][0]["path"][5] += 1
++    assert not _compare_outline(malformed, host, 1e-6)["passed"]
++
++
++def test_explicit_unassigned_component_pad_and_round_drill_offset(tmp_path):
++    pad = dict(reference="U1", number="1", id="p1", component="component",
++               net="", layer=12, x=1.0, y=-2.0, shape="OVAL", width=1.27,
++               height=1.524, radius=0.0, rotation=0, hole={"shape": "ROUND", "width": 0.7, "height": 0.7},
++               holeOffset={"x": 0.0000254, "y": 0.0000254}, holeRotation=90)
++    getter = dict(PrimitiveId="componentp1", PadNumber="1", Net="", Layer=12,
++                  X=1.0 / 0.0254, Y=2.0 / 0.0254, Rotation=0, Pad=["OVAL", 50, 60],
++                  Hole=["ROUND", 0.7 / 0.0254], HoleOffsetX=0.001, HoleOffsetY=0.001, HoleRotation=90)
++    component = dict(Designator="U1", PrimitiveId="component", Pads=[dict(primitiveId="p1")])
++    host = dict(components=[component], pads=[getter])
++    assert _compare_pads(dict(pads=[pad]), host, 0.002)["passed"]
++    for key, wrong in (("Net", None), ("HoleOffsetX", 0), ("HoleRotation", 0)):
++        changed = deepcopy(host)
++        changed["pads"][0][key] = wrong
++        assert not _compare_pads(dict(pads=[pad]), changed, 0.002)["passed"]
++    board = '''(kicad_pcb (footprint "U1" (property "Reference" "U1" (layer "F.SilkS"))
++      (pad "1" thru_hole oval (at 0 0) (size 1.27 1.524)
++      (drill 0.7 (offset 0.000025 -0.000025)) (layers "*.Cu" "*.Mask"))))'''
++    path = tmp_path / "offset.kicad_pcb"
++    path.write_text(board)
++    validate_serialized(path, dict(pads=[pad]))
++    for mutated in (board.replace(" (offset 0.000025 -0.000025)", ""),
++                    board.replace("-0.000025", "0.000025")):
++        path.write_text(mutated)
++        with pytest.raises(ValueError, match="offset"):
++            validate_serialized(path, dict(pads=[pad]))
++def test_component_label_display_order_does_not_change_binding():
++    body = dict(key="Designator", value="U1", parentId="component", x=10, y=20, zIndex=4)
++    old = Eprj3Record("ATTR", 1, "label", body)
++    display = Eprj3Record("ATTR", 2, "label", dict(body, zIndex=5))
++    assert _inventory([old]) == _inventory([display])
++    for change in (dict(value="U2"), dict(parentId="different"), dict(x=11), dict(key="Other")):
++        changed = Eprj3Record("ATTR", 2, "label", dict(body, **change))
++        assert _inventory([old]) != _inventory([changed])
++
++
++def test_unassigned_default_length_selector_has_no_routing_scope():
++    body = dict(ruleOrder=4, ruleKeyValue={"NET_LENGTH_TOLERANCE": ["default", None]},
++                copperValue={}, innerPlaneValue={}, parent=None)
++    validate_selectors([Eprj3Record("RULE_SELECTOR", 1, '["RULE_SELECTOR",["NET",""]]', body)], ["A"])
++    with pytest.raises(ValueError):
++        validate_selectors([Eprj3Record("RULE_SELECTOR", 1, '["RULE_SELECTOR",["NET","A"]]', body)], ["A"])
++
++
++def test_historical_metric_via_size_uses_exact_source_and_proven_rule():
++    context = dict(unit="mm", minRadius=9.8425, defRadius=12.0079, maxRadius=196.8504,
++                   minInner=5.9055, defInner=6.0039, maxInner=124.0157)
++    source = dict(netName="A", viaType="NORMAL", ruleName="", centerX=10, centerY=20,
++                  viaDiameter=24.0199, holeDiameter=12.01, locked=False, unusedInnerLayers=[])
++    getter = dict(Net="A", ViaType=0, DesignRuleBlindViaName="", X=10, Y=20,
++                  Diameter=24, HoleDiameter=12, PrimitiveId="via", PrimitiveLock=False)
++    records = [Eprj3Record("VIA", 1, "via", source),
++               Eprj3Record("RULE", 2, '["RULE","RADIUS","viaSize"]',
++                           dict(ruleState="DEFAULT", ruleContext=context))]
++    form = {"via" + axis + "diameter" + suffix: context[prefix + key] * 2 * 0.0254
++            for axis, key in (("Outer", "Radius"), ("Inner", "Inner"))
++            for prefix, suffix in (("min", "Min"), ("def", "Default"), ("max", "Max"))}
++    config = {"Physics": {"Via Size": {"viaSize": dict(unit="mm", isSetDefault=True, form=form)}}}
++    rules = dict(selection={"RADIUS": "viaSize"})
++    host = dict(vias=[dict(getter)])
++    _historical_metric_vias(host, records, config, rules)
++    assert (host["vias"][0]["Diameter"], host["vias"][0]["HoleDiameter"]) == (24.0199, 12.01)
++    for bad in (dict(getter, Diameter=25), dict(getter, X=10.01), dict(getter, PrimitiveLock=True)):
++        with pytest.raises(ValueError, match="unproven"):
++            _historical_metric_vias({"vias": [bad]}, records, config, rules)
++
++
++@pytest.mark.parametrize("value", [76.9729855, -76.2000635, 76.9706995, -0.0000005, 0.254])
++def test_serialized_copper_uses_protected_nm_grid(value):
++    assert _nm(float(_fmt_copper_mm(value))) == _nm(value)
+diff --git a/tests/test_lceda_pair_spacing.py b/tests/test_lceda_pair_spacing.py
+new file mode 100644
+index 0000000..b622baa
+--- /dev/null
++++ b/tests/test_lceda_pair_spacing.py
+@@ -0,0 +1,174 @@
++"""Narrow LCEDA source-clearance audits retain all unrelated DRC evidence."""
++import os
++from contextlib import closing
++from hashlib import sha256
++from pathlib import Path
++
++import pytest
++
++from pcb_world.engine.wire import DRCViolation, TrackInfo
++from pcb_world.lceda.pair_spacing import audit_pair_spacing
++
++
++def _rules(*spacing):
++    layers = [1] if len(spacing) == 1 else [1, 2]
++    return {
++        "template": "JLCPCB Capability(Two Layers Board)",
++        "copper_stack": [1, 2],
++        "safe_clearance_mm": 0.15200122,
++        "safe_clearance": [
++            {"layerId": layer, "isOpen": True, "columnNames": [], "content": [[value]]}
++            for layer, value in zip(layers, spacing, strict=True)
++        ],
++    }
++
++
++def _track(uuid, net, y, *, x1=0.0, x2=2.0, y2=None, layer=0):
++    return TrackInfo(x1, y, x2, y if y2 is None else y2, 0.254, layer,
++                     1 if net == "SDA" else 2, net, uuid)
++
++
++def _violation(a, b, *, code=5, severity=32, layer=0, message="clearance"):
++    return DRCViolation(code, "test", message, 0.0, 0.0, layer,
++                        ["SDA", "GND"] if code == 5 else ["SDA"], severity, a, b)
++
++
++class _Engine:
++    def __init__(self, tracks, precise):
++        self.tracks = tracks
++        self.precise = precise
++        self.rule = None
++
++    def get_tracks(self):
++        return self.tracks
++
++    def run_drc(self, path):
++        self.rule = Path(path).read_bytes()
++        return self.precise
++
++
++def test_deterministic_source_pair_spacing_with_retained_evidence():
++    first = _track("first", "SDA", 0)
++    loose = _track("loose", "GND", 0.374)
++    tight = _track("tight", "GND", 0.330)
++    false_positive = _violation("first", "loose")
++    real_failure = _violation("first", "tight")
++    pad_failure = _violation("first", "pad")
++    connection = _violation("first", "open", code=1)
++    warning = _violation("first", "open", code=13, severity=16)
++    # Only the permitted pair disappears. A real pair's message may reflect
++    # the new source threshold, while a non-track clearance stays untouched.
++    fresh = _Engine([first, loose, tight],
++                    [warning, connection, pad_failure, real_failure._replace(message="source clearance")])
++    before = [false_positive, real_failure, pad_failure, connection, warning]
++    result = audit_pair_spacing(fresh, _rules(4.0157), before)
++    assert result == {
++        "ruleSha256": sha256(fresh.rule).hexdigest(),
++        "trackTrackClearanceMm": 0.10199878,
++        "conservativeClearanceMm": 0.15200122,
++        "conservativeRuleErrors": 3,
++        "sourceRuleErrors": 2,
++        "conservativeViolations": 5,
++        "sourceViolations": 4,
++        "suppressedTrackTrackErrors": 1,
++        "suppressedTrackTrackViolations": 1,
++    }
++    assert fresh.rule == (
++        '(version 1)\n'
++        '(rule "LCEDA track track physical spacing"\n'
++        '  (condition "A.Type == \'Track\' && B.Type == \'Track\'")\n'
++        '  (constraint clearance (min 0.10199878mm)))\n'
++    ).encode("ascii")
++    assert audit_pair_spacing(fresh, _rules(4.0157, 4.0157), list(reversed(before))) == result
++
++
++@pytest.mark.parametrize("spacing", [
++    (5.9843,), (0,), (4.0157, 5.9843),
++])
++def test_no_applicable_rule_preserves_existing_path(spacing):
++    engine = _Engine([], [])
++    assert audit_pair_spacing(engine, _rules(*spacing), []) is None
++    assert engine.rule is None
++
++
++def test_unreferenced_duplicate_track_identity_is_outside_pair_spacing_proof():
++    a, b = _track("a", "SDA", 0), _track("b", "GND", 0.374)
++    repeated = _track("unused", "SDA", 2)
++    tracks = [a, b, repeated, repeated, _track("unused", "GND", 3)]
++    original = [_violation("a", "b")]
++    result = audit_pair_spacing(_Engine(tracks, []), _rules(4.0157), original)
++    assert result == audit_pair_spacing(_Engine([a, b], []), _rules(4.0157), original)
++
++
++@pytest.mark.parametrize("same_geometry", [False, True])
++@pytest.mark.parametrize("reference", ["conservative", "precise", "both"])
++def test_referenced_duplicate_track_identity_is_ambiguous(same_geometry, reference):
++    a, b = _track("a", "SDA", 0), _track("b", "GND", 0.374)
++    duplicate = a if same_geometry else _track("a", "SDA", 3)
++    violation = _violation("a", "b", code=13, severity=16)
++    before = [violation] if reference in ("conservative", "both") else []
++    precise = [violation] if reference in ("precise", "both") else []
++    with pytest.raises(ValueError, match="ambiguous track identity"):
++        audit_pair_spacing(_Engine([a, b, duplicate], precise), _rules(4.0157), before)
++
++
++@pytest.mark.parametrize("kind", ["wrong-layer", "missing-item", "other-code", "new", "changed-message"])
++def test_reject_unrelated_drc_change(kind):
++    a, b = _track("a", "SDA", 0), _track("b", "GND", 0.374)
++    false_positive = _violation("a", "b")
++    before, after = [false_positive], []
++    if kind == "wrong-layer":
++        before = [false_positive._replace(layer=2)]
++    elif kind == "missing-item":
++        before = [_violation("a", "pad")]
++    elif kind == "other-code":
++        before = [_violation("a", "b", code=16)]
++    elif kind == "new":
++        after = [_violation("a", "b", code=16)]
++    elif kind == "changed-message":
++        before = [_violation("a", "pad")]
++        after = [before[0]._replace(message="silent relaxation")]
++    with pytest.raises(ValueError, match="diagnostic"):
++        audit_pair_spacing(_Engine([a, b], after), _rules(4.0157), before)
++
++
++@pytest.mark.parametrize("b", [
++    _track("b", "GND", 0.330),           # parallel with 0.076 mm separation
++    _track("b", "GND", -1.0, y2=1.0),   # crossing centre lines
++    _track("b", "GND", 0.0, x1=2.20, x2=4.0),  # endcaps overlap
++])
++def test_reject_removed_real_source_violation(b):
++    a = _track("a", "SDA", 0)
++    with pytest.raises(ValueError, match="source clearance"):
++        audit_pair_spacing(_Engine([a, b], []), _rules(4.0157), [_violation("a", "b")])
++
++
++@pytest.mark.skipif(os.environ.get("PCBWORLD_LCEDA_V1") != "1", reason="requires paired IPC engine")
++def test_real_ipc_rule_retains_true_track_and_pad_clearance_errors(tmp_path):
++    from pcb_world.engine.kicad_engine import KiCadEngine
++    from pcb_world.lceda import convert
++
++    fixture = Path(__file__).parent / "lceda/fixtures/agent-v1/board.epcb2"
++    files = convert(fixture, tmp_path)
++    source = Path(files["pcb"])
++    # The board uses a conservative six-mil project clearance and two nets.
++    # Both intentionally failing and passing pairs use 6-mil wide tracks.
++    added = """
++      (segment (start -6 0) (end -1 0) (width 0.1524) (layer "F.Cu") (net 1))
++      (segment (start -6 0.28) (end -1 0.28) (width 0.1524) (layer "F.Cu") (net 2))
++      (segment (start 3 1) (end 8 1) (width 0.1524) (layer "F.Cu") (net 1))
++      (segment (start 3 1.24) (end 8 1.24) (width 0.1524) (layer "F.Cu") (net 2))
++      (segment (start 5 -1.838) (end 7.5 -1.838) (width 0.1524) (layer "F.Cu") (net 2))
++    """
++    source.write_text(source.read_text().rstrip()[:-1] + added + ")\n")
++    rules = _rules(4.0157)
++    rules["safe_clearance_mm"] = 0.1524
++    with closing(KiCadEngine.for_board_file(str(source), str(files["pro"]))) as engine:
++        conservative = engine.run_drc("")
++        tracks = {track.uuid for track in engine.get_tracks()}
++        clearances = [v for v in conservative if v.error_code == 5]
++        assert any(v.item_a not in tracks or v.item_b not in tracks for v in clearances)
++        assert sum(v.item_a in tracks and v.item_b in tracks for v in clearances) >= 2
++        proof = audit_pair_spacing(engine, rules, conservative)
++    assert proof["suppressedTrackTrackErrors"] >= 1
++    assert proof["sourceRuleErrors"] >= 2
+diff --git a/tests/test_lceda_smart_geometry.py b/tests/test_lceda_smart_geometry.py
+new file mode 100644
+index 0000000..adafd0c
+--- /dev/null
++++ b/tests/test_lceda_smart_geometry.py
+@@ -0,0 +1,165 @@
++"""Strict projection of the Smart Home label, holes, outline, and drill offsets."""
++
++from pathlib import Path
++
++import pytest
++
++from pcb_world.lceda.eprj3 import Eprj3Record, load_project
++from pcb_world.lceda.strict_source import _geometry as check_geometry
++from pcb_world.lceda.strict_source import _pad
++from pcb_world.lceda.to_kicad import (
++    _extract_rules,
++    _geometry,
++    _routing_outline_path,
++    _standalone_npth,
++    _write_pcb,
++)
++
++FIXTURE = Path(__file__).parent / "lceda/fixtures/agent-v1/board.epcb2"
++
++
++def _record(kind, identity, body):
++    return Eprj3Record(kind, 100, identity, body)
++
++
++def _npth(**overrides):
++    body = {
++        "partitionId": "", "groupId": 0, "netName": "", "layerId": 12,
++        "num": "", "centerX": 197, "centerY": 197, "padAngle": 0,
++        "hole": {"holeType": "ROUND", "width": 126, "height": 126, "cornerRadius": 11.811},
++        "defaultPad": {"padType": "ELLIPSE", "width": 126, "height": 126},
++        "specialPad": [], "padOffsetX": 0, "padOffsetY": 0, "relativeAngle": 0,
++        "plated": False, "padType": "NORMAL", "topSolderExpansion": None,
++        "bottomSolderExpansion": None, "topPasteExpansion": None,
++        "bottomPasteExpansion": None, "locked": False, "zIndex": -1,
++        "connectMode": None, "spokeSpace": None, "spokeWidth": None, "spokeAngle": None,
++        "unusedInnerLayers": [], "padLen": 0, "propagationDelay": 0, "attrsMap": {},
++    }
++    return _record("PAD", "mechanical-pad", {**body, **overrides})
++
++
++def _project():
++    project = load_project(FIXTURE)
++    # Check the geometry gate directly; numerical template resolution is
++    # separately covered by the effective_rules tests.
++    project.main.records.extend([
++        _record("RULE_TEMPLATE", "template", {"name": "test"}),
++        _record("LAYER", '["LAYER",3]', {"layerType": "TOP_SILK", "use": True}),
++        _record("STRING", "label", {
++            "layerId": 3, "x": 860, "y": 3050, "text": "Smart Home",
++            "fontFamily": "Arial", "fontSize": 60, "strokeWidth": 10,
++            "angle": 0, "locked": False,
++        }),
++        _npth(),
++    ])
++    project.footprints["fp"].records.extend([
++        _record("LAYER", '["LAYER",51]', {"layerType": "PIN_FLOATING", "use": True}),
++        _record("FILL", "pin-graphic", {"netName": "", "networkList": [],
++                                        "isBridgingCopper": False, "refs": [],
++                                        "layerId": 51, "path": [1, 1, "L", 2, 1, 2, 2, 1, 2]}),
++    ])
++    project.main.first("POLY").body["path"] = [0, 0, "L", 3885, 0, 3885, 3543, 0, 3543]
++    return project
++
++
++def test_strict_non_copper_and_independent_npth(tmp_path):
++    project = _project()
++    check_geometry(project, [1, 2], {})
++    rules = _extract_rules(project)
++    geom = _geometry(project, rules)
++    holes = [pad for pad in geom["pads"] if pad.get("standalone")]
++    assert holes == [_standalone_npth(_npth())]
++    hole, = holes
++    assert hole["width"] == pytest.approx(3.2004)
++    assert hole["x"] == pytest.approx(5.0038)
++    assert hole["y"] == pytest.approx(-5.0038)
++    assert hole["layer"] == 12 and hole["plated"] is False
++    assert hole["component"] == hole["number"] == hole["net"] == ""
++    assert hole["reference"] not in {c["reference"] for c in geom["components"]}
++    assert geom["coverage"]["nonCopper"] == {"STRING": 1}
++    assert geom["coverage"]["converted"]["PAD"] == 1
++    assert not geom["coverage"]["dropped"]
++    assert geom["outlines"][0]["sourcePath"] == [0, 0, "L", 3885, 0, 3885, 3543, 0, 3543]
++    assert geom["outlines"][0]["path"] == [0, 0, "L", 3885, 0, 3885, 3543, 0, 3543, 0, 0]
++    board = tmp_path / "board.kicad_pcb"
++    stats = _write_pcb(project, board, False, rules)
++    assert stats["components"] == 2
++    assert stats["pads"] == 3 and stats["standalone_npth"] == 1
++    assert stats["outline_segments"] == 4 and not stats["warnings"]
++    text = board.read_text(encoding="utf-8")
++    assert hole["reference"] in text and '(pad "" np_thru_hole circle' in text
++    assert '(size 3.2004 3.2004) (drill 3.2004) (layers "*.Cu" "*.Mask"))' in text
++
++
++@pytest.mark.parametrize("change", [
++    {"plated": True}, {"netName": "SDA"}, {"num": "1"}, {"layerId": 1},
++    {"padOffsetX": 0.001}, {"relativeAngle": 90}, {"propagationDelay": 1},
++    {"hole": {"holeType": "SLOT", "width": 126, "height": 100}},
++    {"defaultPad": {"padType": "ELLIPSE", "width": 127, "height": 127}},
++    {"unusedInnerLayers": [15]}, {"specialPad": [{"layerId": 1}]},
++    {"unknownCopper": True},
++])
++def test_unsupported_standalone_pad_stays_rejected(change):
++    project = _project()
++    pad = project.main.first("PAD")
++    pad.body.update(change)
++    with pytest.raises(ValueError, match="standalone NPTH"):
++        check_geometry(project, [1, 2], {})
++
++
++@pytest.mark.parametrize("change", [{"layerId": 1}, {"layerId": 12}, {"netName": "SDA"},
++                                      {"networkList": ["SDA"]}, {"isBridgingCopper": True}])
++def test_silk_label_gate_rejects_electrical_graphic(change):
++    project = _project()
++    project.main.first("STRING").body.update(change)
++    with pytest.raises(ValueError, match="unmodelled STRING"):
++        check_geometry(project, [1, 2], {})
++
++
++def test_pin_floating_gate_rejects_copper():
++    project = _project()
++    project.footprints["fp"].first("FILL").body["layerId"] = 1
++    with pytest.raises(ValueError, match="unmodelled FILL"):
++        check_geometry(project, [1, 2], {})
++
++
++def test_implicit_outline_closes_only_convex_ring():
++    rect = [0, 0, "L", 20, 0, 20, 10, 0, 10]
++    assert _routing_outline_path(rect) == [*rect, 0, 0]
++    for path in (
++        [*rect, 0, 0],
++        [0, 0, "L", 20, 0],
++        [0, 0, "L", 20, 0, 30, 0],
++        [0, 0, "L", 20, 10, 0, 10, 20, 0],  # self-crossing
++        [0, 0, "ARC", 90, 20, 20, "L", 0, 20],
++        ["R", 0, 0, 20, 20, 0, 0],
++    ):
++        assert _routing_outline_path(path) == path
++
++
++def test_verified_round_drill_offset_and_inactive_smd_fields(tmp_path):
++    project = _project()
++    pad = project.footprints["fp"].first("PAD")
++    pad.body.update(padOffsetX=0.001, padOffsetY=-0.007, relativeAngle=90)
++    check_geometry(project, [1, 2], {})
++    geom = _geometry(project, _extract_rules(project))
++    smd = geom["pads"][0]
++    assert smd["hole"] is None and smd["holeOffset"] == {"x": 0, "y": 0}
++    assert smd["sourceHoleOffset"] == {"x": pytest.approx(0.0000254), "y": pytest.approx(-0.0001778)}
++    assert smd["holeRotation"] == 0 and smd["sourceHoleRotation"] == 90
++    with pytest.raises(ValueError, match="unsupported pad offset"):
++        _pad(pad.body, template=False)
++    pad.body.update(layerId=12, hole={"holeType": "ROUND", "width": 12, "height": 12},
++                    plated=True, padOffsetX=0.001, padOffsetY=-0.001)
++    check_geometry(project, [1, 2], {})
++    rules = _extract_rules(project)
++    geom = _geometry(project, rules)
++    through = geom["pads"][0]
++    assert through["holeOffset"] == {"x": pytest.approx(0.0000254), "y": pytest.approx(-0.0000254)}
++    assert through["holeRotation"] == 90 and "sourceHoleOffset" not in through
++    board = tmp_path / "board.kicad_pcb"
++    _write_pcb(project, board, False, rules)
++    assert '(drill 0.3048 (offset 0.000025 0.000025))' in board.read_text(encoding="utf-8")
++    project.main.first("COMPONENT").body["angle"] = 45
++    with pytest.raises(ValueError, match="unsupported rotated or mirrored pad hole offset"):
++        check_geometry(project, [1, 2], {})

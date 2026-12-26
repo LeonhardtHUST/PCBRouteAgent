@@ -1,5 +1,9 @@
 # PCBWorld-LCEDA 开发需求 · 可信转换与增量布线计划
 
+## 复杂工程本地集成
+
+本地 `integration/pcbrouteagent-multinet` 分支已合入双内层、多网及复杂工程转换修订。已针对真实 Smart Home 工程支持有效 ticket 日志、独立 NPTH、原圆孔偏移、精确纳米网格和原始轨迹间距复算。双层及十二层 32 网真实工作板离线完整通过，具名孔跨层及指定内层复核通过。新增[复杂工程补丁](patches/PCBWorld-LCEDA-complex.patch)，以多网补丁为基线，联调证据见[规模化记录](../../docs/lceda-scale-acceptance.md)。
+
 ## 多网增量交接
 
 在上一篇双内层补丁基础上，请审核[多网转换器补丁](patches/PCBWorld-LCEDA-multinet.patch)。新增 `netRoutes` 有序逐网授权，逐网选择合法焊盘、层与孔规则，保留其他网络连通性状态及全部基线铜。最终 `extract_delta` 对各网分别核实许可、线孔和连通性，并复核累计增量。2、4、6、8、10、12 层真实三网副本均通过独立增量复算与宿主验收。测试记录及邻仓补丁状态见[多网验收记录](../../docs/lceda-multinet-acceptance.md)。

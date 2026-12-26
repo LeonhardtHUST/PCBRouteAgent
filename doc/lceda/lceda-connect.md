@@ -1,5 +1,9 @@
 # lceda-connect 开发需求 · 接入 PCBRouteAgent 求解器
 
+## 原生复杂项目回执
+
+本地 `integration/pcbrouteagent-multinet` 分支已有双内层、多网及原生复杂项目支持，原开发工作树仍独立维护。官方导入生成的 EPRJ3 工程说明文件纳入冻结清单，历史公制孔及多网新增的默认公制通孔按严格原盘、冻结计划、源 getter 和具体规则证明尺寸。连接及源规则精确审计绑定离线报告与独立回放。增量见[复杂工程控制器补丁](patches/lceda-connect-complex.patch)与[规模化记录](../../docs/lceda-scale-acceptance.md)。
+
 ## 多网控制器交接
 
 请在前一轮双内层补丁基础上审核[多网控制器补丁](patches/lceda-connect-multinet.patch)。CLI 和 MCP 支持有序 `netRoutes`，预览、确认、Agent 请求、逐网许可、增量及回执相互绑定。控制器要求一次写入、完整原铜与新增图元回读、全板飞线与 DRC 验收、独立重开和可复算回执。仅在现有严格诊断条件满足时允许诊断刷新。双层多网也执行严格的坐标序列化证明及磁盘核对。2、4、6、8、10、12 层真实三网副本全部通过写入、自动落盘、独立重开及全板零飞线、零 DRC。实机和失败归档见[多网验收记录](../../docs/lceda-multinet-acceptance.md)。
