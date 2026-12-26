@@ -6,11 +6,11 @@
 
 | 仓库 | 本轮检查的本地提交 | 联调方案 |
 |---|---|---|
-| lceda-connect | `9a0072d`（实测基线 `91d84b7`） | [控制器及标准 CLI/MCP 补丁](../doc/lceda/patches/lceda-connect.patch) |
+| lceda-connect | `83d2076`（实测基线 `91d84b7`） | [控制器及标准 CLI/MCP 补丁](../doc/lceda/patches/lceda-connect.patch) |
 | PCBWorld-LCEDA | `b0064b8` | [双内层转换与三孔复验补丁](../doc/lceda/patches/PCBWorld-LCEDA.patch) |
 | PCBWorld-Engine-LCEDA | `4c479af` | IPC 1.9，cache19，C++ 摘要 `a07aa897`，原生模块 SHA-256 `8a1a4e41cd10408ac06ed13654af10aaf9699910e34b9f769bb509bdf2413e47` |
 
-联调期间 lceda-connect 持续更新 CAM、Gerber 与生产精度相关功能，收尾检查最新本地提交为 `9a0072d`。本轮使用的 Python 路由接口及标准 CLI/MCP 路由文件保持相同，补丁在最新工作树上通过 `git apply --check`。两份补丁均在独立临时依赖目录中应用。补丁应用及契约见[交接说明](../doc/lceda/patches/README.md)。
+联调期间 lceda-connect 持续更新 CAM、Gerber 与生产精度相关功能，收尾检查最新本地提交为 `83d2076`，涉及源泪滴闭合核验。本轮使用的 Python 路由接口及标准 CLI/MCP 路由文件保持相同，补丁在最新工作树上通过 `git apply --check`。两份补丁均在独立临时依赖目录中应用。补丁应用及契约见[交接说明](../doc/lceda/patches/README.md)。
 
 ## 单一指定内层实机验收
 
