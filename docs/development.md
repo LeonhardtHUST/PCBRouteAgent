@@ -96,6 +96,36 @@ routeagent-lceda verify-plan job/request.json --run job/attempt --via-layer 15
 
 可选请求字段 `manualLayer` 只允许一个 15 至 46 的整数，用于明确指定人工布线内层。生成和复算时必须传入与该字段相同的 `--via-layer`，并由转换器检查该层确实存在且可用。单独传入 CLI 选项不会扩展自动布线范围。
 
+### 两个内层之间换层
+
+PCBWorld-LCEDA 提供 `route_prepared(..., via_chain=...)` 时，可显式指定入口盲孔、中间埋孔、出口盲孔的规则名。下例要求六层板的两个目标内层 15、18 在采集前均已获自动布线许可。四层样板可将两处 `Inner4` 替换为 `Inner2`，实际名称以工程为准。该路径用于分开的三个孔位，不支持叠孔。
+
+```bash
+chain=(TopInner1 Inner1Inner4 TopInner4)
+routeagent-lceda plan job/request.json --out job/chain --via-chain "${chain[@]}"
+routeagent-lceda verify-plan job/request.json --run job/chain --via-chain "${chain[@]}"
+```
+
+这两条离线命令的 `--via-chain` 与 `manualLayer`、`--via-layer`、`--blind-rule` 互斥。复验从原始请求重建基线，检查三条规则、两个内层上线段端点到孔位的连通性、实际层序及 `offline.json` 中的规则顺序。交换计划记录孔的两个端点，控制器的 `plan.json` 列出孔穿过的全部铜层。
+
+### 生成供本地控制器预览的三孔入口
+
+`lceda-connect@91d84b7` 的标准入口支持一个指定内层和一个盲孔规则。三孔联调用其外部 Python 入口，只处理无冻结覆铜、无 `manualLayer` 的单网请求。使用可信的控制器目录、已安装本仓的解释器和显式指定的 IPC 构建。在控制器目录外生成新的入口。
+
+```bash
+mkdir -p runs/lceda
+controller="$LCEDA_CONNECT_ROOT/integrations/pcbworld-m1/project_route.py"
+python -I -B -m route_agent.integrations.lceda.chain_entry \
+  --controller "$controller" --via-chain TopInner1 Inner1Inner4 TopInner4 \
+  --out runs/lceda/six-entry.py
+```
+
+预览时给控制器传 `--engine pcbrouteagent --agent-python "$VIRTUAL_ENV/bin/python" --agent-entry "$PWD/runs/lceda/six-entry.py" --via-layer 15`。这里的 `--via-layer` 由控制器核对入口内层。入口将三条规则单独交给 PCBWorld，并在发布计划前调用控制器的 `workboards` 核对工作板。生成脚本绑定控制器 Python 源码、规则、引擎路径和摘要，预览再绑定脚本摘要。请在相同的可信安装环境执行。变更配置需重新生成并预览，禁止直接改写冻结任务或将任务目录作为模块搜索路径。
+
+对已经由控制器验收的三孔任务，复核命令 `python -m route_agent.integrations.lceda.host` 还需传入相同的 `--via-chain`。控制器未通过或只取得诊断性重开时，本仓继续返回 `unverified`。
+
 ## 真实工程副本复核
 
-已完成双层 Blink 样板的单网写入、自动落盘、独立重开和宿主 DRC 验收。参见[验收记录和只读复核命令](lceda-host-acceptance.md)。`route_agent.integrations.lceda.host` 需要完整控制器归档和预检源文件，不能用离线计划替代。
+已完成双层、四层、六层 Blink 派生样板的指定单网写入、自动落盘、独立重开和宿主 DRC 验收。四层与六层正式通过的 Agent 路径使用通孔。盲埋孔有单独的诊断与对照结果。参见[双层记录](lceda-host-acceptance.md)和[多层记录与复核命令](lceda-multilayer-acceptance.md)。
+
+`route_agent.integrations.lceda.host` 需要完整控制器归档和预检源文件。控制器返回 `disk-changed` 时，说明磁盘与初始文件不同且缺少完整验收。保留现场，禁止重发写入或保存。单凭工作板或独立重开后 DRC 清零无法补齐写后证据。

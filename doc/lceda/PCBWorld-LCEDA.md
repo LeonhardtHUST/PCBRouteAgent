@@ -1,5 +1,11 @@
 # PCBWorld-LCEDA 开发需求 · 可信转换与增量布线计划
 
+## 四层和六层实测后的待办
+
+本地 `b0064b8` 已支持 `prepare_board`、`extract_delta` 和三孔链。用模拟双内层许可及真实 IPC 重算四层、六层，均得到 6 段线与 3 个具名孔。实机开板会重置自动层设置。请与 lceda-connect 协调显式授权两个内层的请求字段，在不改动 `AUTO_ROUTER` 的前提下冻结原始与实际许可，按物理层序核对两条内层走线、盲孔和埋孔端点、规则及连通性。单内层 `manualLayer` 的现有语义应保留。拒绝层重复、平面、锁层、规则不连续及请求和重放不一致。见[多层联调记录](../../docs/lceda-multilayer-acceptance.md)。以下保留初始调研。
+
+## 初始调研
+
 **目标**　为 PCBRouteAgent 提供两个可独立测试的 Python 接口。一个把指定嘉立创 PCB 转换成保留已有铜的 KiCad 工作板，另一个从布线前后工作板提取经验证的新增铜。由 lceda-connect 执行宿主写入。
 
 调研基线为 PCBRouteAgent `origin/multi-engine@e632d8a`、lceda-connect `925f319`、PCBWorld-LCEDA `66a79f2`、PCBWorld-Engine-LCEDA `93c65b3`。调研包含本地未提交内容，提交号仅作定位。以下为开发建议，尚未完成四仓联调。文中源码路径相对于本仓库。

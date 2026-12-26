@@ -1,5 +1,16 @@
 # lceda-connect 开发需求 · 接入 PCBRouteAgent 求解器
 
+## 四层和六层实测后的待办
+
+在本地 `91d84b7` 已有 Agent 预检、单网写入、保存、重开、单内层授权和命名盲孔接口。以下为 Linux 4.1.128 的新增联调需求，可按[多层联调记录](../../docs/lceda-multilayer-acceptance.md)定位样本。旧方案留作历史背景。
+
+1. **显式授权两个内层。** 四层和六层开板后，`AUTO_ROUTER.layers` 从磁盘的 `[1,2,12,15,16]` 或 `[1,2,12,15,18]` 恢复为 `[1,2,12]`。控制器在 `agent-baseline` 拒绝，未写入。请与 PCBWorld-LCEDA 协调可选的有序双内层和三条具名规则参数，保持原自动布线设置，绑定预览、确认、求解、结果和回放。要求两层均为可写信号层，实际出线且按顺序连接。与单层、单规则及叠孔模式互斥。保留源与快照严格对账。
+2. **让 Agent 的诊断重载可回放。** `project_route.evaluate` 已调用 `agent_serialized`，但失败后 `verify_before_reload` 使用未归一化的五位坐标与四位磁盘值比较，`replay` 也拒绝 Agent 的 `refreshed` 记录。建议在写后和回放时共用逐图元的序列化校验，保留原始飞线端点与新增图元 ID 对应关系。仅允许已自动落盘、全板只剩新增孔处精确零长断点的任务做只读诊断。绑定刷新和独立重开的会话、渲染器、磁盘哈希和图元。两次都要求零飞线、零 DRC，禁止补写和补存。
+3. **核实具名孔尺寸。** 默认毫米模板下，计划孔径为 24.01579/12.0078 mil，序列化为 24.0158/12.0078，盲孔 getter 返回 24/12。当前通孔的度量单位特例不覆盖盲孔。请明确尺寸转换的证据要求，不能一律扩大误差。24/12 mil 精确尺寸另有独立对照。
+4. **隔离启动。** `project_route.py` 在添加可信脚本目录前导入了 `agent_zones`，直接 `python -I -B .../project_route.py` 会失败。建议调整导入顺序并覆盖隔离模式的预览及恢复测试。
+
+## 初始调研
+
 **目标**　在 `routing project` 和 MCP 工具 `eda_route_project` 中新增 `engine=pcbrouteagent`，保留 native 与 fastroute 的既有行为。控制器负责工程副本、用户确认、实际写入、验收和恢复。首轮只开放双层单网、直线和普通通孔。
 
 调研基线为 PCBRouteAgent `origin/multi-engine@e632d8a`、lceda-connect `925f319`、PCBWorld-LCEDA `66a79f2`、PCBWorld-Engine-LCEDA `93c65b3`。调研包含本地未提交内容，提交号仅作定位。以下为开发建议，尚未完成四仓联调。文中源码路径相对于本仓库。

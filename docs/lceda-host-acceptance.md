@@ -1,5 +1,7 @@
 # 嘉立创专业版工程副本验收
 
+本文记录双层结果。四层、六层实机对照和至 12 层的离线测试见[多层联调记录](lceda-multilayer-acceptance.md)。
+
 2026-12-21 在 Linux x64 专业版 4.1.128.eafc08c8 上运行。使用 lceda-connect 的 `scripts/prepare-agent-acceptance.py` 从 MIT Blink 样板派生新工程。选择 PCB `5d15c469efa6e1b1` 的 `LED_A` 网络。运行编号为 `project-b70a9b4ab9594c06b52e50dc9d632397`。
 
 ## 结果

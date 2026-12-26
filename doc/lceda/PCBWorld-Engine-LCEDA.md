@@ -1,5 +1,11 @@
 # PCBWorld-Engine-LCEDA 联调需求 · PCBRouteAgent 逐步布线
 
+## 多层实测更新
+
+本地 `4c479af` 配合 `cache19` 构建，IPC 1.9、C++ 摘要 `a07aa897`。已完成四层和六层三孔工作板求解与独立增量复算，以及 8、10、12 层单内层离线检查。本轮未复现需要修改引擎的故障。当前阻塞点是宿主层授权和写后诊断，见[多层联调记录](../../docs/lceda-multilayer-acceptance.md)。以下保留初始调研。
+
+## 初始调研
+
 **首轮交付为可复现的引擎构建和兼容性验证报告。** 继续使用独立 KiCad PNS 服务和现有 IPC。仅在复现接口缺口后进行针对性修改。工程格式转换由 PCBWorld-LCEDA 负责，编辑器写入及最终 DRC 由 lceda-connect 负责。
 
 调研基线为 PCBRouteAgent `origin/multi-engine@e632d8a`、lceda-connect `925f319`、PCBWorld-LCEDA `66a79f2`、PCBWorld-Engine-LCEDA `93c65b3`。调研包含本地未提交内容，提交号仅作定位。以下为开发建议，尚未完成四仓联调。文中源码路径相对于本仓库。

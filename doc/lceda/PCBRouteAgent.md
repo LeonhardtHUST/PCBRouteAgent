@@ -1,6 +1,12 @@
 # PCBRouteAgent 接入嘉立创专业版的分支选择与开发任务
 
-**从 `origin/multi-engine` 新建 `codex/lceda-integration`，先复用 `--engine kicad`。** 对外由 lceda-connect 增加 `pcbrouteagent` 求解方式。Agent 在 KiCad 工作板上做逐步布线，嘉立创负责最终验收。
+## 多层联调更新
+
+实际开发分支为 `lceda`。工程目标为不超过 12 层。目前支持 2、4、6、8、10、12 的偶数铜层组合。单网工作板已接入 `via_chain`，入口和验收命令见[开发指南](../../docs/development.md)。真实工程、诊断性重开与离线复算的证据分列在[多层联调记录](../../docs/lceda-multilayer-acceptance.md)。本节以下保留初始调研。
+
+## 初始调研
+
+**从 `multi-engine` 新建 `lceda`，先复用 `--engine kicad`。** 对外由 lceda-connect 增加 `pcbrouteagent` 求解方式。Agent 在 KiCad 工作板上做逐步布线，嘉立创负责最终验收。
 
 调研基线为 PCBRouteAgent `origin/multi-engine@e632d8a`、lceda-connect `925f319`、PCBWorld-LCEDA `66a79f2`、PCBWorld-Engine-LCEDA `93c65b3`。调研包含本地未提交内容，提交号仅作定位。以下为开发建议，尚未完成四仓联调。文中源码路径相对于本仓库。
 
