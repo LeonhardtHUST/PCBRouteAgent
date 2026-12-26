@@ -139,6 +139,7 @@ class CumulativeRoutingTests(unittest.TestCase):
         self.geometry.write_text(json.dumps(dict(netRoutes=self.routes)))
         self.prepared = dict(geometry=str(self.geometry))
         self.stages = []
+        self.reads = []
 
         def routing_geometry(geom, target):
             return dict(target=target)
@@ -147,6 +148,7 @@ class CumulativeRoutingTests(unittest.TestCase):
             self.assertEqual(project, self.project)
             self.assertFalse(baseline)
             self.assertEqual(nets, [geom["target"]])
+            self.reads.append((geom["target"], board.read_bytes()))
             return board.read_bytes()
 
         def route_one(board, project, geom, net, *, via_chain, out):
@@ -186,6 +188,8 @@ class CumulativeRoutingTests(unittest.TestCase):
         self.assertEqual(result.read_bytes(), b"baseline+A+B")
         self.assertEqual(self.board.read_bytes(), b"baseline")
         self.assertEqual(self.project.read_bytes(), b"rules")
+        # Ordinary routing does its own full final candidate review.
+        self.assertEqual(self.reads, [("A", b"baseline"), ("A", b"baseline+A")])
 
     def test_failed_later_stage_publishes_no_partial_workboard(self):
         with patch.object(multi, "_ordinary", side_effect=multi.RouteRejected("blocked")):
@@ -200,3 +204,81 @@ class CumulativeRoutingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "authorization mismatch"):
             multi.route_multi(self.prepared, self.board, self.project, list(reversed(self.routes)))
         self.assertFalse(self.stages)
+
+    def test_oversized_frozen_work_set_rejected(self):
+        routes = [dict(net=f"N{i}") for i in range(33)]
+        self.geometry.write_text(json.dumps(dict(netRoutes=routes)))
+        with self.assertRaisesRegex(ValueError, "authorization mismatch"):
+            multi.route_multi(self.prepared, self.board, self.project, routes)
+        self.assertFalse(self.stages)
+        self.assertFalse(self.reads)
+
+
+class OrdinaryReadbackTests(unittest.TestCase):
+    def test_final_candidate_review_uses_independent_saved_readback(self):
+        """Ordinary routing owns the stage review and cannot return an unchecked candidate."""
+        for rejected in (False, True):
+            with self.subTest(rejected=rejected), tempfile.TemporaryDirectory() as tmp:
+                stage = Path(tmp)
+                board = stage / "board.kicad_pcb"
+                project = stage / "board.kicad_pro"
+                board.write_bytes(b"baseline")
+                project.write_bytes(b"rules")
+                route = dict(net="A")
+                before = dict(engine={"cpp_hash": "a"}, otherNets={"B": [1, 0]}, copper={},
+                              padGroups=2, airwires=1, violations=[], angles=[])
+                observed = {**before, "padGroups": 1, "airwires": 0}
+                opened = []
+                reads = []
+
+                def open_engine(candidate, rules):
+                    self.assertEqual(candidate, str(board))
+                    self.assertEqual(rules, str(project))
+                    opened.append(candidate)
+                    return SimpleNamespace(get_net_names=lambda: {1: "A", 2: "B"},
+                                           lock_net=lambda code: self.assertEqual(code, 2),
+                                           get_tracks=lambda: [], close=lambda: None,
+                                           save=lambda path: Path(path).write_bytes(b"baseline+A"))
+
+                def read_board(candidate, rules, geometry, nets, *, baseline):
+                    self.assertEqual(rules, project)
+                    self.assertEqual(nets, ["A"])
+                    self.assertFalse(baseline)
+                    reads.append(candidate)
+                    if candidate == board:
+                        return before
+                    self.assertEqual(candidate.read_bytes(), b"baseline+A")
+                    return observed
+
+                initial = {"A": (2, 1), "B": (1, 0)}
+                complete = {"A": (1, 0), "B": (1, 0)}
+                a, b = dict(x=0, y=0, layer=1), dict(x=3, y=0, layer=1)
+                step = dict(report=dict(empty=False), plan=dict(lines=[]))
+                with (
+                    patch.dict(sys.modules, {
+                        "pcb_world.lceda.readback": SimpleNamespace(read_board=read_board),
+                        "pcb_world.engine.kicad_engine": SimpleNamespace(
+                            KiCadEngine=SimpleNamespace(for_board_file=open_engine)),
+                    }),
+                    patch.object(multi, "_connectivity", side_effect=[
+                        (initial, ()), (initial, ()), (complete, ())]),
+                    patch.object(multi, "_proposals", return_value=iter([(a, b, (1,), ())])),
+                    patch.object(multi, "_payload", return_value={}),
+                    patch.object(multi, "_route_edge", return_value=[]),
+                    patch.object(multi, "_remove_unwritable_lines"),
+                    patch.object(multi, "_additive_delta", side_effect=[
+                        step, dict(report=dict(empty=True))]),
+                    patch.object(multi, "_check_delta"),
+                    patch.object(multi, "_review_stage",
+                                 side_effect=multi.RouteRejected("DRC regression") if rejected else None) as review,
+                ):
+                    if rejected:
+                        with self.assertRaisesRegex(multi.RouteRejected, "no additive route"):
+                            multi._ordinary(board, project, {}, route, stage)
+                    else:
+                        candidate = multi._ordinary(board, project, {}, route, stage)
+                        self.assertEqual(candidate.read_bytes(), b"baseline+A")
+                    review.assert_called_once_with(before, observed, {}, route)
+                self.assertEqual(len(opened), 2)
+                self.assertEqual(reads, [board, stage / "step-0-attempt-1.kicad_pcb"])
+                self.assertEqual(board.read_bytes(), b"baseline")

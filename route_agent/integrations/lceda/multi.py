@@ -292,6 +292,8 @@ def _ordinary(board, project, geometry, route, stage):
     target = route["net"]
     manual = route.get("manualLayer")
     baseline = read_board(board, project, geometry, [target], baseline=False)
+    if baseline["padGroups"] < 2 or not baseline["airwires"]:
+        raise RouteRejected("target already complete")
     current = board
     used_manual = False
     attempts = 0
@@ -301,9 +303,10 @@ def _ordinary(board, project, geometry, route, stage):
             code, = [code for code, name in names.items() if name == target]
             connectivity, edges = _connectivity(engine)
             if connectivity[target] == (1, 0):
-                if step == 0 or (manual is not None and not used_manual):
-                    raise RouteRejected("target already complete or requested layer missed")
-                return current
+                # Every completed candidate is reviewed immediately after
+                # its independent save/reopen. A later open reporting an
+                # unexpectedly complete net cannot inherit that proof.
+                raise RouteRejected("target connectivity changed across workboard reopen")
             # Generate the deterministic alternatives from the frozen current step.
             proposals = list(islice(_proposals(engine, geometry, code, edges,
                                                manual=manual, already_used=used_manual),
@@ -386,7 +389,7 @@ def route_multi(prepared: dict, board: Path, project: Path, routes: list[dict]) 
 
     board, project = Path(board), Path(project)
     geometry = json.loads(Path(prepared["geometry"]).read_bytes())
-    if (type(routes) is not list or len(routes) < 2
+    if (type(routes) is not list or not 2 <= len(routes) <= 32
             or json.dumps(routes, sort_keys=True) != json.dumps(geometry.get("netRoutes"), sort_keys=True)
             or len({route["net"] for route in routes}) != len(routes)):
         raise ValueError("multi-net authorization mismatch")
@@ -400,14 +403,17 @@ def route_multi(prepared: dict, board: Path, project: Path, routes: list[dict]) 
             view = routing_geometry(geometry, target)
             stage = Path(directory) / str(index)
             stage.mkdir(mode=0o700)
-            before = read_board(current, project, view, [target], baseline=False)
             if route.get("viaChain") is not None:
+                before = read_board(current, project, view, [target], baseline=False)
                 next_board = route_one(current, project, geometry, target,
                                        via_chain=route["viaChain"], out=stage / "chain.kicad_pcb")
+                after = read_board(Path(next_board), project, view, [target], baseline=False)
+                _review_stage(before, after, view, route)
             else:
+                # _ordinary independently reopens and reviews each final
+                # candidate before returning it, including original copper,
+                # non-target connectivity, target intent, DRC and angles.
                 next_board = _ordinary(current, project, view, route, stage)
-            after = read_board(Path(next_board), project, view, [target], baseline=False)
-            _review_stage(before, after, view, route)
             current = Path(next_board)
         # Publish atomically without clobbering an existing output. The temporary
         # link is removed with the private stage directory, leaving one regular
