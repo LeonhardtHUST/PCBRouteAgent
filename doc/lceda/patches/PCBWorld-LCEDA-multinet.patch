@@ -1,6 +1,8 @@
+diff --git a/pcb_world/lceda/agent.py b/pcb_world/lceda/agent.py
+index 1c944d6..2ef0274 100644
 --- a/pcb_world/lceda/agent.py
 +++ b/pcb_world/lceda/agent.py
-@@ -238,6 +238,103 @@
+@@ -238,6 +238,103 @@ def _bind_manual_chain(meta, geom, net):
      return a
 
 
@@ -104,7 +106,7 @@
  def prepare_board(request, output_dir):
      """Accept a request.json path or a dict with taskDir. Create an isolated work copy."""
      if isinstance(request, dict):
-@@ -250,11 +347,11 @@
+@@ -250,11 +347,11 @@ def prepare_board(request, output_dir):
      if not isinstance(request, dict):
          raise ValueError("invalid request object")
      nets = request.get("nets")
@@ -119,7 +121,7 @@
      source = _input(root, request.get("sourcePath"), ".epcb2")
      snapshot = _input(root, request.get("snapshotPath"), ".json")
      out = Path(output_dir).resolve()
-@@ -268,7 +365,7 @@
+@@ -268,7 +365,7 @@ def prepare_board(request, output_dir):
      if "snapshotDigest" in request and request["snapshotDigest"] != _digest(ref):
          raise ValueError("snapshot digest mismatch")
      project = load_strict(frozen, request["boardUuid"], request["sourceDigest"])
@@ -128,7 +130,7 @@
          raise ValueError("unknown target net")
      template = bool(project.main.by_type.get("RULE_TEMPLATE"))
      result = convert(frozen, base, strip_copper=False, source_id=request["sourceDigest"],
-@@ -282,6 +379,13 @@
+@@ -282,6 +379,13 @@ def prepare_board(request, output_dir):
          raise ValueError("unexpected converter layer mapping")
      host, reference, extra = _host_reference(root, base, request, project, geom["rules"])
      _snapshot(host, request, geom)
@@ -142,7 +144,7 @@
      sequence = _manual_chain(request, geom, nets[0])
      if sequence is not None:
          rules = geom["rules"]
-@@ -314,7 +418,7 @@
+@@ -314,7 +418,7 @@ def prepare_board(request, output_dir):
      before = read_board(board, pro, geom, nets, baseline=True)
      _save(base / "readback.json", before)
      mapping = {k: request[k] for k in ("schemaVersion", "runId", "boardUuid", "nets", "sourceDigest")}
@@ -151,7 +153,7 @@
          if key in geom:
              mapping[key] = geom[key]
      mapping.update(engine=before["engine"], layers=geom["copper_layers"], stats=result["stats"],
-@@ -334,7 +438,7 @@
+@@ -334,7 +438,7 @@ def extract_delta(baseline, routed, mapping, nets):
      """Reopen both files under frozen rules and return only a verified nonempty delta."""
      base, routed = Path(baseline).resolve(), Path(routed).resolve()
      meta = _load(mapping)
@@ -160,7 +162,7 @@
              or meta["schemaVersion"] != 1 or base.name != "board.kicad_pcb"
              or not isinstance(meta["layers"], list)):
          raise ValueError("mapping identity mismatch")
-@@ -353,6 +457,7 @@
+@@ -353,6 +457,7 @@ def extract_delta(baseline, routed, mapping, nets):
      if ("manualLayer" in meta or "manualLayer" in geom) and (
              type(meta.get("manualLayer")) is not int or meta["manualLayer"] != geom.get("manualLayer")):
          raise ValueError("manual layer evidence mismatch")
@@ -168,7 +170,7 @@
      sequence = _bind_manual_chain(meta, geom, nets[0])
      digests = meta["digests"]
      reference = base.parent / "snapshot.json"
-@@ -386,7 +491,8 @@
+@@ -386,7 +491,8 @@ def extract_delta(baseline, routed, mapping, nets):
          if before["angles"] != after["angles"]:
              raise ValueError("routing angle violations changed")
          delta["report"]["angleCounts"] = [len(before["angles"]), len(after["angles"])]
@@ -178,7 +180,7 @@
          if "manualLayer" in geom:
              layer = geom["manualLayer"]
              if not any(line["layer"] == layer for line in delta["plan"]["lines"]):
-@@ -398,7 +504,15 @@
+@@ -398,7 +504,15 @@ def extract_delta(baseline, routed, mapping, nets):
                                     autoLayers=geom["rules"]["auto_layers"])
          delta["report"].update(hostDigest=digests.get("host.json", digests["snapshot.json"]),
                                 template=geom["rules"]["template"], selection=geom["rules"]["selection"])
@@ -195,23 +197,25 @@
          raise ValueError("empty delta or unconnected target")
      if before["otherNets"] != after["otherNets"]:
          raise ValueError("non-target connectivity changed")
+diff --git a/pcb_world/lceda/delta.py b/pcb_world/lceda/delta.py
+index 4ca2370..b12aed8 100644
 --- a/pcb_world/lceda/delta.py
 +++ b/pcb_world/lceda/delta.py
-@@ -102,9 +102,10 @@
+@@ -102,9 +102,10 @@ def _check_vias(old, added):
 
  def compare_copper(before: dict, after: dict, nets: list[str], *, copper_layers=(1, 2), blind_vias=None) -> dict:
      """Return a deterministic append-only plan. Empty deltas are self-tests only."""
 -    if (not isinstance(nets, (tuple, list)) or len(nets) != 1
 -            or not isinstance(nets[0], str) or not nets[0].strip()):
 -        raise ValueError("v1 requires one target net")
-+    if (not isinstance(nets, (tuple, list)) or not nets
++    if (not isinstance(nets, (tuple, list)) or not 1 <= len(nets) <= 32
 +            or any(not isinstance(net, str) or not net or net.strip() != net or not net.isprintable() for net in nets)
 +            or len(nets) != len(set(nets))):
-+        raise ValueError("v1 requires distinct target nets")
++        raise ValueError("v1 requires 1 to 32 distinct target nets")
      layers = {v: k for k, v in layer_map(copper_layers).items()}
      rules = {(1, 2): ""}
      for name, pair in (blind_vias or {}).items():
-@@ -121,7 +122,7 @@
+@@ -121,7 +122,7 @@ def compare_copper(before: dict, after: dict, nets: list[str], *, copper_layers=
      for additions in (lines, vias):
          if additions.total() > 1024:
              raise ValueError("more than 1024 additions of one kind")
@@ -220,9 +224,11 @@
              raise ValueError("non-target copper added")
          if any(count > 1 for count in additions.values()):
              raise ValueError("duplicate copper added")
+diff --git a/pcb_world/lceda/readback.py b/pcb_world/lceda/readback.py
+index 3c8541c..293c9f1 100644
 --- a/pcb_world/lceda/readback.py
 +++ b/pcb_world/lceda/readback.py
-@@ -104,12 +104,18 @@
+@@ -104,12 +104,18 @@ def read_board(board: Path, project: Path, geom: dict, nets: list[str], *, basel
          if baseline and not compare_copper(source_copper(geom), copper, nets, copper_layers=ids,
                                             blind_vias=geom["rules"].get("blind_vias"))["report"]["empty"]:
              raise ValueError("engine added copper during conversion")
@@ -245,7 +251,7 @@
              raise ValueError("target requires a baseline airwire between pad groups")
          # UUIDs may be assigned afresh when loading a converter-produced board.
          violations = sorted((v.error_code, v.severity, v.layer, _nm(v.x_mm), _nm(v.y_mm),
-@@ -122,7 +128,10 @@
+@@ -122,7 +128,10 @@ def read_board(board: Path, project: Path, geom: dict, nets: list[str], *, basel
                              for v in check["violations"])
              if len(angles) != check["n_violations"]:
                  raise ValueError("incomplete angle evidence")
@@ -258,9 +264,11 @@
 +        return result
      finally:
          engine.close()
+diff --git a/pcb_world/lceda/route_signal.py b/pcb_world/lceda/route_signal.py
+index 392e301..2e956e0 100644
 --- a/pcb_world/lceda/route_signal.py
 +++ b/pcb_world/lceda/route_signal.py
-@@ -6,7 +6,7 @@
+@@ -6,7 +6,7 @@ import math
  from contextlib import closing
  from pathlib import Path
 
@@ -269,7 +277,7 @@
  from .blind import restrict_candidate, via_span
 
 
-@@ -59,15 +59,8 @@
+@@ -59,15 +59,8 @@ def route_signal(request, output_dir, *, via_layer=None, blind_rule=None, via_ch
                            blind_rule=blind_rule, via_chain=via_chain)
 
 
@@ -287,7 +295,7 @@
      if authorized is not None:
          if (via_layer is not None or blind_rule is not None
                  or (via_chain is not None and (not isinstance(via_chain, (tuple, list))
-@@ -78,7 +71,20 @@
+@@ -78,7 +71,20 @@ def route_prepared(files, *, via_layer=None, blind_rule=None, via_chain=None):
          if via_layer is not None and via_layer != geom["manualLayer"]:
              raise ValueError("via_layer conflicts with explicit manualLayer")
          via_layer = geom["manualLayer"]
@@ -309,7 +317,7 @@
      if via_chain is not None:
          if (via_layer is not None or blind_rule is not None or not isinstance(via_chain, (list, tuple))
                  or len(via_chain) != 3 or a["layer"] not in (1, 2) or b["layer"] not in (1, 2)):
-@@ -102,11 +108,21 @@
+@@ -102,11 +108,21 @@ def route_prepared(files, *, via_layer=None, blind_rule=None, via_chain=None):
          layers = [geom["copper_layers"][i - 1]["id"] for i in path]
          if len(path) < 2 or any({x, y} != set(span) for x, y in zip(layers, layers[1:])):
              raise ValueError("requested blind via span does not match layer transitions")
@@ -335,7 +343,7 @@
                  engine.lock_net(code)
          x, y = a["x"], a["y"]
          landings = _landings(a, b, path, geom["rules"])
-@@ -131,12 +147,27 @@
+@@ -131,12 +147,27 @@ def route_prepared(files, *, via_layer=None, blind_rule=None, via_chain=None):
              restrict_candidate(candidate, [identifier], geom, rule)
      elif blind_rule is not None:
          restrict_candidate(candidate, new_vias, geom, blind_rule)
@@ -364,6 +372,9 @@
              raise ValueError("incomplete blind and buried route")
      candidate.rename(candidate.with_name("routed.kicad_pcb"))
      for key in ("plan", "report"):
+diff --git a/tests/lceda/test_multinet_agent.py b/tests/lceda/test_multinet_agent.py
+new file mode 100644
+index 0000000..bb30c6f
 --- /dev/null
 +++ b/tests/lceda/test_multinet_agent.py
 @@ -0,0 +1,132 @@
@@ -499,3 +510,21 @@
 +    mapping.write_text(json.dumps(saved))
 +    with pytest.raises(ValueError, match="ordered target nets"):
 +        extract_delta(files["baseline"], two, mapping, NETS)
+diff --git a/tests/test_lceda_delta.py b/tests/test_lceda_delta.py
+index 49513dc..fdbffa1 100644
+--- a/tests/test_lceda_delta.py
++++ b/tests/test_lceda_delta.py
+@@ -103,9 +103,12 @@ class CopperTest(unittest.TestCase):
+         self.assertLessEqual(report["maxRoundTripErrorMm"], report["toleranceMm"])
+
+     def test_protocol_limits(self):
+-        for nets in ([], ["X", "N"], "N", [""]):
++        for nets in ([], ["N", "N"], "N", [""], [f"N{i}" for i in range(33)]):
+             with self.assertRaises(ValueError):
+                 compare_copper(board(), board(LINE), nets)
++        other = dict(LINE, net="X", startY=5.08, endY=5.08)
++        result = compare_copper(board(), board(LINE, other), ["X", "N"])
++        self.assertEqual({line["net"] for line in result["plan"]["lines"]}, {"N", "X"})
+         for after in (board(*([LINE] * 1025)), board(vias=[VIA] * 1025)):
+             with self.assertRaisesRegex(ValueError, "1024"):
+                 compare_copper(board(), after, ["N"])
