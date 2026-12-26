@@ -96,6 +96,33 @@ class MultiProgressTests(unittest.TestCase):
             with self.assertRaisesRegex(multi.RouteRejected, "writeability floor"):
                 multi._check_delta(delta, {"rules": {}})
 
+    def test_near_cross_layer_requires_external_via_with_both_layer_fanouts(self):
+        top = dict(x=0, y=0, width=1, height=1, layer=1)
+        bottom = dict(top, x=.001, layer=4)
+        self.assertTrue(multi._near_cross_layer(top, bottom))
+        self.assertFalse(multi._near_cross_layer(top, dict(bottom, layer=1)))
+        self.assertFalse(multi._near_cross_layer(top, dict(bottom, x=.01)))
+        geometry = dict(copper_layers=[dict(id=n) for n in (1, 15, 16, 2)],
+                        rules=dict(safe_clearance_mm=.15))
+        center = round(2 / .0254, 5)
+        via = dict(x=center, y=0, diameter=24, layers=[1, 2])
+        line = dict(x1=0, x2=center, y1=0, y2=0)
+        delta = dict(plan=dict(vias=[via], lines=[dict(line, layer=1), dict(line, layer=2)]))
+        multi._require_external_links(delta, geometry, [(2, 0, 1, 4)], top, bottom)
+        for lines in (
+            [dict(line, layer=1)],
+            [dict(line, layer=1), dict(line, layer=16)],
+            [dict(line, layer=1), dict(line, layer=2, x2=center - 1)],
+            [dict(line, layer=1), dict(line, layer=2, x1=center - .01)],
+        ):
+            with self.subTest(lines=lines), self.assertRaisesRegex(multi.RouteRejected, "both transition layers"):
+                multi._require_external_links(dict(plan=dict(vias=[via], lines=lines)),
+                                              geometry, [(2, 0, 1, 4)], top, bottom)
+        near = dict(via, x=0, y=0)
+        with self.assertRaisesRegex(multi.RouteRejected, "inside the pad fanout"):
+            multi._require_external_links(dict(plan=dict(vias=[near], lines=delta["plan"]["lines"])),
+                                          geometry, [(0, 0, 1, 4)], top, bottom)
+
 
 class CumulativeRoutingTests(unittest.TestCase):
     def setUp(self):

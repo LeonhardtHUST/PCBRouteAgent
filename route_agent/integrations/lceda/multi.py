@@ -128,6 +128,14 @@ def _paths(a, b, allowed, preferred, must_use_preferred):
     return tuple(dict.fromkeys(choices))
 
 
+def _near_cross_layer(a, b):
+    # Even when the native engine reports coincident opposite-layer anchors,
+    # LCEDA 4.1.128 can retain its airwire unless actual LINE primitives
+    # connect the external via to both copper layers.
+    return (a["layer"] != b["layer"]
+            and math.hypot(a["x"] - b["x"], a["y"] - b["y"]) < _MIN_WRITABLE_LINE_MM)
+
+
 def _landing_options(a, b, path, rules):
     from pcb_world.lceda.route_signal import _landings
 
@@ -148,9 +156,13 @@ def _landing_options(a, b, path, rules):
         if distance < 2 * reach:
             directions = ((1, 0), (-1, 0), (0, 1), (0, -1),
                           (1, 1), (1, -1), (-1, 1), (-1, -1))
-            candidates.extend(((point["x"] + u * reach / math.hypot(u, v),
-                                point["y"] + v * reach / math.hypot(u, v)),)
-                              for point in (a, b) for u, v in directions)
+            fanouts = [((point["x"] + u * scale * reach / math.hypot(u, v),
+                         point["y"] + v * scale * reach / math.hypot(u, v)),)
+                       for scale in (1, 1.5, 2) for point in (a, b) for u, v in directions]
+            if _near_cross_layer(a, b):
+                candidates = fanouts
+            else:
+                candidates.extend(fanouts)
         else:
             candidates.extend(((a["x"] + t * dx, a["y"] + t * dy),) for t in (.3, .7))
     return tuple(dict.fromkeys(candidates))
@@ -160,6 +172,7 @@ def _route_edge(engine, code, a, path, landings):
     from pcb_world.core import action
 
     x, y = a["x"], a["y"]
+    transitions = []
     for index, layer in enumerate(path):
         if (not engine.start_route(x, y, layer) or engine.get_current_layer() != layer
                 or engine.get_current_net_code() != code):
@@ -167,14 +180,51 @@ def _route_edge(engine, code, a, path, landings):
         if index == len(path) - 1:
             ok, _ = action.finish(engine, routing_mode=2)
         else:
-            before = {via.uuid for via in engine.get_vias()}
+            before = Counter(_via_key(via) for via in engine.get_vias())
             ok, _ = action.make_via(engine, *landings[index], routing_mode=2)
-            new = [via for via in engine.get_vias() if via.uuid not in before]
-            if not ok or len(new) != 1 or new[0].net_code != code:
+            current = Counter(_via_key(via) for via in engine.get_vias())
+            new = list((current - before).elements())
+            if not ok or before - current or len(new) != 1 or new[0][0] != code:
                 raise RouteRejected("failed through-via transition")
-            x, y = new[0].x_mm, new[0].y_mm
+            _, x, y, *_ = new[0]
+            transitions.append((x, y, layer, path[index + 1]))
         if not ok or engine.is_routing():
             raise RouteRejected("walkaround route failed")
+    return transitions
+
+
+def _via_key(via):
+    return (via.net_code, via.x_mm, via.y_mm, via.diameter_mm, via.drill_mm,
+            via.top_layer, via.bottom_layer)
+
+
+def _require_external_links(delta, geometry, transitions, a, b):
+    """Prove a real two-sided fanout for an almost coincident cross-layer edge."""
+    ids = _layer_ids(geometry)
+    rules = geometry["rules"]
+
+    def mil_nm(x, y):
+        return round(x * 25400), round(-y * 25400)
+
+    contacts = {(row["layer"], mil_nm(row[x], row[y]))
+                for row in delta["plan"]["lines"]
+                if math.hypot(row["x2"] - row["x1"], row["y2"] - row["y1"]) >= _MIN_WRITABLE_LINE_MIL
+                for x, y in (("x1", "y1"), ("x2", "y2"))}
+    vias = {mil_nm(via["x"], via["y"]): via for via in delta["plan"]["vias"]}
+    if not transitions or len(transitions) != len(vias):
+        raise RouteRejected("missing external fanout vias")
+    for x, y, left, right in transitions:
+        center = round(x * 1e6), round(y * 1e6)
+        via = vias.get(center)
+        if via is None or "blindRule" in via:
+            raise RouteRejected("missing external through-via")
+        for anchor in (a, b):
+            reach = max(anchor["width"], anchor["height"]) / 2 + (
+                via["diameter"] * 0.0254 / 2 + rules["safe_clearance_mm"])
+            if math.hypot(x - anchor["x"], y - anchor["y"]) < reach:
+                raise RouteRejected("via inside the pad fanout region")
+        if not {(ids[left - 1], center), (ids[right - 1], center)} <= contacts:
+            raise RouteRejected("external via lacks writable new trace on both transition layers")
 
 
 def _track_key(track):
@@ -231,7 +281,7 @@ def _proposals(engine, geometry, code, edges, *, manual, already_used):
         for start, finish in ((a, b), (b, a)):
             for path in _paths(start, finish, allowed, preferred, must_use_preferred):
                 for landings in _landing_options(start, finish, path, geometry["rules"]):
-                    yield start, path, landings
+                    yield start, finish, path, landings
 
 
 def _ordinary(board, project, geometry, route, stage):
@@ -258,7 +308,7 @@ def _ordinary(board, project, geometry, route, stage):
             proposals = list(islice(_proposals(engine, geometry, code, edges,
                                                manual=manual, already_used=used_manual),
                                      _MAX_ATTEMPTS - attempts + 1))
-        for a, path, landings in proposals:
+        for a, b, path, landings in proposals:
             attempts += 1
             if attempts > _MAX_ATTEMPTS:
                 raise RouteRejected(f"attempt limit exceeded for {target}")
@@ -276,13 +326,15 @@ def _ordinary(board, project, geometry, route, stage):
                 copper = _payload(engine, geometry)
                 existing_tracks = list(engine.get_tracks())
                 try:
-                    _route_edge(engine, code, a, path, landings)
+                    transitions = _route_edge(engine, code, a, path, landings)
                     _remove_unwritable_lines(engine, existing_tracks, code)
                     after, _ = _connectivity(engine)
                     _safe_progress(before, after, target)
                     committed = _payload(engine, geometry)
                     delta = _additive_delta(copper, committed, target, geometry)
                     _check_delta(delta, geometry)
+                    if _near_cross_layer(a, b):
+                        _require_external_links(delta, geometry, transitions, a, b)
                     manual_now = used_manual or any(line["layer"] == manual for line in delta["plan"]["lines"])
                     if after[target] == (1, 0) and manual is not None and not manual_now:
                         raise RouteRejected("route missed requested layer")
