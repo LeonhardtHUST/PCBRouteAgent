@@ -59,7 +59,11 @@ class PlanningTests(unittest.TestCase):
         mapping = baseline / "mapping.json"
         mapping.write_text(json.dumps({**self.job, "digests": {"snapshot.json": digest(b"{}")}}))
         geometry = baseline / "board.geometry.json"
-        geometry.write_text(json.dumps(dict(pads=[dict(net="SDA", layer=1, x=x, y=-2.54) for x in (-6.35, 6.35)])))
+        geometry_data = dict(pads=[dict(net="SDA", layer=1, x=x, y=-2.54) for x in (-6.35, 6.35)])
+        if "netRoutes" in self.job:
+            geometry_data.update(netRoutes=self.job["netRoutes"], rules=dict(routing_layers=[1, 2]),
+                                 copper_layers=[dict(id=i) for i in (1, 15, 16, 17, 18, 2)])
+        geometry.write_text(json.dumps(geometry_data))
         return dict(baseline=str(board), mapping=str(mapping), pcb=str(board), pro=str(rules), geometry=str(geometry))
 
     def route(self, board, project, net, root, *, prepared=None, via_chain=None):
@@ -74,11 +78,15 @@ class PlanningTests(unittest.TestCase):
             report.update(viaChain=list(via_chain), added=sum(self.delta["report"]["added"].values()))
             if "manualLayers" in self.job:
                 report["manualLayers"] = self.job["manualLayers"]
+        if isinstance(net, tuple):
+            report.pop("net")
+            report.update(nets=list(net), netRoutes=self.job["netRoutes"], perNet=self.delta["report"]["perNet"],
+                          added=sum(self.delta["report"]["added"].values()))
         (root / "offline.json").write_text(json.dumps(report))
         return report
 
     def extract(self, baseline, routed, mapping, nets):
-        self.assertEqual(nets, ["SDA"])
+        self.assertEqual(nets, self.job["nets"])
         self.assertEqual(Path(baseline).parent, Path(mapping).parent)
         self.assertEqual(routed, self.run / "routing/routed.kicad_pcb")
         return self.delta
@@ -94,6 +102,22 @@ class PlanningTests(unittest.TestCase):
         self.assertEqual(len(set(self.prepared)), 2)
         self.assertFalse(self.prepared[-1].exists())
         self.solver.assert_called_once()
+
+    def test_multinet_plan_and_replay_bind_each_target(self):
+        self.job.update(nets=["SDA", "SCL"], netRoutes=[dict(net="SDA"), dict(net="SCL", manualLayer=16)])
+        self.request.write_text(json.dumps(self.job))
+        self.delta["plan"]["lines"].append(dict(self.delta["plan"]["lines"][0], net="SCL", layer=16))
+        per_net = {name: dict(airwires=[1, 0], padGroups=[2, 1]) for name in self.job["nets"]}
+        self.delta["report"].update(added=dict(lines=2, vias=0), airwires=[2, 0], padGroups=[4, 2],
+                                    netRoutes=self.job["netRoutes"], perNet=per_net,
+                                    copperLayers=[1, 15, 16, 17, 18, 2])
+        self.assertEqual(planning.plan(self.request, self.run)["status"], "planned")
+        self.assertEqual(planning.verify_plan(self.request, self.run)["status"], "recomputed")
+        with self.assertRaises(ValueError):
+            planning.verify_plan(self.request, self.run, via_layer=16)
+        self.delta["plan"]["lines"][-1]["layer"] = 15
+        with self.assertRaises(ValueError):
+            planning.verify_plan(self.request, self.run)
 
     def test_requested_layer_bound_to_recomputed_lines(self):
         self.job["manualLayer"] = 15

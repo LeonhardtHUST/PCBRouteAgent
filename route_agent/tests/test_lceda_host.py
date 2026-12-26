@@ -273,6 +273,56 @@ class HostReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "independent"):
             summarize(self.run, self.source, self.recovery)
 
+    def test_multinet_recovered_chain_and_other_manual_net(self):
+        self.chain_job()
+        routes = [dict(net="A", manualLayers=[15, 18], viaChain=CHAIN), dict(net="B", manualLayer=16)]
+        req = self.read("request")
+        del req["viaLayer"]
+        self.write("request", req | dict(nets=["A", "B"], netRoutes=routes, agent=dict(bundled=True)))
+        for file in ("agent/request", "agent/result"):
+            self.write(file, self.read(file) | dict(nets=["A", "B"], netRoutes=routes))
+        form = self.read("agent/result")
+        form["config"] = dict(netRoutes=routes)
+        extra = dict(net="B", layer=16, x1=0, y1=20, x2=40, y2=20, width=1)
+        form["plan"]["lines"].append(extra)
+        self.write("agent/result", form)
+        self.write("agent-receipt", dict(netRoutes=routes, resultDigest=hashlib.sha256(
+            (self.run / "agent/result.json").read_bytes()).hexdigest()))
+        plan = self.read("plan")
+        plan["lines"].append(extra)
+        self.write("plan", plan)
+        delta = self.read("agent/delta")
+        delta["plan"] = form["plan"]
+        per_net = {name: dict(airwires=[1, 0], padGroups=[2, 1]) for name in ("A", "B")}
+        delta["report"].update(netRoutes=routes, perNet=per_net, airwires=[2, 0], padGroups=[4, 2], added=dict(lines=5, vias=3))
+        self.write("agent/delta", delta)
+        offline = self.read("agent/routing/offline")
+        offline.pop("net")
+        self.write("agent/routing/offline", offline | dict(nets=["A", "B"], netRoutes=routes, perNet=per_net, added=8))
+        self.write("agent/conversion/baseline/board.geometry", dict(netRoutes=routes, rules=dict(routing_layers=[1, 2]),
+                   copper_layers=[dict(id=i) for i in (1, 15, 16, 17, 18, 2)],
+                   pads=[dict(net="A", layer=1, x=0, y=0), dict(net="A", layer=1, x=1.016, y=0)]))
+        geometry = self.run / "agent/conversion/baseline/board.geometry.json"
+        self.write("agent/conversion/baseline/mapping", dict(netRoutes=routes, digests={
+            "board.geometry.json": hashlib.sha256(geometry.read_bytes()).hexdigest()}))
+        for stage in ("after", "reopened"):
+            snap = self.read(stage)
+            snap["state"]["Line"].append(dict(PrimitiveId="b", Net="B", Layer=16))
+            snap.update(rats=dict(hasMore=False, items=[], total=0), drc=[])
+            self.write(stage, snap)
+        totals = self.recovery["summary"]
+        totals.update(linesAdded=5, ratlinesAfter=0, drcAfter=0)
+        totals["linesAddedByLayer"]["16"] = 1
+        result = summarize(self.run, self.source, self.recovery)
+        self.assertEqual(result["perNet"]["A"]["buriedViasAdded"], 1)
+        self.assertEqual(result["perNet"]["B"]["linesAddedByLayer"]["16"], 1)
+        self.assertEqual(result["reopened"]["targetRatlinesByNet"], {"A": 0, "B": 0})
+        snap = self.read("reopened")
+        snap["state"]["Line"][-1]["Layer"] = 15
+        self.write("reopened", snap)
+        with self.assertRaises(ValueError):
+            summarize(self.run, self.source, self.recovery)
+
     def test_unsupported_and_unbound_stacks(self):
         frozen = self.read("agent/snapshot")
         for change in (dict(copperLayers=[1, 15, 2]), dict(copperLayers=[1, *range(15, 27), 2]),

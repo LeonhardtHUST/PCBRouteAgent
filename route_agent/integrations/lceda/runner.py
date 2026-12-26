@@ -12,7 +12,7 @@ from route_agent.engines.kicad import paths
 from route_agent.engines.kicad.evaluator import DEFAULT_CHECK_ANGLE
 
 from .chain import ViaChain, check_chain, check_options, check_pad_order
-from .request import validate_net
+from .request import parse_net_routes, validate_net
 
 
 @dataclass
@@ -65,22 +65,24 @@ def _inspect(board: Path, project: Path, blind_spans=()) -> BoardState:
         return BoardState(identity, copper, groups, Counter(names[r.net_code] for r in driver.ratsnest()), angles, layers)
 
 
-def _check_result(before: BoardState, after: BoardState, net: str, report: dict) -> int:
+def _check_result(before: BoardState, after: BoardState, net: str | tuple[str, ...], report: dict) -> int:
+    targets = {net} if isinstance(net, str) else set(net)
     if before.layers != after.layers:
         raise ValueError("copper stack changed")
     if before.identity != after.identity:
         raise ValueError("engine identity changed")
-    if [row["net_name"] for row in report["per_net"]] != [net]:
+    if sorted(row["net_name"] for row in report["per_net"]) != sorted(targets):
         raise ValueError("unexpected work set")
-    if after.groups.get(net) != 1 or after.missing[net]:
+    if any(after.groups.get(name) != 1 or after.missing[name] for name in targets):
         raise ValueError("target net incomplete")
     for old, new in ((before.groups, after.groups), (before.missing, after.missing)):
-        if any(old.get(k) != new.get(k) for k in old.keys() | new.keys() if k != net):
+        if any(old.get(k) != new.get(k) for k in old.keys() | new.keys() if k not in targets):
             raise ValueError("non-target connectivity changed")
     if before.copper - after.copper:
         raise ValueError("existing copper changed")
     added = after.copper - before.copper
-    if not added or any(item[0] != net or count != 1 or item in before.copper for item, count in added.items()):
+    if ({item[0] for item in added} != targets
+            or any(count != 1 or item in before.copper for item, count in added.items())):
         raise ValueError("invalid copper additions")
     score = report["summary"]["score"]
     if (type(score["drv_rule_errors"]) is not int or score["drv_rule_errors"] != 0
@@ -91,11 +93,16 @@ def _check_result(before: BoardState, after: BoardState, net: str, report: dict)
     return added.total()
 
 
-def run_workboard(board: Path, project: Path, net: str, out: Path, *,
+def run_workboard(board: Path, project: Path, net: str | tuple[str, ...], out: Path, *,
                   prepared: dict | None = None, via_layer: int | None = None,
                   blind_rule: str | None = None, via_chain: ViaChain | None = None) -> dict:
     """Create a new private run. Only publish offline.json after reopening the saved board."""
-    validate_net(net)
+    nets = (validate_net(net),) if isinstance(net, str) else tuple(validate_net(name) for name in net)
+    if not 1 <= len(nets) <= 32 or len(nets) != len(set(nets)):
+        raise ValueError("invalid work set")
+    multi = len(nets) > 1
+    if multi and (prepared is None or any(value is not None for value in (via_layer, blind_rule, via_chain))):
+        raise ValueError("multinet requires a frozen per-net routing request")
     check_options(via_chain, via_layer, blind_rule)
     if via_chain is not None and prepared is None:
         raise ValueError("via_chain requires a frozen LCEDA request")
@@ -118,8 +125,13 @@ def run_workboard(board: Path, project: Path, net: str, out: Path, *,
             raise ValueError("input changed while copying")
     spans = []
     manual_layers = None
+    routes = None
     if prepared is not None:
         geom = json.loads(Path(prepared["geometry"]).read_bytes())
+        if multi:
+            routes = [route.identity() for route in parse_net_routes(nets, geom.get("netRoutes"))]
+        elif "netRoutes" in geom:
+            raise ValueError("unexpected multinet routing intent")
         frozen_chain = geom.get("viaChain")
         manual_layers = geom.get("manualLayers")
         if frozen_chain is not None or manual_layers is not None:
@@ -131,11 +143,29 @@ def run_workboard(board: Path, project: Path, net: str, out: Path, *,
         names = {layer["id"]: layer["name"] for layer in geom["copper_layers"]}
         spans = [(names[a], names[b]) for a, b in geom["rules"].get("blind_vias", {}).values()]
     before = _inspect(pcb, pro, spans)
-    if before.groups.get(net, 0) < 2 or not before.missing[net]:
+    if any(before.groups.get(name, 0) < 2 or not before.missing[name] for name in nets):
         raise ValueError("target net missing or already connected")
     routed = out / "routed.kicad_pcb"
     routed_pro = routed.with_suffix(".kicad_pro")
-    if prepared is not None:
+    if multi:
+        from pcb_world.lceda.agent import extract_delta
+
+        from route_agent.engines.kicad.evaluator import official_score
+
+        from .multi import route_multi
+
+        with (out / "bench.log").open("x") as log, redirect_stdout(log):
+            candidate = route_multi(prepared, pcb, pro, routes)
+            delta = extract_delta(prepared["baseline"], candidate, prepared["mapping"], list(nets))
+            if delta["report"].get("netRoutes") != routes:
+                raise ValueError("frozen multinet intent mismatch")
+            shutil.copyfile(candidate, routed)
+            shutil.copyfile(pro, routed_pro)
+            score = official_score(str(routed), str(routed_pro))
+        targets = sorted({row["net"] for kind in ("lines", "vias") for row in delta["plan"][kind]})
+        report = {"per_net": [{"net_name": name} for name in targets], "summary": {"score": score}}
+        (out / "bench_report.json").write_text(json.dumps(report, allow_nan=False))
+    elif prepared is not None:
         from pcb_world.lceda.route_signal import route_prepared
 
         from route_agent.engines.kicad.evaluator import official_score
@@ -175,11 +205,19 @@ def run_workboard(board: Path, project: Path, net: str, out: Path, *,
                 raise RuntimeError("routing failed")
         report = json.loads((out / "bench_report.json").read_text())
     after = _inspect(routed, routed_pro, spans)
-    added = _check_result(before, after, net, report)
+    added = _check_result(before, after, nets, report)
     if any(file_sha256(frozen / name) != digest for name, digest in hashes.items()):
         raise ValueError("frozen inputs changed")
-    result = {"status": "offline", "net": net, "added": added, "inputs": hashes, "routedDigest": file_sha256(routed),
+    result = {"status": "offline", "added": added, "inputs": hashes, "routedDigest": file_sha256(routed),
               "projectDigest": file_sha256(routed_pro), "installation": installation, "runtime": after.identity}
+    if multi:
+        per_net = {name: {"airwires": [before.missing[name], after.missing[name]],
+                          "padGroups": [before.groups[name], after.groups[name]]} for name in nets}
+        if per_net != delta["report"].get("perNet"):
+            raise ValueError("multinet connectivity evidence differs")
+        result.update(nets=list(nets), netRoutes=routes, perNet=per_net)
+    else:
+        result["net"] = nets[0]
     if via_chain is not None:
         result["viaChain"] = list(via_chain)
         if manual_layers is not None:

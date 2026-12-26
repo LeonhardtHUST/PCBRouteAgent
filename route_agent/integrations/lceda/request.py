@@ -80,6 +80,56 @@ def _source_digest(path: Path) -> str:
 
 
 @dataclass(frozen=True)
+class NetRoute:
+    net: str
+    manual_layer: int | None = None
+    manual_layers: tuple[int, int] | None = None
+    via_chain: tuple[str, str, str] | None = None
+
+    def identity(self) -> dict:
+        result = {"net": self.net}
+        if self.manual_layer is not None:
+            result["manualLayer"] = self.manual_layer
+        if self.manual_layers is not None:
+            result.update(manualLayers=list(self.manual_layers), viaChain=list(self.via_chain))
+        return result
+
+
+def _layer_intent(data: dict):
+    manual = data.get("manualLayer")
+    if "manualLayer" in data and (type(manual) is not int or not 15 <= manual <= 46):
+        raise RequestError("invalid manualLayer")
+    layers, chain = None, None
+    if data.keys() & {"manualLayers", "viaChain"}:
+        if "manualLayer" in data or not {"manualLayers", "viaChain"} <= data.keys():
+            raise RequestError("manualLayers and viaChain must be supplied together")
+        raw_layers, raw_chain = data["manualLayers"], data["viaChain"]
+        if (not isinstance(raw_layers, list) or len(raw_layers) != 2
+                or any(type(i) is not int or not 15 <= i <= 46 for i in raw_layers)
+                or len(set(raw_layers)) != 2):
+            raise RequestError("invalid manualLayers")
+        if not isinstance(raw_chain, list) or len(raw_chain) != 3:
+            raise RequestError("invalid viaChain")
+        chain = tuple(_text(rule, "viaChain rule") for rule in raw_chain)
+        if len(set(chain)) != 3:
+            raise RequestError("duplicate viaChain rule")
+        layers = tuple(raw_layers)
+    return manual, layers, chain
+
+
+def parse_net_routes(nets: tuple[str, ...], raw: object) -> tuple[NetRoute, ...]:
+    if not 2 <= len(nets) <= 32 or not isinstance(raw, list) or len(raw) != len(nets):
+        raise RequestError("expected ordered netRoutes for 2 to 32 target nets")
+    routes = []
+    for net, item in zip(nets, raw, strict=True):
+        if (not isinstance(item, dict) or item.get("net") != net
+                or item.keys() - {"net", "manualLayer", "manualLayers", "viaChain"}):
+            raise RequestError("invalid or misordered netRoutes")
+        routes.append(NetRoute(net, *_layer_intent(item)))
+    return tuple(routes)
+
+
+@dataclass(frozen=True)
 class RoutingRequest:
     run_id: str
     board_uuid: str
@@ -92,11 +142,13 @@ class RoutingRequest:
     manual_layer: int | None = None
     manual_layers: tuple[int, int] | None = None
     via_chain: tuple[str, str, str] | None = None
+    net_routes: tuple[NetRoute, ...] = ()
 
     def identity(self) -> dict:
         return {**({"manualLayer": self.manual_layer} if self.manual_layer is not None else {}),
                 **({"manualLayers": list(self.manual_layers), "viaChain": list(self.via_chain)}
                    if self.manual_layers is not None else {}),
+                **({"netRoutes": [route.identity() for route in self.net_routes]} if self.net_routes else {}),
                 "schemaVersion": 1, "runId": self.run_id, "boardUuid": self.board_uuid,
                 "nets": list(self.nets), "sourceDigest": self.source_digest, "snapshotDigest": self.snapshot_digest}
 
@@ -122,39 +174,29 @@ class RoutingRequest:
 
 
 def load_request(request_path: str | Path) -> RoutingRequest:
-    """Load a single-net job. sourceDigest is lowercase SHA-256 hex over raw PCB bytes."""
+    """Load a frozen job. sourceDigest is lowercase SHA-256 hex over raw PCB bytes."""
     path = Path(request_path)
     try:
         _regular_file(path)
         root = path.parent.resolve(strict=True)
         data = parse_object(path.read_bytes())
-        optional = {"manualLayer", "manualLayers", "viaChain"}
+        optional = {"manualLayer", "manualLayers", "viaChain", "netRoutes"}
         if set(data) - optional != {"schemaVersion", "runId", "boardUuid", "nets", "sourceDigest", "sourcePath", "snapshotPath"}:
             raise RequestError("unexpected or missing request fields")
         if type(data["schemaVersion"]) is not int or data["schemaVersion"] != 1:
             raise RequestError("unsupported schemaVersion")
-        manual = data.get("manualLayer")
-        if "manualLayer" in data and (type(manual) is not int or not 15 <= manual <= 46):
-            raise RequestError("invalid manualLayer")
-        layers, chain = None, None
-        if data.keys() & {"manualLayers", "viaChain"}:
-            if "manualLayer" in data or not {"manualLayers", "viaChain"} <= data.keys():
-                raise RequestError("manualLayers and viaChain must be supplied together")
-            raw_layers, raw_chain = data["manualLayers"], data["viaChain"]
-            if (not isinstance(raw_layers, list) or len(raw_layers) != 2
-                    or any(type(i) is not int or not 15 <= i <= 46 for i in raw_layers)
-                    or len(set(raw_layers)) != 2):
-                raise RequestError("invalid manualLayers")
-            if not isinstance(raw_chain, list) or len(raw_chain) != 3:
-                raise RequestError("invalid viaChain")
-            chain = tuple(_text(rule, "viaChain rule") for rule in raw_chain)
-            if len(set(chain)) != 3:
-                raise RequestError("duplicate viaChain rule")
-            layers = tuple(raw_layers)
+        manual, layers, chain = _layer_intent(data)
         nets = data["nets"]
-        if not isinstance(nets, list) or len(nets) != 1:
-            raise RequestError("expected one target net")
-        net = validate_net(nets[0])
+        if not isinstance(nets, list) or not 1 <= len(nets) <= 32:
+            raise RequestError("expected 1 to 32 named target nets")
+        names = tuple(validate_net(net) for net in nets)
+        if len(set(names)) != len(names):
+            raise RequestError("duplicate target net")
+        routes = ()
+        if len(names) > 1 or "netRoutes" in data:
+            if manual is not None or layers is not None:
+                raise RequestError("netRoutes conflicts with global routing intent")
+            routes = parse_net_routes(names, data.get("netRoutes"))
         source = task_file(root, _text(data["sourcePath"], "sourcePath"), ".epcb2")
         snapshot = task_file(root, _text(data["snapshotPath"], "snapshotPath"), ".json")
         if snapshot.samefile(path):
@@ -166,9 +208,9 @@ def load_request(request_path: str | Path) -> RoutingRequest:
         parse_object(raw)
         return RoutingRequest(
             run_id=_text(data["runId"], "runId"), board_uuid=_text(data["boardUuid"], "boardUuid"),
-            nets=(net,), source_digest=digest, source_path=source, snapshot_path=snapshot,
+            nets=names, source_digest=digest, source_path=source, snapshot_path=snapshot,
             snapshot_digest=hashlib.sha256(raw).hexdigest(), task_dir=root, manual_layer=manual,
-            manual_layers=layers, via_chain=chain,
+            manual_layers=layers, via_chain=chain, net_routes=routes,
         )
     except (OSError, RuntimeError) as exc:
         raise RequestError("cannot read task inputs") from exc

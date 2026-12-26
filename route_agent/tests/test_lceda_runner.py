@@ -68,3 +68,13 @@ class OfflineTests(unittest.TestCase):
         result = json.loads(output.getvalue())
         self.assertEqual(result["status"], "rejected")
         self.assertNotIn("plan", result)
+
+    def test_multinet_requires_additive_copper_on_each_target(self):
+        after = replace(self.after, groups={"A": 1, "B": 1}, missing=Counter(),
+                        copper=self.after.copper + Counter({("B", "line"): 1}))
+        report = self.report | dict(per_net=[{"net_name": "A"}, {"net_name": "B"}])
+        self.assertEqual(_check_result(self.before, after, ("A", "B"), report), 2)
+        for bad in (replace(after, missing=Counter(B=1)), replace(after, copper=self.after.copper),
+                    replace(after, copper=after.copper + Counter({("C", "line"): 1}))):
+            with self.assertRaises(ValueError):
+                _check_result(self.before, bad, ("A", "B"), report)

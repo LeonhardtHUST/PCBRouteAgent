@@ -77,6 +77,22 @@ class RequestTest(unittest.TestCase):
                     self.job.write_text(json.dumps({**self.data, key: value}), encoding="utf-8")
                     load_request(self.job)
 
+    def test_multinet_order_and_scope(self):
+        routes = [dict(net="/SDA", manualLayers=[15, 18], viaChain=["Entry", "Buried", "Exit"]),
+                  dict(net="/SCL", manualLayer=16)]
+        multi = self.data | dict(nets=["/SDA", "/SCL"], netRoutes=routes)
+        self.job.write_text(json.dumps(multi))
+        request = load_request(self.job)
+        self.assertEqual(request.identity()["netRoutes"], routes)
+        self.assertEqual(request.preparation()["nets"], ["/SDA", "/SCL"])
+        for change in (dict(nets=["/SCL", "/SDA"]), dict(netRoutes=routes[::-1]), dict(netRoutes=routes[:1]),
+                       dict(nets=["/SDA", "/SDA"]), dict(manualLayer=15),
+                       dict(netRoutes=[routes[0] | dict(manualLayer=15), routes[1]]),
+                       dict(netRoutes=[routes[0], routes[1] | dict(unknown=True)])):
+            self.job.write_text(json.dumps(multi | change))
+            with self.subTest(change=change), self.assertRaises(RequestError):
+                load_request(self.job)
+
     def test_frozen_three_via_intent(self):
         intent = dict(manualLayers=[15, 18], viaChain=["TopInner1", "Inner1Inner4", "TopInner4"])
         self.job.write_text(json.dumps(self.data | intent))

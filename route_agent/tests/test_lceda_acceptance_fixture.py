@@ -72,6 +72,14 @@ class AcceptanceFixtureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "collides"):
             self.prepare(self.base, [*self.route, self.route[0]])
 
+    def test_all_targets_preserves_only_original_copper(self):
+        modified = fixture._modify(self.raw, 2, [], fixture._layout(self.raw),
+                                   lambda *_: self.fail("two-layer route cannot have blind rules"), compact)
+        self.assertEqual(fixture._copper(self.raw.decode()), fixture._copper(modified.decode()))
+        records = dict((fixture._key(header), body) for header, body in fixture._records(modified.decode()))
+        blind = records[("RULE", compact(["RULE", "BLIND", "blindVia"]))]
+        self.assertEqual(blind["ruleContext"]["blinds"]["content"], [])
+
     def test_donor_source_and_persisted_delta(self):
         with tempfile.TemporaryDirectory() as tmp:
             receipt = Path(tmp)

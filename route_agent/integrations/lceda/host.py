@@ -41,12 +41,17 @@ def _drc_counts(items: list) -> Counter:
     return counts
 
 
-def _stage(sample: dict, net: str) -> dict:
+def _stage(sample: dict, net: str | tuple[str, ...]) -> dict:
     rats = sample["rats"]
     if rats["hasMore"] is not False or rats["total"] != len(rats["items"]):
         raise ValueError("incomplete ratlines")
-    return {"targetRatlines": sum(row["net"] == net for row in rats["items"]),
-            "ratlines": rats["total"], "drc": dict(_drc_counts(sample["drc"]))}
+    names = (net,) if isinstance(net, str) else net
+    counts = Counter(row["net"] for row in rats["items"])
+    result = {"targetRatlines": sum(counts[name] for name in names),
+              "ratlines": rats["total"], "drc": dict(_drc_counts(sample["drc"]))}
+    if len(names) > 1:
+        result["targetRatlinesByNet"] = {name: counts[name] for name in names}
+    return result
 
 
 def _spans(sample: dict, stack: list[int]) -> dict[str, list[int]]:
@@ -70,10 +75,11 @@ def _spans(sample: dict, stack: list[int]) -> dict[str, list[int]]:
     return spans
 
 
-def _added(base: dict, sample: dict, net: str) -> tuple[dict, dict]:
+def _added(base: dict, sample: dict, net: str | tuple[str, ...]) -> tuple[dict, dict]:
     # The controller checks coordinates against the editor's serialization grid.
     # Only count new IDs, without comparing rounded getters or counting existing copper.
     lines, vias = {}, {}
+    targets = {net} if isinstance(net, str) else set(net)
     for kind in ("Line", "Via"):
         old = {row["PrimitiveId"] for row in base["state"][kind]}
         rows = sample["state"][kind]
@@ -84,17 +90,17 @@ def _added(base: dict, sample: dict, net: str) -> tuple[dict, dict]:
             pid = row["PrimitiveId"]
             if pid in old:
                 continue
-            if row["Net"] != net:
+            if row["Net"] not in targets:
                 raise ValueError("unexpected routed net")
             if kind == "Line":
                 if type(row["Layer"]) is not int:
                     raise ValueError("invalid line layer")
-                lines[pid] = row["Layer"]
+                lines[pid] = row["Layer"] if isinstance(net, str) else (row["Net"], row["Layer"])
             else:
                 name, via_type = row["DesignRuleBlindViaName"], row["ViaType"]
                 if type(via_type) is not int or not isinstance(name, str) or via_type != int(bool(name)):
                     raise ValueError("via type disagrees with rule")
-                vias[pid] = name
+                vias[pid] = name if isinstance(net, str) else (row["Net"], name)
     return lines, vias
 
 
@@ -171,7 +177,7 @@ def _review_chain(run: Path, req: dict, plan: dict, stack: list[int], chain: Via
     return dict(viaChain=list(chain), chainInnerLayers=[entry, exit_layer])
 
 
-def _layers(run: Path, req: dict, summary: dict, base: dict, after: dict, reopened: dict, via_chain: ViaChain | None) -> dict:
+def _stack(run: Path, req: dict) -> list[int]:
     frozen = _load(run, "agent/snapshot")
     stack = frozen["copperLayers"]
     if (frozen["boardUuid"] != req["pcb"] or frozen["sourceDigest"] != req["files"][req["board"]]
@@ -179,6 +185,99 @@ def _layers(run: Path, req: dict, summary: dict, base: dict, after: dict, reopen
             or any(type(i) is not int for i in stack) or len(set(stack)) != len(stack)
             or stack[0] != 1 or stack[-1] != 2 or any(not 15 <= i <= 46 for i in stack[1:-1])):
         raise ValueError("invalid frozen copper stack")
+    return stack
+
+
+def _multi_layers(run: Path, req: dict, summary: dict, base: dict, after: dict, reopened: dict) -> dict:
+    from .planning import _check_audit, _check_net_routes, _encode
+
+    if req.get("agent", {}).get("bundled") is not True:
+        raise ValueError("multinet requires bundled controller")
+    task = load_request(task_file(run, "agent/request.json", ".json"))
+    expected = task.identity()
+    if (not task.net_routes or list(task.nets) != req["nets"] or task.run_id != run.name
+            or task.board_uuid != req["pcb"] or task.source_digest != req["files"][req["board"]]
+            or _encode(expected["netRoutes"]) != _encode(req.get("netRoutes"))):
+        raise ValueError("multinet task identity mismatch")
+    raw = task_file(run, "agent/result.json", ".json").read_bytes()
+    result = parse_object(raw)
+    receipt = _load(run, "agent-receipt")
+    delta = _load(run, "agent/delta")
+    audit = delta["report"]
+    offline = _load(run, "agent/routing/offline")
+    plan = _load(run, "plan")
+    endpoints = [dict(v, layers=[v["layers"][0], v["layers"][-1]]) for v in plan["vias"]]
+    if (_digest(task_file(run, "agent/result.json", ".json")) != receipt["resultDigest"]
+            or result["status"] != "planned" or any(_encode(result[k]) != _encode(v) for k, v in expected.items())
+            or _encode(result["config"].get("netRoutes")) != _encode(expected["netRoutes"])
+            or _encode(receipt.get("netRoutes")) != _encode(expected["netRoutes"])
+            or not _encode(delta["plan"]) == _encode(result["plan"]) == _encode(dict(plan, vias=endpoints))):
+        raise ValueError("multinet recovered result mismatch")
+    _check_audit(task, offline, delta)
+    files = {
+        "agent/conversion/baseline/board.epcb2": task.source_digest,
+        "agent/conversion/baseline/snapshot.json": task.snapshot_digest,
+        "agent/conversion/baseline/board.kicad_pcb": audit["baselineDigest"],
+        "agent/conversion/baseline/board.kicad_pro": audit["rulesDigest"],
+        "agent/routing/routed.kicad_pcb": audit["routedDigest"],
+        "agent/routing/routed.kicad_pro": offline["projectDigest"],
+    }
+    if any(_digest(task_file(run, name, Path(name).suffix)) != digest for name, digest in files.items()):
+        raise ValueError("multinet workboard changed")
+    stack = _stack(run, req)
+    mapping = _load(run, "agent/conversion/baseline/mapping")
+    geometry = task_file(run, "agent/conversion/baseline/board.geometry.json", ".json")
+    if (_digest(geometry) != mapping["digests"]["board.geometry.json"]
+            or _encode(mapping.get("netRoutes")) != _encode(expected["netRoutes"])):
+        raise ValueError("multinet frozen geometry mismatch")
+    _check_net_routes(task, delta, parse_object(geometry.read_bytes()))
+    spans = _spans(base, stack)
+    names = task.nets
+    added = _added(base, reopened, names)
+    if (_added(base, after, names) != added
+            or any(_spans(stage, stack) != spans for stage in (after, reopened))):
+        raise ValueError("multinet layer or via drift")
+    lines, vias = (Counter(rows.values()) for rows in added)
+    if (Counter((row["net"], row["layer"]) for row in plan["lines"]) != lines
+            or Counter((row["net"], row.get("blindRule", "")) for row in plan["vias"]) != vias
+            or any(row["layers"] != spans[row.get("blindRule", "")] for row in plan["vias"])):
+        raise ValueError("multinet host plan mismatch")
+    per_net = {}
+    all_counts = Counter()
+    for name in names:
+        by_layer = {str(layer): lines[name, layer] for layer in stack}
+        hole_counts = Counter()
+        details = []
+        for (net, rule), count in sorted(vias.items()):
+            if net != name:
+                continue
+            span = spans[rule]
+            kind = "through" if not rule else "blind" if 1 in span or 2 in span else "buried"
+            hole_counts[kind] += count
+            details.append(dict(kind=kind, layers=span, count=count, **({"blindRule": rule} if rule else {})))
+        all_counts.update(hole_counts)
+        per_net[name] = dict(linesAdded=sum(by_layer.values()), linesAddedByLayer=by_layer,
+                             viasAdded=hole_counts.total(), viaSpans=details,
+                             **{kind + "ViasAdded": hole_counts[kind] for kind in ("through", "blind", "buried")})
+    totals = dict(linesAdded=lines.total(), viasAdded=vias.total())
+    if len(stack) > 2:
+        totals.update(copperLayers=len(stack), linesAddedByLayer={
+            str(layer): sum(lines[name, layer] for name in names) for layer in stack})
+        if len(spans) > 1:
+            totals.update({kind + "ViasAdded": all_counts[kind] for kind in ("through", "blind", "buried")})
+    if any(summary.get(key) != value for key, value in totals.items()):
+        raise ValueError("multinet host totals disagree")
+    return dict(copperLayers=len(stack), layerOrder=stack, netRoutes=expected["netRoutes"], perNet=per_net,
+                fullBoardConnected=reopened["rats"]["total"] == 0,
+                **{kind + "ViasAdded": all_counts[kind] for kind in ("through", "blind", "buried")})
+
+
+def _layers(run: Path, req: dict, summary: dict, base: dict, after: dict, reopened: dict, via_chain: ViaChain | None) -> dict:
+    if len(req["nets"]) > 1:
+        if via_chain is not None:
+            raise ValueError("multinet intent is frozen per network")
+        return _multi_layers(run, req, summary, base, after, reopened)
+    stack = _stack(run, req)
     intent = {k: req[k] for k in ("viaLayer", "manualLayer", "blindRule") if k in req}
     if len(stack) == 2:
         if intent or via_chain is not None or req.keys() & {"manualLayers", "viaChain"} or summary.get("copperLayers", 2) != 2:
@@ -254,7 +353,7 @@ def _diagnostic_refresh(run: Path, req: dict, summary: dict, first: dict, fresh:
             raise ValueError("diagnostic host receipt changed")
     refreshed = _load(run, "refreshed")
     base, after, reopened = samples
-    net = req["nets"][0]
+    net = tuple(req["nets"]) if len(req["nets"]) > 1 else req["nets"][0]
     states = [_stage(sample, net) for sample in (base, after, refreshed, reopened)]
     if (states[0]["ratlines"] != states[0]["targetRatlines"]
             or not states[1]["targetRatlines"] or states[1]["ratlines"] != states[1]["targetRatlines"]
@@ -274,7 +373,7 @@ def summarize(run: Path, source: Path, recovery: dict, *, via_chain: ViaChain | 
         raise ValueError("controller did not verify this run")
     summary = recovery["summary"]
     req = _load(run, "request")
-    if (req["engine"] != "pcbrouteagent" or req["run"] != run.name or len(req["nets"]) != 1
+    if (req["engine"] != "pcbrouteagent" or req["run"] != run.name or not 1 <= len(req["nets"]) <= 32
             or req["index"] != source.name or summary["reopened"] is not True):
         raise ValueError("unexpected host task")
     for name, expected in req["files"].items():
@@ -292,7 +391,10 @@ def summarize(run: Path, source: Path, recovery: dict, *, via_chain: ViaChain | 
             or first["session"] == fresh["session"] or first["renderer"] == fresh["renderer"]):
         raise ValueError("independent reopen not demonstrated")
     samples = [_load(run, name) for name in ("base", "after", "reopened")]
-    base, after, reopened = (_stage(sample, req["nets"][0]) for sample in samples)
+    targets = tuple(req["nets"]) if len(req["nets"]) > 1 else req["nets"][0]
+    base, after, reopened = (_stage(sample, targets) for sample in samples)
+    if isinstance(targets, tuple) and any(count < 1 for count in base["targetRatlinesByNet"].values()):
+        raise ValueError("missing baseline target ratline")
     refreshed = _diagnostic_refresh(run, req, summary, first, fresh, samples)
     effective_after = after if refreshed is None else refreshed
     if base["targetRatlines"] < 1 or effective_after["targetRatlines"] or effective_after != reopened:

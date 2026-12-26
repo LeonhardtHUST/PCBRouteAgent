@@ -1,4 +1,4 @@
-"""Build fresh single-net acceptance fixtures from a verified Blink routing receipt.
+"""Build fresh acceptance fixtures from a verified Blink routing receipt.
 
 The exported files are test sources. The controller must still preview, copy,
 solve and accept each project independently.
@@ -118,7 +118,7 @@ def _modify(raw, layers, records, original_layout, via_rules, compact):
                 body["ruleContext"].update(defRadius=12, defInner=6)
                 updated.add(name)
             elif name == ("RULE", "BLIND", "blindVia"):
-                body["ruleContext"]["blinds"]["content"] = via_rules(layers, True)
+                body["ruleContext"]["blinds"]["content"] = via_rules(layers, True) if layers > 2 else []
                 updated.add(name)
             elif name == ("RULE", "AUTO_ROUTER", "Common"):
                 if body["ruleContext"]["layers"] != [1, 2, 12]:
@@ -136,23 +136,55 @@ def _modify(raw, layers, records, original_layout, via_rules, compact):
                       for header, body in contents).encode()
 
 
-def build(connect, layers, receipt, controller_python, collector):
+def build(connect, layers, receipt, controller_python, collector, *, multinet=False, all_targets=False):
     generator = runpy.run_path(str(connect / "scripts/prepare-routing-multilayer.py"))
     four, _ = generator["build"](barrier=True, layers=4)
     _recover(connect, receipt, controller_python, collector)
     additions = _prewired(receipt, four[PCB])
     original_layout = _layout(four[PCB])
-    files, notice = generator["build"](barrier=True, layers=layers)
+    if all_targets:
+        if not multinet:
+            raise ValueError("all targets requires multinet mode")
+        additions = []
+    elif multinet:
+        additions = [record for record in additions if record[1]["netName"] == "GND"]
+        if (sum(header["type"] == "LINE" for header, _ in additions) != 7
+                or sum(header["type"] == "VIA" for header, _ in additions) != 2
+                or any(body.get("layerId", 1) not in (1, 2) for _, body in additions)):
+            raise ValueError("unexpected historical GND delta")
+    if layers == 2:
+        if not multinet:
+            raise ValueError("two-layer fixture requires multinet mode")
+        # The two-layer control shares the synced footprint geometry and normal
+        # copper with the donor. Omit the four added barrier lines.
+        without_barrier, _ = generator["build"](barrier=False, layers=4)
+        original_layout = _layout(without_barrier[PCB])
+        prepare = generator["prepare"]
+        source, notice = prepare.build()
+        index, pcb = "board2.eprj3", "0214c469efa64a1b"
+        files = {}
+        for name, data in source.items():
+            if name == prepare.PROJECT:
+                name = index
+                data = data.replace(b'"blink"', b'"board2"')
+            elif name == PCB:
+                data = generator["sync_devices"](data, source["sch/Schematic1/P1.esch2"])
+                data = generator["board"](data, False, layers=2)
+            files[name] = data.replace(b"5d15c469efa6e1b1", pcb.encode()).replace(b"LED_A", b"LED_X")
+    else:
+        files, notice = generator["build"](barrier=True, layers=layers)
+        index, pcb = generator["identity"](layers)
     files[PCB] = _modify(files[PCB], layers, additions, original_layout, generator["via_rules"],
                          generator["prepare"].compact)
-    index, pcb = generator["identity"](layers)
     return {**files, "LICENSE": notice}, index, pcb
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--connect-root", required=True, type=Path)
-    parser.add_argument("--layers", required=True, type=int, choices=COPPER_LAYERS)
+    parser.add_argument("--layers", required=True, type=int, choices=(2, *COPPER_LAYERS))
+    parser.add_argument("--multinet", action="store_true", help="Leave LED_X and V_LED open, prewire only GND")
+    parser.add_argument("--all-targets", action="store_true", help="In multinet mode also complete existing GND copper")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--receipt", type=Path, help="override the registered clean four-layer receipt")
     runtime = Path.home() / ".local/share/lceda-connect/routing"
@@ -161,17 +193,29 @@ def main():
     args = parser.parse_args()
     connect = args.connect_root.resolve(strict=True)
     receipt = (args.receipt or connect / HISTORY).resolve(strict=True)
-    files, index, pcb = build(connect, args.layers, receipt, args.controller_python.absolute(), args.collector.absolute())
+    files, index, pcb = build(connect, args.layers, receipt, args.controller_python.absolute(), args.collector.absolute(),
+                              multinet=args.multinet, all_targets=args.all_targets)
     args.output.mkdir(mode=0o700)
     for name, data in files.items():
         destination = args.output / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         with destination.open("xb") as stream:
             stream.write(data)
-    print(json.dumps(dict(project=str(args.output.resolve() / index), pcb=pcb, net="LED_X",
-                          manualLayers=[15, args.layers + 12],
-                          viaChain=["TopInner1", f"Inner1Inner{args.layers - 2}", f"TopInner{args.layers - 2}"],
-                          nonTargetSource=receipt.name)))
+    chain = dict(manualLayers=[15, args.layers + 12],
+                 viaChain=["TopInner1", f"Inner1Inner{args.layers - 2}", f"TopInner{args.layers - 2}"]) if args.layers > 2 else {}
+    output = dict(project=str(args.output.resolve() / index), pcb=pcb, nonTargetSource=receipt.name,
+                  prewiredNets=[] if args.all_targets else ["GND"] if args.multinet else ["GND", "V_LED"])
+    if args.multinet:
+        routes = [
+            dict(net="LED_X", **chain),
+            dict(net="V_LED", **({"manualLayer": 16} if args.layers > 2 else {}))]
+        if args.all_targets:
+            routes.insert(0, dict(net="GND"))
+        output.update(nets=[route["net"] for route in routes], netRoutes=routes)
+    else:
+        output.update(net="LED_X", **chain)
+    print(json.dumps(output))
+
 
 
 if __name__ == "__main__":
