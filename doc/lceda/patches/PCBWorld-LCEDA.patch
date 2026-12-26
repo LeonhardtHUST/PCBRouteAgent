@@ -1,0 +1,312 @@
+--- a/pcb_world/lceda/agent.py
++++ b/pcb_world/lceda/agent.py
+@@ -2,7 +2,7 @@
+ from __future__ import annotations
+
+ import argparse
+-from collections import Counter
++from collections import Counter, defaultdict
+ import hashlib
+ import json
+ import math
+@@ -10,6 +10,7 @@
+ import shutil
+ import tempfile
+
++from .blind import via_span
+ from .delta import compare_copper
+ from .effective_rules import NORMALIZED_FIELDS as _RULES, verify_plan_rules
+ from .eprj3 import MIL_TO_MM
+@@ -158,6 +159,85 @@
+     return normalized, path, [*evidence, path]
+
+
++def _manual_chain(settings, geom, net):
++    """Return the requested pad-to-pad layer sequence under a named authorization."""
++    if not {"manualLayers", "viaChain"} & settings.keys():
++        return None
++    inner, chain = settings.get("manualLayers"), settings.get("viaChain")
++    if ("manualLayer" in settings or not isinstance(inner, list) or len(inner) != 2
++            or any(type(layer) is not int for layer in inner) or inner[0] == inner[1]
++            or not isinstance(chain, list) or len(chain) != 3
++            or any(not isinstance(name, str) or not name or name.strip() != name
++                   or not name.isprintable() for name in chain) or len(set(chain)) != 3):
++        raise ValueError("expected two distinct manualLayers and three distinct viaChain rules")
++    rules = geom["rules"]
++    stack = [row["id"] for row in geom["copper_layers"]]
++    if "template" not in rules or not set(inner) <= set(stack[1:-1]) - set(rules.get("plane_layers", [])):
++        raise ValueError("manualLayers require active inner signal layers")
++    pads = [pad for pad in geom["pads"] if pad["net"] == net]
++    if (len(pads) != 2 or any(pad["layer"] not in (1, 2) for pad in pads)
++            or any(row["net"] == net for key in ("lines", "vias", "zones") for row in geom.get(key, []))):
++        raise ValueError("manual via chain requires two outer pads and no target copper")
++    sequence = [pads[0]["layer"], *inner, pads[1]["layer"]]
++    for name, a, b in zip(chain, sequence[:-1], sequence[1:], strict=True):
++        if via_span(rules, name) != sorted((a, b), key=stack.index):
++            raise ValueError("viaChain rule does not match requested layer sequence")
++    return sequence
++
++
++def _manual_chain_plan(geom, plan, sequence):
++    """Verify the exact three named spans and line endpoint connectivity."""
++    chain = geom["viaChain"]
++    vias = {via.get("blindRule"): via for via in plan["vias"]}
++    if (len(plan["vias"]) != 3 or vias.keys() != set(chain)
++            or {line["layer"] for line in plan["lines"]} != set(sequence)
++            or any(vias[name]["layers"] != via_span(geom["rules"], name) for name in chain)):
++        raise ValueError("manual via chain plan differs from authorization")
++
++    # The plan's mil coordinates round-trip to the exact KiCad nanometre grid.
++    def point(x, y):
++        return round(x * MIL_TO_MM * 1e6), round(y * MIL_TO_MM * 1e6)
++
++    graphs = defaultdict(lambda: defaultdict(set))
++    for line in plan["lines"]:
++        a = point(line["x1"], line["y1"])
++        b = point(line["x2"], line["y2"])
++        graph = graphs[line["layer"]]
++        graph[a].add(b)
++        graph[b].add(a)
++    sites = [point(vias[name]["x"], vias[name]["y"]) for name in chain]
++    if len(set(sites)) != 3:
++        raise ValueError("manual via chain requires distinct drill sites")
++    pads = [pad for pad in geom["pads"] if pad["net"] == plan["lines"][0]["net"]]
++    ends = [(round(pad["x"] * 1e6), round(-pad["y"] * 1e6)) for pad in pads]
++    points = [ends[0], *sites, ends[1]]
++    for layer, start, end in zip(sequence, points[:-1], points[1:], strict=True):
++        graph = graphs[layer]
++        pending, visited = [start], set()
++        while pending:
++            node = pending.pop()
++            if node not in visited:
++                visited.add(node)
++                pending.extend(graph.get(node, set()) - visited)
++        if end not in visited or (layer not in (1, 2) and visited != graph.keys()):
++            raise ValueError("manual via chain missing connected traces or reversed pad order")
++
++
++def _bind_manual_chain(meta, geom, net):
++    """Require both independent copies of the ordered authorization to match."""
++    a = _manual_chain(meta, geom, net)
++    b = _manual_chain(geom, geom, net)
++    if (a != b or meta.get("manualLayers") != geom.get("manualLayers")
++            or meta.get("viaChain") != geom.get("viaChain")):
++        raise ValueError("manual via chain evidence mismatch")
++    if a is not None:
++        rules = geom["rules"]
++        expected = [row["id"] for row in geom["copper_layers"] if row["id"] in {1, 2, *a[1:3]}]
++        if "auto_layers" not in rules or rules["routing_layers"] != expected:
++            raise ValueError("manual via chain layer authorization mismatch")
++    return a
++
++
+ def prepare_board(request, output_dir):
+     """Accept a request.json path or a dict with taskDir. Create an isolated work copy."""
+     if isinstance(request, dict):
+@@ -202,6 +282,13 @@
+         raise ValueError("unexpected converter layer mapping")
+     host, reference, extra = _host_reference(root, base, request, project, geom["rules"])
+     _snapshot(host, request, geom)
++    sequence = _manual_chain(request, geom, nets[0])
++    if sequence is not None:
++        rules = geom["rules"]
++        rules["auto_layers"] = rules["routing_layers"]
++        rules["routing_layers"] = [layer for layer in source_stack(project) if layer in {1, 2, *sequence[1:3]}]
++        for key in ("manualLayers", "viaChain"):
++            geom[key] = list(request[key])
+     if "manualLayer" in request:
+         layer = request["manualLayer"]
+         if (not template or type(layer) is not int or layer not in source_stack(project)[1:-1]
+@@ -227,8 +314,9 @@
+     before = read_board(board, pro, geom, nets, baseline=True)
+     _save(base / "readback.json", before)
+     mapping = {k: request[k] for k in ("schemaVersion", "runId", "boardUuid", "nets", "sourceDigest")}
+-    if "manualLayer" in geom:
+-        mapping["manualLayer"] = geom["manualLayer"]
++    for key in ("manualLayer", "manualLayers", "viaChain"):
++        if key in geom:
++            mapping[key] = geom[key]
+     mapping.update(engine=before["engine"], layers=geom["copper_layers"], stats=result["stats"],
+                    digests={p.name: _digest(p) for p in (frozen, ref, *extra, board, pro, geometry,
+                                                         base / "readback.json", base / "reconciliation.json")})
+@@ -265,6 +353,7 @@
+     if ("manualLayer" in meta or "manualLayer" in geom) and (
+             type(meta.get("manualLayer")) is not int or meta["manualLayer"] != geom.get("manualLayer")):
+         raise ValueError("manual layer evidence mismatch")
++    sequence = _bind_manual_chain(meta, geom, nets[0])
+     digests = meta["digests"]
+     reference = base.parent / "snapshot.json"
+     if "template" in geom["rules"]:
+@@ -303,6 +392,10 @@
+             if not any(line["layer"] == layer for line in delta["plan"]["lines"]):
+                 raise ValueError("manual layer missing from route")
+             delta["report"].update(manualLayer=layer, autoLayers=geom["rules"]["auto_layers"])
++        if sequence is not None:
++            _manual_chain_plan(geom, delta["plan"], sequence)
++            delta["report"].update(manualLayers=geom["manualLayers"], viaChain=geom["viaChain"],
++                                   autoLayers=geom["rules"]["auto_layers"])
+         delta["report"].update(hostDigest=digests.get("host.json", digests["snapshot.json"]),
+                                template=geom["rules"]["template"], selection=geom["rules"]["selection"])
+     if delta["report"]["empty"] or after["airwires"] or after["padGroups"] != 1:
+--- a/pcb_world/lceda/route_signal.py
++++ b/pcb_world/lceda/route_signal.py
+@@ -6,7 +6,7 @@
+ from contextlib import closing
+ from pathlib import Path
+
+-from .agent import _load, _save, extract_delta, prepare_board
++from .agent import _bind_manual_chain, _load, _save, extract_delta, prepare_board
+ from .blind import restrict_candidate, via_span
+
+
+@@ -64,8 +64,16 @@
+     from pcb_world.core import action
+     from pcb_world.engine.kicad_engine import KiCadEngine
+
+-    nets = _load(files["mapping"])["nets"]
++    mapping = _load(files["mapping"])
++    nets = mapping["nets"]
+     geom = _load(files["geometry"])
++    authorized = _bind_manual_chain(mapping, geom, nets[0])
++    if authorized is not None:
++        if (via_layer is not None or blind_rule is not None
++                or (via_chain is not None and (not isinstance(via_chain, (tuple, list))
++                                               or list(via_chain) != geom["viaChain"]))):
++            raise ValueError("route options conflict with frozen manual via chain")
++        via_chain = geom["viaChain"]
+     if "manualLayer" in geom:
+         if via_layer is not None and via_layer != geom["manualLayer"]:
+             raise ValueError("via_layer conflicts with explicit manualLayer")
+@@ -85,6 +93,8 @@
+         if (sequence[-1] != b["layer"] or not set(sequence[1:3]) <= set(ids[1:-1])
+                 or not set(sequence) <= set(geom["rules"]["routing_layers"])):
+             raise ValueError("unsupported or excluded via chain")
++        if authorized is not None and authorized != sequence:
++            raise ValueError("route sequence differs from frozen manual via chain")
+         path = [ids.index(layer) + 1 for layer in sequence]
+     new_vias = []
+     if blind_rule is not None:
+--- a/tests/test_lceda_blind.py
++++ b/tests/test_lceda_blind.py
+@@ -160,3 +160,121 @@
+     files = dict(geometry=tmp_path / "geom", mapping=tmp_path / "mapping")
+     with pytest.raises(ValueError, match="disconnected via chain"):
+         route_prepared(files, via_chain=["entry", "buried", "entry"])
++
++
++def _chain_fixture():
++    """Six layer signal geometry with only the outer layers auto-authorized."""
++    settings = dict(manualLayers=[15, 18], viaChain=["TopInner1", "Inner1Inner4", "TopInner4"])
++    geom = dict(copper_layers=[dict(id=i) for i in STACK], lines=[], vias=[],
++                pads=[dict(net="N", layer=1, x=0, y=0), dict(net="N", layer=1, x=10.16, y=0)],
++                rules=dict(template="fixture", routing_layers=[1, 2], blind_vias={
++                    "TopInner1": [1, 15], "Inner1Inner4": [15, 18], "TopInner4": [1, 18]}))
++    return settings, geom
++
++
++def test_manual_chain_preflight_and_mapping():
++    from pcb_world.lceda.agent import _bind_manual_chain, _manual_chain
++
++    settings, geom = _chain_fixture()
++    assert _manual_chain(settings, geom, "N") == [1, 15, 18, 1]
++    geom.update(settings)
++    geom["rules"].update(auto_layers=[1, 2], routing_layers=[1, 15, 18, 2])
++    assert _bind_manual_chain(settings, geom, "N") == [1, 15, 18, 1]
++    with pytest.raises(ValueError, match="evidence mismatch"):
++        _bind_manual_chain({}, geom, "N")
++    with pytest.raises(ValueError, match="authorization mismatch"):
++        geom["rules"]["routing_layers"] = STACK
++        _bind_manual_chain(settings, geom, "N")
++
++
++@pytest.mark.parametrize("change", [
++    dict(manualLayers=[15, 15]), dict(manualLayers=[15.0, 18]), dict(manualLayers=[15, True]),
++    dict(manualLayers=[15, 2]), dict(manualLayers=None), dict(manualLayers=[18, 15]),
++    dict(viaChain=["TopInner1", "TopInner1", "TopInner4"]), dict(viaChain=["TopInner1", "unknown", "TopInner4"]),
++    dict(viaChain=None), dict(manualLayer=15),
++])
++def test_reject_invalid_manual_chain(change):
++    from pcb_world.lceda.agent import _manual_chain
++
++    settings, geom = _chain_fixture()
++    with pytest.raises(ValueError):
++        _manual_chain(dict(settings, **change), geom, "N")
++
++
++def test_reject_plane_and_missing_inner_chain_layers():
++    from pcb_world.lceda.agent import _manual_chain
++
++    settings, geom = _chain_fixture()
++    geom["rules"]["plane_layers"] = [18]
++    with pytest.raises(ValueError, match="active inner signal layers"):
++        _manual_chain(settings, geom, "N")
++    geom["rules"]["plane_layers"] = []
++    geom["copper_layers"].pop(-2)
++    with pytest.raises(ValueError, match="active inner signal layers"):
++        _manual_chain(settings, geom, "N")
++
++
++def test_manual_chain_pad_direction_and_connected_segments():
++    from pcb_world.lceda.agent import _manual_chain, _manual_chain_plan
++
++    settings, geom = _chain_fixture()
++    sequence = _manual_chain(settings, geom, "N")
++    geom.update(settings)
++    plan = dict(lines=[dict(net="N", layer=layer, x1=start, y1=0, x2=end, y2=0)
++                       for layer, start, end in ((1, 0, 100), (15, 100, 200), (18, 200, 300), (1, 300, 400))],
++                vias=[dict(blindRule=name, x=x, y=0, layers=geom["rules"]["blind_vias"][name])
++                      for name, x in zip(settings["viaChain"], (100, 200, 300), strict=True)])
++    _manual_chain_plan(geom, plan, sequence)
++    plan["vias"][1]["x"] = 201
++    with pytest.raises(ValueError, match="connected traces"):
++        _manual_chain_plan(geom, plan, sequence)
++    plan["vias"][1]["x"] = 200
++    geom["pads"].reverse()
++    with pytest.raises(ValueError, match="pad order"):
++        _manual_chain_plan(geom, plan, sequence)
++
++
++def test_manual_chain_route_options_frozen(tmp_path):
++    from pcb_world.lceda.route_signal import route_prepared
++
++    settings, geom = _chain_fixture()
++    geom.update(settings)
++    geom["rules"].update(auto_layers=[1, 2], routing_layers=[1, 15, 18, 2])
++    geometry = tmp_path / "geometry.json"
++    geometry.write_text(json.dumps(geom))
++    mapping = tmp_path / "mapping.json"
++    mapping.write_text(json.dumps(dict(settings, nets=["N"])))
++    files = dict(geometry=geometry, mapping=mapping)
++    for opts in (dict(via_layer=15), dict(blind_rule="TopInner1"), dict(via_chain=settings["viaChain"][::-1])):
++        with pytest.raises(ValueError, match="conflict"):
++            route_prepared(files, **opts)
++
++
++@pytest.mark.skipif(os.environ.get("PCBWORLD_LCEDA_V1") != "1", reason="requires IPC")
++def test_manual_chain_preserves_auto_router_ipc(tmp_path):
++    captures = Path(os.environ.get("PCBWORLD_LCEDA_CAPTURE_ROOT", str(ROOT)))
++    capture = captures / "six/linux/project-fc6d753dff45490da84ac119f3853f9d"
++    source = capture / "original.epcb2"
++    if not source.exists() or not (capture / "base.json").exists():
++        pytest.skip("requires local six-layer capture")
++    request = dict(schemaVersion=1, taskDir=capture, sourcePath=source.name, snapshotPath="base.json",
++                   boardUuid=load_project(source).main.uuid, nets=["LED_X"], runId="manual-chain",
++                   sourceDigest=hashlib.sha256(source.read_bytes()).hexdigest(),
++                   manualLayers=[15, 18], viaChain=["TopInner1", "Inner1Inner4", "TopInner4"])
++    out = tmp_path / "out"
++    result = route_signal(request, out)
++    assert result["report"]["manualLayers"] == [15, 18]
++    assert result["report"]["viaChain"] == request["viaChain"]
++    assert result["report"]["autoLayers"] == [1, 2]
++    assert result["report"]["airwires"] == [1, 0]
++    assert set(v["blindRule"] for v in result["plan"]["vias"]) == set(request["viaChain"])
++    assert {line["layer"] for line in result["plan"]["lines"]} == {1, 15, 18}
++    assert (out / "baseline/board.epcb2").read_bytes() == source.read_bytes()
++    mapping = out / "baseline/mapping.json"
++    args = out / "baseline/board.kicad_pcb", out / "work/routed.kicad_pcb", mapping, request["nets"]
++    assert extract_delta(*args) == result
++    saved = json.loads(mapping.read_bytes())
++    saved["manualLayers"].reverse()
++    mapping.write_text(json.dumps(saved))
++    with pytest.raises(ValueError, match="layer sequence|evidence mismatch"):
++        extract_delta(*args)

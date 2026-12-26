@@ -110,6 +110,17 @@ routeagent-lceda verify-plan job/request.json --run job/chain --via-chain "${cha
 
 ### 生成供本地控制器预览的三孔入口
 
+若控制器和转换器已应用[跨仓联调补丁](../doc/lceda/patches/README.md)，优先使用 bundled Agent 及冻结双内层请求。控制器预览参数为 `--manual-layers 15 18 --via-chain TopInner1 Inner1Inner4 TopInner4`。请求同时携带 `manualLayers` 和 `viaChain`，绑定两条内层授权与三孔顺序。独立 `plan` 和 `verify-plan` 会使用请求里的规则，重复指定相同 `--via-chain` 也是有效的，混用单内层参数会被拒绝。复核宿主时可以直接读取这两项冻结意图。
+
+用于验收的文件夹工程可从已经验证的历史 Blink 副本派生。生成器会再次调用控制器恢复历史回执，并对照原始铜线及其他布局规则。实际执行前设置可信的本地 lceda-connect checkout 和配套采集器。
+
+```bash
+python -I -B scripts/prepare_lceda_acceptance.py \
+  --connect-root "$LCEDA_CONNECT_ROOT" --layers 12 --output runs/lceda/source-twelve
+```
+
+以下外部入口的调用方式保留给尚未支持双内层参数的控制器和确实已在自动布线规则中启用两条内层的工程。
+
 `lceda-connect@91d84b7` 的标准入口支持一个指定内层和一个盲孔规则。三孔联调用其外部 Python 入口，只处理无冻结覆铜、无 `manualLayer` 的单网请求。使用可信的控制器目录、已安装本仓的解释器和显式指定的 IPC 构建。在控制器目录外生成新的入口。
 
 ```bash

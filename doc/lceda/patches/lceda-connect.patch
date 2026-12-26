@@ -1,0 +1,940 @@
+--- a/integrations/pcbworld-m1/agent_entry.py
++++ b/integrations/pcbworld-m1/agent_entry.py
+@@ -36,6 +36,18 @@
+             raise ValueError("manual layer mismatch")
+         manual = dict(manualLayer=lid)
+         config.update(manual)
++    if "manualLayers" in supplied or "viaChain" in supplied:
++        if any(key in supplied for key in ("manualLayer", "viaLayer", "blindRule")):
++            raise ValueError("manual chain conflicts with single layer configuration")
++        layers, chain = supplied.get("manualLayers"), supplied.get("viaChain")
++        if (not isinstance(layers, list) or len(layers) != 2 or any(type(i) is not int for i in layers)
++                or len(set(layers)) != 2 or not isinstance(chain, list) or len(chain) != 3
++                or any(type(s) is not str or not s or s.strip() != s for s in chain) or len(set(chain)) != 3
++                or any(encode(supplied.get(k)) != encode(task.preparation().get(k))
++                       for k in ("manualLayers", "viaChain"))):
++            raise ValueError("invalid manual chain configuration")
++        manual = dict(manualLayers=layers, viaChain=chain)
++        config.update(manual)
+     if "blindRule" in supplied:
+         if "viaLayer" not in supplied or type(supplied["blindRule"]) is not str:
+             raise ValueError("invalid blind via rule")
+@@ -53,6 +65,8 @@
+     options = {}
+     if len(snapshot.get("copperLayers", [])) > 2:
+         options = dict(prepared=board, via_layer=config.get("viaLayer"))
++    if "viaChain" in config:
++        options = dict(prepared=board, via_chain=config["viaChain"])
+     if "blindRule" in config:
+         options["blind_rule"] = config["blindRule"]
+     report = run_workboard(Path(board["pcb"]), Path(board["pro"]), task.nets[0], out, **options)
+@@ -61,8 +75,10 @@
+     rules = baseline.with_suffix(".kicad_pro")
+     result = extract_delta(baseline, routed, board["mapping"], list(task.nets))
+     audit, plan = result["report"], result["plan"]
+-    if manual and (encode(audit.get("manualLayer")) != encode(manual["manualLayer"]) or not audit.get("template")):
++    if manual and (any(encode(audit.get(k)) != encode(v) for k, v in manual.items()) or not audit.get("template")):
+         raise ValueError("unverified manual layer")
++    if "viaChain" in config and encode(report.get("viaChain")) != encode(config["viaChain"]):
++        raise ValueError("unverified via chain")
+     if "template" in audit or "hostDigest" in audit:
+         if not audit.get("template") or audit.get("hostDigest") != host_digest or digest(host) != host_digest:
+             raise ValueError("agent host rules changed")
+--- a/integrations/pcbworld-m1/agent_evidence.py
++++ b/integrations/pcbworld-m1/agent_evidence.py
+@@ -51,6 +51,12 @@
+     if agent_zones.zones(base, stack):
+         require(req["agent"]["bundled"] is True, "frozen copper requires the bundled agent")
+     config = CONFIG.copy()
++    if "manualLayers" in req or "viaChain" in req:
++        require("manualLayers" in req and "viaChain" in req and req["agent"]["bundled"] is True
++                and not any(key in req for key in ("manualLayer", "viaLayer", "blindRule")),
++                "manual chain requires the bundled agent")
++        user_verify.chain_rules(base, stack, req["manualLayers"], req["viaChain"])
++        config.update(manualLayers=req["manualLayers"], viaChain=req["viaChain"])
+     if "manualLayer" in req:
+         manual = req["manualLayer"]
+         require(type(manual) is int and manual == req.get("viaLayer")
+@@ -71,8 +77,9 @@
+     request = dict(schemaVersion=1, runId=req["run"], boardUuid=req["pcb"], nets=req["nets"],
+                    sourceDigest=digest(original),
+                    sourcePath="source.epcb2", snapshotPath="snapshot.json")
+-    if "manualLayer" in req:
+-        request["manualLayer"] = req["manualLayer"]
++    for field in ("manualLayer", "manualLayers", "viaChain"):
++        if field in req:
++            request[field] = req[field]
+     return {"request.json": encode(request), "source.epcb2": original, "snapshot.json": snapshot,
+             "config.json": encode(config), "host.json": encode(base)}
+
+@@ -148,6 +155,11 @@
+         require(encode(audit.get("manualLayer")) == encode(request["manualLayer"])
+                 and encode(audit.get("autoLayers")) == encode(auto_layers)
+                 and audit.get("template") and audit.get("hostDigest"), "manual layer audit")
++    if "manualLayers" in request:
++        require(all(encode(audit.get(k)) == encode(request[k]) for k in ("manualLayers", "viaChain"))
++                and encode(report.get("viaChain")) == encode(request["viaChain"])
++                and encode(audit.get("autoLayers")) == encode(auto_layers)
++                and audit.get("template") and audit.get("hostDigest"), "manual chain audit")
+     if "template" in audit or "hostDigest" in audit:
+         require(audit.get("template") and audit.get("hostDigest") == digest(read(job / "host.json", 64 << 20))
+                 == digest(read(folder / "host.json", 64 << 20)), "agent host rules changed")
+@@ -195,12 +207,14 @@
+     stack = user_verify.agent_stack(base)
+     spans = user_verify.blind_rules(base, stack)
+     options = dict(stack=stack, rules=spans)
+-    allowed = user_verify.agent_layers(base, stack, req.get("manualLayer"))
++    allowed = user_verify.agent_layers(base, stack, req.get("manualLayer"), manual_layers=req.get("manualLayers"))
+     before = copper(decode(files["before.json"]), **options)
+     after = copper(decode(files["after.json"]), **options)
+     added = copper(plan, req["nets"], **options)
+     used = {line["layer"] for line in plan["lines"]}
+     require(used <= allowed and ("viaLayer" not in req or req["viaLayer"] in used), "agent routing layer")
++    if "manualLayers" in req:
++        user_verify.verify_chain_plan(base, stack, plan, req["manualLayers"], req["viaChain"])
+     if "blindRule" in req:
+         require(plan["vias"] and all(v.get("blindRule") == req["blindRule"] for v in plan["vias"]),
+                 "agent blind rule changed")
+@@ -210,6 +224,10 @@
+     if "manualLayer" in req:
+         auto = user_verify.agent_layers(base, stack)
+         receipt.update(manualLayer=req["manualLayer"], autoRouterLayers=[i for i in stack if i in auto])
++    if "manualLayers" in req:
++        auto = user_verify.agent_layers(base, stack)
++        receipt.update(manualLayers=req["manualLayers"], viaChain=req["viaChain"],
++                       autoRouterLayers=[i for i in stack if i in auto])
+     if req["agent"]["bundled"]:
+         receipt["workboards"] = workboards(job, request, plan, evidence, req["agent"]["engine"],
+                                            receipt.get("autoRouterLayers"), agent_zones.zones(base, stack),
+--- a/integrations/pcbworld-m1/project_route.py
++++ b/integrations/pcbworld-m1/project_route.py
+@@ -2,7 +2,6 @@
+ import argparse
+ import hashlib
+ import json
+-import agent_zones
+ from pathlib import Path, PureWindowsPath, PurePosixPath
+ import re
+ import subprocess
+@@ -14,6 +13,7 @@
+ if __name__ == "__main__":
+     sys.path.insert(0, str(HERE))
+
++import agent_zones
+ import agent_evidence
+ import agent_solver
+ import doctor
+@@ -109,6 +109,9 @@
+     names = ["base", "after", "reopened", "write", "write-returned", "disk", "plan",
+              "base-intent", "after-intent", "reopened-intent", "write-intent"]
+     names.extend(["save", "save-returned", "save-intent"] if explicit else ["editor-persisted"])
++    if (run / "refreshed.json").exists() or (run / "refreshed-intent.json").exists():
++        require(not explicit, "unsafe diagnostic save")
++        names.extend(["refreshed", "refreshed-intent"])
+     return {name: hashlib.sha256(read(run / (name + ".json"))).hexdigest() for name in names}
+
+
+@@ -237,17 +240,37 @@
+     return dict(proposal, vias=parts)
+
+
+-def evaluate(base, after, fresh, req, plan):
++def agent_observations(base, after, fresh, req, plan):
++    if req["engine"] == "pcbrouteagent" and len(user_verify.copper_stack(base)) > 2:
++        stack = user_verify.copper_stack(base)
++        frozen = agent_zones.zones(base, stack)
++        for observation in (after, fresh):
++            if observation is not None:
++                require(agent_zones.zones(observation, stack) == frozen, "agent frozen copper drift")
++        after, fresh, plan = user_verify.agent_serialized(base, after, fresh, plan)
++        agent_zones.check_contacts(frozen, plan)
++    return after, fresh, plan
++
++
++def verify_reload_candidate(base, after, req, plan):
++    normalized, _, serialized = agent_observations(base, after, None, req, plan)
++    user_verify.verify_before_reload(base, normalized, req["nets"], serialized,
++                                     raw_after=after if req["engine"] == "pcbrouteagent" else None)
++
++
++def verify_refresh(base, after, refreshed, req, plan):
++    normalized, fresh, serialized = agent_observations(base, after, refreshed, req, plan)
++    user_verify.verify_reloaded(normalized, fresh)
++    user_verify.verify(base, fresh, None, req["nets"], serialized)
++
++
++def evaluate(base, after, fresh, req, plan, *, refreshed=None):
+     if not req.get("stacked"):
+-        if req["engine"] == "pcbrouteagent" and len(user_verify.copper_stack(base)) > 2:
+-            stack = user_verify.copper_stack(base)
+-            frozen = agent_zones.zones(base, stack)
+-            for observation in (after, fresh):
+-                if observation is not None:
+-                    require(agent_zones.zones(observation, stack) == frozen, "agent frozen copper drift")
+-            after, fresh, plan = user_verify.agent_serialized(base, after, fresh, plan)
+-            agent_zones.check_contacts(frozen, plan)
+-        result = user_verify.verify(base, after, fresh, req["nets"], plan)
++        normalized, fresh, serialized = agent_observations(base, after, fresh, req, plan)
++        if refreshed is not None:
++            _, normalized, _ = agent_observations(base, after, refreshed, req, plan)
++            user_verify.verify_reloaded(normalized, fresh)
++        result = user_verify.verify(base, normalized, fresh, req["nets"], serialized)
+         if req["engine"] == "pcbrouteagent" and fresh is not None:
+             from integrations.lceda_agent.host_acceptance import assess_drc
+             for label, snap in (("Before", base), ("After", fresh)):
+@@ -324,7 +347,8 @@
+         original = read(run / "original.epcb2")
+         agent_baseline(original, base, request)
+         agent_evidence.replay(run, request, base, original, plan)
+-        user_verify.verify_agent_plan(base, request["nets"], plan, manual=request.get("manualLayer"))
++        user_verify.verify_agent_plan(base, request["nets"], plan, manual=request.get("manualLayer"),
++                                      manual_layers=request.get("manualLayers"), via_chain=request.get("viaChain"))
+     elif plan is not None:
+         # Reparse the archived solve without executing the binary or following
+         # the absolute path stored by FastRoute on the originating machine.
+@@ -339,20 +363,26 @@
+         stats = specctra.strict_json(read(job / "report.json", solver.MAX_REPORT).decode())
+         decoded = user_solver.decode(board, request["nets"], ses, stats, original_path)
+         require((split_columns(base, decoded) if stacked else decoded) == plan, "solver-plan")
++    refreshed = None
+     if (run / "refreshed-intent.json").exists() or (run / "refreshed.json").exists():
+-        require(not stacked and not agent, "unexpected reload")
++        require(not stacked and plan is not None and any(v.get("blindRule") for v in plan["vias"]), "unexpected reload")
+         middle = get("refreshed-intent")
+         require(not explicit and middle["binding"] == first["binding"]
+                 and all(middle[k] not in (first[k], second[k]) for k in ("session", "renderer")), "reload session")
+-        user_verify.verify_before_reload(base, after, request["nets"], plan)
++        if agent:
++            check_sessions(request, first, middle)
++            check_sessions(request, middle, second)
++        verify_reload_candidate(base, after, request, plan)
+         refreshed = get("refreshed")
+-        user_verify.verify_reloaded(after, refreshed)
+-        user_verify.verify_reloaded(refreshed, fresh)
+-        after = refreshed
+-    summary = evaluate(base, after, fresh, request, plan)
++        verify_refresh(base, after, refreshed, request, plan)
++    summary = evaluate(base, after, fresh, request, plan, refreshed=refreshed)
+     summary["explicitSave"] = explicit
+     files = inventory(run / "project" / request["index"], True)
+     disk = check_disk(files, request, read(run / "original.epcb2"), base, fresh)
++    if agent and refreshed is not None:
++        require(check_disk(files, request, read(run / "original.epcb2"), base, after) == disk
++                and check_disk(files, request, read(run / "original.epcb2"), base, refreshed) == disk,
++                "agent reload disk drift")
+     require(get("disk") == disk and get("stack-review" if stacked else "verified") == summary, "summary")
+     # Derive the layer breakdown from verified snapshots, including older receipts.
+     stack = user_verify.copper_stack(base)
+@@ -457,7 +487,8 @@
+         agent_baseline(original, base, req)
+         report["reason"] = "solver-rejected"
+         plan = agent_solver.solve(run, req, base, original)
+-        user_verify.verify_agent_plan(base, nets, plan, manual=req.get("manualLayer"))
++        user_verify.verify_agent_plan(base, nets, plan, manual=req.get("manualLayer"),
++                                      manual_layers=req.get("manualLayers"), via_chain=req.get("viaChain"))
+         require(load(run, "request") == req and load(run, "claim") == revision(req)
+                 and read(run / "original.epcb2") == original and load(run, "base") == base,
+                 "agent input drift")
+@@ -485,6 +516,7 @@
+     check_write_ids(ack, base, after, plan)
+     report["reason"] = "geometry-or-drc"
+     reload_needed = False
++    refreshed = None
+     try:
+         evaluate(base, after, None, req, plan)
+     except ValueError:
+@@ -492,7 +524,7 @@
+         # open at a new named via until the already-persisted PCB is reloaded.
+         if stacked or plan is None or not any(v.get("blindRule") for v in plan["vias"]):
+             raise
+-        user_verify.verify_before_reload(base, after, nets, plan)
++        verify_reload_candidate(base, after, req, plan)
+         reload_needed = True
+     report["reason"] = "disk-changed"
+     require(doctor.client128(args.exe), "client")
+@@ -524,13 +556,13 @@
+         report["stage"] = "reload-sample"
+         refreshed = middle.sample("refreshed")
+         report["stage"] = "reload-verify"
+-        user_verify.verify_reloaded(after, refreshed)
+-        user_verify.verify(base, refreshed, None, nets, plan)
++        verify_refresh(base, after, refreshed, req, plan)
++        if agent:
++            require(check_disk(inventory(index, True), req, original, base, refreshed) == disk, "reload-disk-geometry")
+         report["stage"] = "reload-close"
+         middle.close()
+         report["stage"] = "reload-disk"
+         require(hashes(inventory(index, True)) == disk, "reload-drift")
+-        after = refreshed
+     report["stage"] = "reopen"
+     fresh = Editor(args.exe, run, index, args.pcb)
+     if reload_needed:
+@@ -539,9 +571,7 @@
+     report["stage"] = "reopen-sample"
+     reopened = fresh.sample("reopened")
+     report["stage"] = "reopen-verify"
+-    if reload_needed:
+-        user_verify.verify_reloaded(after, reopened)
+-    summary = evaluate(base, after, reopened, req, plan)
++    summary = evaluate(base, after, reopened, req, plan, refreshed=refreshed)
+     summary["explicitSave"] = explicit
+     require(check_disk(inventory(index, True), req, original, base, reopened) == disk, "reopen-disk")
+     report["stage"] = "reopen-close"
+@@ -630,8 +660,18 @@
+         if getattr(args, "blind_rule", None) is not None:
+             require("viaLayer" in req and args.blind_rule and args.blind_rule.isprintable(), "agent blind rule")
+             req["blindRule"] = args.blind_rule
++        layers, chain = getattr(args, "manual_layers", None), getattr(args, "via_chain", None)
++        if layers is not None or chain is not None:
++            require(layers is not None and chain is not None and not any(k in req for k in
++                    ("manualLayer", "viaLayer", "blindRule")), "agent chain mode")
++            writable = {r["layerId"] for r in inner if r["layerType"] == "SIGNAL" and r["locked"] is False}
++            require(len(layers) == 2 and len(set(layers)) == 2 and set(layers) <= writable
++                    and len(chain) == 3 and len(set(chain)) == 3
++                    and all(s and s.strip() == s and s.isprintable() for s in chain), "agent chain options")
++            req.update(manualLayers=layers, viaChain=chain)
+         report["reason"] = "agent-installation"
+         req["agent"] = agent_solver.identity(args.agent_python, args.agent_entry)
++        require("manualLayers" not in req or req["agent"]["bundled"], "agent chain requires bundled entry")
+     if getattr(args, "stacked", False):
+         req["stacked"] = True
+         report["stacked"] = True
+@@ -661,6 +701,8 @@
+     parser.add_argument("--via-layer", type=int)
+     parser.add_argument("--blind-rule")
+     parser.add_argument("--manual-layer", type=int)
++    parser.add_argument("--manual-layers", type=int, nargs=2, metavar=("ENTRY", "EXIT"))
++    parser.add_argument("--via-chain", nargs=3, metavar=("ENTRY", "BURIED", "EXIT"))
+     parser.add_argument("--stacked", action="store_true")
+     parser.add_argument("--confirm", action="store_true")
+     args = parser.parse_args()
+@@ -674,7 +716,8 @@
+             live = (args.project, args.root, args.exe, args.nets, args.pcb, args.engine)
+             if args.engine != "pcbrouteagent":
+                 require(not (args.agent_python or args.agent_entry) and args.via_layer is None
+-                        and args.blind_rule is None and args.manual_layer is None, "agent mode")
++                        and args.blind_rule is None and args.manual_layer is None
++                        and args.manual_layers is None and args.via_chain is None, "agent mode")
+             if args.staggered_from:
+                 require(args.root and args.exe and not any((args.project, args.solver, args.recover,
+                         args.nets, args.pcb, args.engine, args.stacked)) and args.confirm == (args.revision is not None)
+--- a/integrations/pcbworld-m1/user_verify.py
++++ b/integrations/pcbworld-m1/user_verify.py
+@@ -306,7 +306,11 @@
+     return stack
+
+
+-def agent_layers(base, stack, manual=None):
++def agent_layers(base, stack, manual=None, *, manual_layers=None):
++    if manual_layers is not None:
++        require(manual is None and isinstance(manual_layers, list) and len(manual_layers) == 2
++                and all(type(i) is int and i in stack[1:-1] and i in _writable(base) for i in manual_layers)
++                and manual_layers[0] != manual_layers[1], "agent manual layers")
+     if manual is not None:
+         require(type(manual) is int and manual in stack[1:-1] and manual in _writable(base),
+                 "agent manual layer")
+@@ -324,10 +328,60 @@
+             and rule["ignoreNets"] == [], "agent routing layers")
+     if manual is not None:
+         return {1, 2, manual}
++    if manual_layers is not None:
++        require({1, 2} <= _writable(base), "agent outer layers")
++        return {1, 2, *manual_layers}
+     return set(ids).intersection(stack, _writable(base))
+
+
+-def verify_agent_plan(base, nets, plan, *, manual=None):
++def chain_rules(base, stack, manual_layers, via_chain):
++    """Validate the exact ordered blind / buried / blind rule sequence."""
++    agent_layers(base, stack, manual_layers=manual_layers)
++    require(isinstance(via_chain, list) and len(via_chain) == 3
++            and all(type(name) is str and name.strip() and name == name.strip() and name.isprintable()
++                    for name in via_chain) and len(set(via_chain)) == 3, "agent via chain names")
++    rules = blind_rules(base, stack)
++    require(set(via_chain) <= rules.keys(), "agent via chain rules")
++    left, middle, right = (set((rules[name][0], rules[name][-1])) for name in via_chain)
++    entry, exit = manual_layers
++    require(entry in left and len(left & {1, 2}) == 1
++            and middle == {entry, exit} and exit in right and len(right & {1, 2}) == 1,
++            "agent via chain spans")
++    return rules
++
++
++def verify_chain_plan(base, stack, plan, manual_layers, via_chain):
++    rules = chain_rules(base, stack, manual_layers, via_chain)
++    require(Counter(v.get("blindRule") for v in plan["vias"]) == Counter(via_chain),
++            "agent via chain holes")
++    holes = {v["blindRule"]: v for v in plan["vias"]}
++    require(len({(v["x"], v["y"]) for v in holes.values()}) == 3, "stacked agent via chain")
++    for name, v in holes.items():
++        span = rules[name]
++        require(v["layers"] in ([span[0], span[-1]], list(span)), "agent via chain span")
++    outer = {i for name in (via_chain[0], via_chain[-1])
++             for i in (rules[name][0], rules[name][-1]) if i in (1, 2)}
++    require({line["layer"] for line in plan["lines"]} == {*manual_layers, *outer},
++            "agent via chain layers")
++    for layer, a, b in zip(manual_layers, via_chain[:2], via_chain[1:]):
++        start = (holes[a]["x"], holes[a]["y"])
++        finish = (holes[b]["x"], holes[b]["y"])
++        edges = defaultdict(set)
++        for line in plan["lines"]:
++            if line["layer"] == layer:
++                x, y = (line["x1"], line["y1"]), (line["x2"], line["y2"])
++                edges[x].add(y)
++                edges[y].add(x)
++        visited, todo = set(), [start]
++        while todo:
++            point = todo.pop()
++            if point not in visited:
++                visited.add(point)
++                todo.extend(edges.get(point, set()) - visited)
++        require(finish in visited and visited == edges.keys(), "agent via chain disconnected")
++
++
++def verify_agent_plan(base, nets, plan, *, manual=None, manual_layers=None, via_chain=None):
+     """Validate the additive v1 subset against the frozen editor snapshot."""
+     from integrations.lceda_agent import acceptance
+     from agent_geometry import check_contacts
+@@ -347,7 +401,10 @@
+         require(all(type(row["Layer"]) is int and 3 <= row["Layer"] <= 11 for row in state[kind]),
+                 "unsupported agent copper graphic")
+     require(set(plan) == {"unit", "lines", "vias"}, "agent plan")
+-    allowed = agent_layers(base, stack, manual)
++    allowed = agent_layers(base, stack, manual, manual_layers=manual_layers)
++    require((manual_layers is None) == (via_chain is None), "agent chain configuration")
++    if manual_layers is not None:
++        verify_chain_plan(base, stack, plan, manual_layers, via_chain)
+     require(manual is None or any(line["layer"] == manual for line in plan["lines"]), "missing manual layer")
+     require(all(line["layer"] in allowed for line in plan["lines"]), "agent routing layer")
+     if len(stack) > 2:
+@@ -567,11 +624,11 @@
+         pairs.remove(pair)
+
+
+-def verify_before_reload(base, after, nets, plan):
++def verify_before_reload(base, after, nets, plan, *, raw_after=None):
+     """Allow only a diagnostic reload of an auto-persisted board, never acceptance or save."""
+     require(plan is not None, "external plan required for blind via reload")
+     try:
+-        _verify(base, after, None, nets, plan, before_reload=True)
++        _verify(base, after, None, nets, plan, before_reload=True, raw_after=raw_after)
+     except (KeyError, TypeError, IndexError, OverflowError, RecursionError) as exc:
+         raise ValueError("invalid reload evidence") from exc
+
+@@ -623,7 +680,7 @@
+     require(not ratlines(refreshed) and assess_drc([], refreshed["drc"]).fully_clean, "reload not clean")
+
+
+-def _verify(base, after, reopened, nets, plan, *, before_reload=False, stack_review=False):
++def _verify(base, after, reopened, nets, plan, *, before_reload=False, stack_review=False, raw_after=None):
+     from integrations.lceda_agent import acceptance
+     from integrations.lceda_agent.host_acceptance import assess_drc
+
+@@ -687,6 +744,15 @@
+         drc = assess_drc(base["drc"], data["drc"])
+         if before_reload:
+             require(not remaining, "reload requires full routing")
++            if raw_after is not None:
++                # The Agent serializes positions to four decimals. The raw
++                # observation carries exact zero-length endpoints at new holes.
++                require(raw_after["rats"] == data["rats"] and raw_after["drc"] == data["drc"],
++                        "reload diagnostics changed")
++                require(all(leaf.category == "Connection Error" and leaf.groups
++                            and leaf.groups[0] in targets for leaf in baseline.leaves),
++                        "unrelated reload baseline DRC")
++                current = acceptance._snapshot(_geometry(raw_after), "raw after")
+             return _check_reload_candidate(data, current, added, rules, drc)
+         if stack_review and stage == "after" and data["rats"]["items"]:
+             require(not remaining, "stack review requires full routing")
+--- a/integrations/pcbworld-m1/test_agent_entry.py
++++ b/integrations/pcbworld-m1/test_agent_entry.py
+@@ -76,3 +76,33 @@
+         (self.root / "config.json").write_bytes(entry.encode(CONFIG | dict(provider="remote")))
+         with self.assertRaises(ValueError):
+             entry.solve(*self.args)
++
++    def test_chain_binds_frozen_request_and_audit(self):
++        chain = ["Top", "Core", "Exit"]
++        intent = dict(manualLayers=[16, 18], viaChain=chain)
++        config = CONFIG | intent
++        self.task.preparation.return_value.update(intent)
++        (self.root / "config.json").write_bytes(entry.encode(config))
++        host_digest = entry.digest(self.root / "host.json")
++        self.audit.update(intent, template="example", hostDigest=host_digest)
++        self.args[3].return_value["viaChain"] = chain
++        for invalid in (dict(manualLayers=[18, 16]), dict(viaChain=chain[::-1]), dict(viaLayer=16)):
++            (self.root / "config.json").write_bytes(entry.encode(config | invalid))
++            with self.assertRaises(ValueError):
++                entry.solve(*self.args)
++        (self.root / "config.json").write_bytes(entry.encode(config))
++        for key, bad in (("manualLayers", [18, 16]), ("viaChain", chain[::-1])):
++            original = self.audit[key]
++            self.audit[key] = bad
++            with self.assertRaises(ValueError):
++                entry.solve(*self.args)
++            self.audit[key] = original
++        self.args[3].return_value["viaChain"] = chain[::-1]
++        with self.assertRaises(ValueError):
++            entry.solve(*self.args)
++        self.args[3].return_value["viaChain"] = chain
++        result = entry.solve(*self.args)
++        self.assertEqual(result["manualLayers"], intent["manualLayers"])
++        self.assertEqual(result["viaChain"], chain)
++        self.assertEqual(result["config"], config)
++        self.assertEqual(self.args[3].call_args.kwargs, dict(prepared=self.args[2].return_value, via_chain=chain))
+--- a/integrations/pcbworld-m1/test_agent_multilayer.py
++++ b/integrations/pcbworld-m1/test_agent_multilayer.py
+@@ -147,3 +147,114 @@
+         base["rules"]["config"]["Physics"]["Via Size"]["viaSize"]["form"]["viaInnerdiameterDefault"] = .3
+         with self.assertRaisesRegex(ValueError, "getter mismatch"):
+             evaluate(base, after, None, req, plan)
++
++    def test_explicit_manual_chain_and_plan(self):
++        from copy import deepcopy
++        from test_user_verify import blind_board
++        from user_verify import verify_chain_plan
++
++        self.base, _, _ = blind_board()
++        for layer in self.base["layers"]:
++            layer.update(locked=False, layerStatus=1)
++        prefix, body = self.base["source"].rsplit("||", 1)
++        rule = json.loads(body)
++        rule["ruleContext"]["blinds"]["content"].append(
++            dict(name="Exit", staLayerId=18, endLayerId=2, viaSizeRule="viaSize"))
++        self.base["source"] = prefix + "||" + json.dumps(rule)
++        self.base["rules"]["config"]["Physics"]["Blind/Buried Via"]["blindVia"]["table"].append(
++            dict(name="Exit", startLayer=18, endLayer=2, viaSizeRule="viaSize", used=False))
++        self.source = self.base["source"]
++        self.allow([1, 2, 12])
++        chain = ["Top", "Core", "Exit"]
++        layers = [16, 18]
++        stack = agent_stack(self.base)
++        self.assertEqual(agent_layers(self.base, stack), {1, 2})
++        self.assertEqual(agent_layers(self.base, stack, manual_layers=layers), {1, 16, 18, 2})
++        req = dict(engine="pcbrouteagent", pcb="custom-board", agent=dict(config=agent_evidence.CONFIG, bundled=True),
++                   run="new", nets=["DATA+"], board="board", files={"board": agent_evidence.digest(b"src")},
++                   manualLayers=layers, viaChain=chain)
++        job = agent_evidence.inputs(req, self.base, b"src")
++        for key in ("request.json", "config.json"):
++            frozen = json.loads(job[key])
++            self.assertEqual(frozen["manualLayers"], layers)
++            self.assertEqual(frozen["viaChain"], chain)
++        self.assertEqual(json.loads(job["host.json"]), self.base)
++        for invalid in (dict(manualLayers=[16, 16]), dict(manualLayers=[18, 16]),
++                        dict(manualLayers=[16, True]), dict(viaChain=chain[::-1]), dict(viaChain=chain[:2]),
++                        dict(viaLayer=16), dict(manualLayer=16), dict(blindRule="Top"),
++                        dict(agent=dict(config=agent_evidence.CONFIG, bundled=False))):
++            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
++                agent_evidence.inputs(dict(req, **invalid), self.base, b"src")
++        plan = dict(unit="mil", lines=[
++            dict(net="DATA+", layer=layer, width=5, x1=x, y1=0, x2=x+10, y2=0)
++            for x, layer in enumerate((1, 16, 18, 2), start=0)], vias=[
++            dict(net="DATA+", blindRule=name, layers=span, x=x, y=0, diameter=4, drill=2)
++            for x, name, span in zip((10, 20, 30), chain, ([1, 16], [16, 18], [18, 2]))])
++        for i, row in enumerate(plan["lines"]):
++            row.update(x1=i*10, x2=(i+1)*10)
++        verify_chain_plan(self.base, stack, plan, layers, chain)
++        for mutate in (
++            lambda p: p["vias"][1].update(x=10),
++            lambda p: p["vias"][1].update(layers=[16, 17]),
++            lambda p: p["vias"][1].update(blindRule="Top"),
++            lambda p: p["lines"][1].update(x2=15),
++            lambda p: p["lines"][2].update(layer=15),
++            lambda p: p["lines"].append(dict(p["lines"][1], x1=100, x2=110)),
++        ):
++            invalid = deepcopy(plan)
++            mutate(invalid)
++            with self.assertRaises(ValueError):
++                verify_chain_plan(self.base, stack, invalid, layers, chain)
++        self.base["layers"] = [dict(row, locked=True) if row["id"] == 18 else row for row in self.base["layers"]]
++        with self.assertRaises(ValueError):
++            agent_evidence.inputs(req, self.base, b"src")
++
++    def test_agent_raw_gap_requires_serialized_geometry_and_clean_refresh(self):
++        from copy import deepcopy
++        from project_route import evaluate, verify_refresh, verify_reload_candidate
++        from test_user_verify import blind_board
++
++        base, after, plan = blind_board()
++        # These two trace segments are merged by the fixture. Bind one exact
++        # Agent addition, with the write getter more precise than its source.
++        plan["lines"] = [dict(plan["lines"][0], x2=10, x1=.00002)]
++        plan["vias"][0]["x"] = .00002
++        after["state"]["Line"][0]["StartX"] = .00002
++        after["state"]["Via"][0]["X"] = .00002
++        base["rats"].update(items=base["rats"]["items"][:1], total=1)
++        after["rats"].update(items=[], total=0)
++        clean = deepcopy(after)
++        clean["state"]["Line"][0]["StartX"] = 0
++        clean["state"]["Via"][0]["X"] = 0
++        gap = dict(primitiveId="gap", net="DATA+", startId="trace", endId="via0",
++                   start=dict(x=.00002, y=0), end=dict(x=.00002, y=0), length=0, locked=False)
++        after["rats"].update(items=[gap], total=1)
++        leaves = [dict(visible=True, errorType="Connection Error", errorObjType=kind, ruleName="Common",
++                       net="DATA+", obj1=dict(typeName=kind), objs=[pid], explanation=dict(str="gap", param={}),
++                       globalIndex="error-" + pid, parentId="DRCTab|_|Errors|_|Connection Error|_|DATA+")
++                  for pid, kind in (("trace", "Track"), ("via0", "Via"))]
++        group = dict(name="DATA+", count=2, visible=True, list=leaves)
++        after["drc"] = [dict(name="Connection Error", count=2, visible=True, list=[group])]
++        req = dict(engine="pcbrouteagent", nets=["DATA+"])
++        with self.assertRaises(ValueError):
++            evaluate(base, after, None, req, plan)
++        verify_reload_candidate(base, after, req, plan)
++        verify_refresh(base, after, clean, req, plan)
++        self.assertTrue(evaluate(base, after, deepcopy(clean), req, plan, refreshed=clean)["reopened"])
++        self.assertEqual(after["state"]["Line"][0]["StartX"], .00002)
++        for mutate in (
++            lambda d: d["rats"]["items"][0].update(end=dict(x=1, y=0), length=1),
++            lambda d: d["rats"]["items"][0].update(start=dict(x=0, y=0), end=dict(x=0, y=0)),
++            lambda d: d["drc"][0]["list"][0]["list"][0].update(objs=["original"]),
++            lambda d: d["state"]["Via"][0].update(X=0),
++            lambda d: d["state"]["Via"][0].update(Diameter=4.001),
++            lambda d: d.update(drc=[]),
++        ):
++            invalid = deepcopy(after)
++            mutate(invalid)
++            with self.assertRaises(ValueError):
++                verify_reload_candidate(base, invalid, req, plan)
++        with self.assertRaises(ValueError):
++            verify_refresh(base, after, after, req, plan)
++        with self.assertRaises(ValueError):
++            evaluate(base, after, after, req, plan, refreshed=clean)
+--- a/src/commands/projectRoute.ts
++++ b/src/commands/projectRoute.ts
+@@ -18,6 +18,27 @@
+       (process.platform === "win32" ? /^[A-Za-z]:[\\/]/u.test(value) : /^\/(?!\/)/u.test(value)),
+   );
+ const revision = z.string().regex(/^[a-f0-9]{64}$/u);
++const innerLayer = z.int().min(15).max(46);
++const viaRule = z
++  .string()
++  .min(1)
++  .refine((name) => name === name.trim() && !/[\p{C}\p{Z}]/u.test(name.replaceAll(" ", "")))
++  .refine((name) => !name.startsWith("-"));
++const agentIntent = {
++  viaLayer: innerLayer.optional().describe("必须实际布线的内层铜层 ID，沿用工程自动布线层"),
++  manualLayer: innerLayer.optional().describe("明确授权一个可写内层铜层 ID"),
++  blindRule: viaRule.optional().describe("单内层路径的具名盲孔规则"),
++  manualLayers: z
++    .tuple([innerLayer, innerLayer])
++    .refine(([entry, exit]) => entry !== exit)
++    .optional()
++    .describe("按路径顺序明确授权两个不同的可写内层铜层 ID，与单内层参数互斥"),
++  viaChain: z
++    .tuple([viaRule, viaRule, viaRule])
++    .refine((names) => new Set(names).size === names.length)
++    .optional()
++    .describe("按路径顺序指定入口盲孔、埋孔、出口盲孔规则，与 manualLayers 同时提供"),
++};
+ const liveFields = {
+   project: local.refine((p) => p.endsWith(".eprj3")).describe("源文件夹工程的 .eprj3 索引绝对路径"),
+   root: local.describe("工程目录之外的私有输出目录绝对路径"),
+@@ -41,7 +62,8 @@
+     .describe("二阶五段叠孔，仅生成待复核副本，保留编辑器孔距报错"),
+   engine: z
+     .enum(["native", "fastroute", "pcbrouteagent"])
+-    .describe("立创原生、FastRoute 或 PCBRouteAgent（双层单网）"),
++    .describe("立创原生、FastRoute 或 PCBRouteAgent（2 至 12 偶数铜层单网）"),
++  ...agentIntent,
+ };
+ const confirmation = {
+   revision: revision.optional().describe("预检返回的单次版本摘要，确认时必填"),
+@@ -59,7 +81,18 @@
+   .refine(
+     ({ engine, nets, stacked }) =>
+       engine !== "pcbrouteagent" || (nets.length === 1 && !/^\p{Nd}+$/u.test(nets[0]!) && !stacked),
+-  );
++  )
++  .refine(({ engine, viaLayer, manualLayer, blindRule, manualLayers, viaChain }) => {
++    const single = viaLayer !== undefined || manualLayer !== undefined || blindRule !== undefined;
++    const chain = manualLayers !== undefined || viaChain !== undefined;
++    if (!single && !chain) return true;
++    if (engine !== "pcbrouteagent") return false;
++    if (chain) return !single && manualLayers !== undefined && viaChain !== undefined;
++    return (
++      (viaLayer === undefined || manualLayer === undefined || viaLayer === manualLayer) &&
++      (blindRule === undefined || viaLayer !== undefined || manualLayer !== undefined)
++    );
++  });
+ const staggeredFrom = local
+   .refine((p) => /^project-[a-f0-9]{32}$/u.test(path.basename(p)))
+   .describe("已有同轴叠孔待复核运行目录的绝对路径。仅与 root 和确认参数合用，生成独立错孔副本");
+@@ -255,6 +288,12 @@
+             "请设置 LCEDA_ROUTING_AGENT_PYTHON 和 LCEDA_ROUTING_AGENT_ENTRY 绝对路径。",
+           );
+         args.push("--agent-python", interpreter.data, "--agent-entry", entry.data);
++        if (req.viaLayer !== undefined) args.push("--via-layer", String(req.viaLayer));
++        if (req.manualLayer !== undefined) args.push("--manual-layer", String(req.manualLayer));
++        if (req.blindRule !== undefined) args.push("--blind-rule", req.blindRule);
++        if (req.manualLayers !== undefined)
++          args.push("--manual-layers", ...req.manualLayers.map(String));
++        if (req.viaChain !== undefined) args.push("--via-chain", ...req.viaChain);
+       }
+     }
+     if (req.confirm === true && req.revision) args.push("--revision", req.revision, "--confirm");
+@@ -285,21 +324,39 @@
+     return 2;
+   };
+   const input: Record<string, unknown> = Object.create(null);
++  const kebabFlags: Record<string, string> = {
++    "--staggered-from": "staggeredFrom",
++    "--via-layer": "viaLayer",
++    "--manual-layer": "manualLayer",
++    "--blind-rule": "blindRule",
++    "--manual-layers": "manualLayers",
++    "--via-chain": "viaChain",
++  };
+   for (let i = 0; i < args.length; i++) {
+     const flag = args[i];
+-    const key = flag === "--staggered-from" ? "staggeredFrom" : flag.slice(2);
++    const key = kebabFlags[flag] ?? flag.slice(2);
+     if (
+       !flag.startsWith("--") ||
+-      flag === "--staggeredFrom" ||
++      Object.values(kebabFlags).includes(flag.slice(2)) ||
+       !Object.hasOwn(projectRouteFields, key) ||
+       Object.hasOwn(input, key)
+     )
+       return invalid();
+     if (key === "confirm" || key === "stacked") input[key] = true;
+     else {
+-      const value = args[++i];
+-      if (!value || value.startsWith("--")) return invalid();
+-      input[key] = key === "nets" ? value.split(",") : value;
++      const count = key === "manualLayers" ? 2 : key === "viaChain" ? 3 : 1;
++      const values = args.slice(i + 1, i + 1 + count);
++      if (values.length !== count || values.some((value) => !value || value.startsWith("--")))
++        return invalid();
++      i += count;
++      if (key === "manualLayer" || key === "viaLayer" || key === "manualLayers") {
++        if (values.some((value) => !/^[1-9][0-9]?$/u.test(value))) return invalid();
++        const layers = values.map(Number);
++        input[key] = key === "manualLayers" ? layers : layers[0];
++      } else {
++        input[key] =
++          key === "nets" ? values[0].split(",") : key === "viaChain" ? values : values[0];
++      }
+     }
+   }
+   const parsed = projectRouteInput.safeParse(input);
+--- a/src/commands/m1.ts
++++ b/src/commands/m1.ts
+@@ -9,13 +9,16 @@
+ const help = `PCB 副本自动布线验收
+   lceda-connect routing project --project FILE.eprj3 --root DIR --pcb UUID --nets A[,B] --engine native|fastroute|pcbrouteagent
+     [--stacked] [--revision SHA256 --confirm]
++    [--via-layer ID | --manual-layer ID] [--blind-rule NAME]
++    [--manual-layers ENTRY_ID EXIT_ID --via-chain ENTRY_RULE BURIED_RULE EXIT_RULE]
+   lceda-connect routing project --staggered-from STACK_RUN_DIR --root DIR [--revision SHA256 --confirm]
+   lceda-connect routing project --recover RUN_DIR
+ project 默认离线预检并生成清单。确认后仅对新副本布线、DRC、保存并重开。结果未知时只用 --recover 核查。
+ --stacked 在预检和确认时都需指定，仅用于 8 至 16 层偶数层板的二阶叠孔试布。保留编辑器孔距报错，待人工复核。
+ --staggered-from 指向同轴叠孔待复核运行目录，沿用原布线结果生成独立错孔副本。保持孔距规则启用，重开后零飞线、零 DRC 才通过。
+ 请配置 LCEDA_PRO_EXE、LCEDA_ROUTING_COLLECTOR，使用 FastRoute 还需配置 LCEDA_ROUTING_SOLVER。
+-pcbrouteagent 仅限双层单网、直线与普通通孔，需配置 LCEDA_ROUTING_AGENT_PYTHON 和 LCEDA_ROUTING_AGENT_ENTRY。
++pcbrouteagent 支持 2 至 12 偶数铜层单网，需配置 LCEDA_ROUTING_AGENT_PYTHON 和 LCEDA_ROUTING_AGENT_ENTRY。
++内层及具名盲埋孔参数仅限 pcbrouteagent，在预检与确认时均需提供。单内层与双内层参数不能混用。
+
+ PCBWorld 的 Blink 固定样例（copper-route）
+   lceda-connect routing prepare --root DIR    离线生成五文件模板，拒绝覆盖
+--- a/src/eda/mcpTools.ts
++++ b/src/eda/mcpTools.ts
+@@ -352,7 +352,8 @@
+   description:
+     "对本地 .eprj3 工程的新副本按网络自动布线。先传 project、root、pcb、nets 和 engine 离线预检并生成清单。" +
+     "仅在用户明确授权该工程、网络和引擎后，附上预检 revision 和 confirm=true，在新副本执行布线、DRC、保存和重开。" +
+-    "pcbrouteagent 仅限双层板上的单个网络，只支持直线和普通通孔，不能与 stacked 合用。" +
++    "pcbrouteagent 支持 2 至 12 偶数铜层单网。viaLayer 指定自动布线层，manualLayer 显式授权单内层，可附带 blindRule。" +
++    "manualLayers 和 viaChain 同时指定双内层与入口盲孔、埋孔、出口盲孔规则。双内层参数要求随包 Agent 入口，与单内层参数互斥。所有内层参数均须在预检和确认一致提供，不能与 stacked 合用。" +
+     "stacked=true 将新增通孔拆为五段同轴叠孔，保留编辑器孔距报错，结果必须人工复核。" +
+     "改用错孔时，只传已有同轴叠孔待复核运行目录 staggeredFrom 和输出目录 root 预检，授权后再附 revision 和 confirm=true。生成独立副本，保持孔距规则启用，重开后零飞线、零 DRC 才通过。" +
+     "原工程不写入。结果未知时只传 recover 核查，禁止重试。程序和求解器路径由服务端配置。",
+--- a/tests/project-route.test.ts
++++ b/tests/project-route.test.ts
+@@ -432,3 +432,121 @@
+   }
+   expect(exec).not.toHaveBeenCalled();
+ });
++
++test.each(["CLI", "MCP"])("%s Agent 内层与三孔授权在预检和确认中完整传参", async (mode) => {
++  const routes = [
++    {
++      intent: { viaLayer: 15 },
++      options: ["--via-layer", "15"],
++    },
++    {
++      intent: { manualLayer: 18, blindRule: "TopInner4" },
++      options: ["--manual-layer", "18", "--blind-rule", "TopInner4"],
++    },
++    {
++      intent: { viaLayer: 16, manualLayer: 16 },
++      options: ["--via-layer", "16", "--manual-layer", "16"],
++    },
++    {
++      intent: {
++        manualLayers: [15, 18],
++        viaChain: ["TopInner1", "Inner1Inner4", "TopInner4"],
++      },
++      options: [
++        "--manual-layers",
++        "15",
++        "18",
++        "--via-chain",
++        "TopInner1",
++        "Inner1Inner4",
++        "TopInner4",
++      ],
++    },
++  ];
++  for (const { intent, options } of routes) {
++    reply({ ...preview, engine: agent.engine, nets: agent.nets });
++    if (mode === "CLI")
++      expect(await runM1Command([...agentArgs, ...options], createMemoryIo(), agentEnv)).toBe(0);
++    else await edaRouteProjectTool.run({ ...agent, ...intent }, { env: agentEnv, cfg });
++    const previewArgs = exec.mock.lastCall![1];
++    expect(previewArgs.slice(-options.length)).toEqual(options);
++    reply({ ...success, engine: agent.engine, nets: agent.nets });
++    if (mode === "CLI")
++      expect(
++        await runM1Command(
++          [...agentArgs, ...options, "--revision", preview.revision, "--confirm"],
++          createMemoryIo(),
++          agentEnv,
++        ),
++      ).toBe(0);
++    else
++      await edaRouteProjectTool.run(
++        { ...agent, ...intent, revision: preview.revision, confirm: true },
++        { env: agentEnv, cfg },
++      );
++    expect(exec.mock.lastCall![1]).toEqual([
++      ...previewArgs,
++      "--revision",
++      preview.revision,
++      "--confirm",
++    ]);
++  }
++  expect(exec).toHaveBeenCalledTimes(2 * routes.length);
++});
++
++test("Agent 内层选项拒绝冲突、遗漏、非法层号及命令选项注入", async () => {
++  const chain = ["TopInner1", "Inner1Inner4", "TopInner4"];
++  for (const extra of [
++    { viaLayer: 0 },
++    { viaLayer: 14 },
++    { viaLayer: 47 },
++    { manualLayer: 15.5 },
++    { manualLayer: "15" },
++    { manualLayer: 18, viaLayer: 15 },
++    { blindRule: chain[0] },
++    { blindRule: " ", manualLayer: 15 },
++    { manualLayers: [15, 18] },
++    { viaChain: chain },
++    { manualLayers: [15, 15], viaChain: chain },
++    { manualLayers: [15, 18, 20], viaChain: chain },
++    { manualLayers: [15, 18], viaChain: [chain[0], chain[1]] },
++    { manualLayers: [15, 18], viaChain: [chain[0], chain[1], chain[0]] },
++    { manualLayers: [15, 18], viaChain: [chain[0], "--confirm", chain[2]] },
++    { manualLayers: [15, 18], viaChain: chain, viaLayer: 15 },
++    { manualLayers: [15, 18], viaChain: chain, manualLayer: 15 },
++    { manualLayers: [15, 18], viaChain: chain, blindRule: chain[0] },
++    { engine: "native", viaLayer: 15 },
++    { engine: "fastroute", manualLayers: [15, 18], viaChain: chain },
++  ]) {
++    await expect(
++      edaRouteProjectTool.run({ ...agent, ...extra }, { env: agentEnv, cfg }),
++    ).rejects.toMatchObject({ code: "INVALID_ROUTING_REQUEST" });
++  }
++  for (const options of [
++    ["--via-layer", "invalid"],
++    ["--via-layer", "15.5"],
++    ["--manual-layer", "47"],
++    ["--manual-layer", "16", "--via-layer", "15"],
++    ["--manual-layer", "16", "--manual-layer", "16"],
++    ["--blind-rule", "TopInner1"],
++    ["--manual-layers", "15"],
++    ["--manual-layers", "15", "18"],
++    ["--via-chain", ...chain],
++    ["--manual-layers", "15", "15", "--via-chain", ...chain],
++    ["--manual-layers", "15", "18", "20", "--via-chain", ...chain],
++    ["--manual-layers", "15", "18", "--via-chain", ...chain.slice(0, 2)],
++    ["--manual-layers", "15", "18", "--via-chain", ...chain, "--manual-layer", "16"],
++    ["--manual-layers", "15", "18", "--via-chain", chain[0], "--confirm", chain[2]],
++  ]) {
++    expect(await runM1Command([...agentArgs, ...options], createMemoryIo(), agentEnv)).toBe(2);
++  }
++  expect(await runM1Command([...argv, "--manual-layer", "15"], createMemoryIo(), env)).toBe(2);
++  expect(
++    await runM1Command(
++      ["project", "--recover", input.root, "--via-layer", "15"],
++      createMemoryIo(),
++      env,
++    ),
++  ).toBe(2);
++  expect(exec).not.toHaveBeenCalled();
++});
+--- a/package.json
++++ b/package.json
+@@ -48,6 +48,7 @@
+     "integrations/pcbworld-m1/agent_geometry.py",
+     "integrations/pcbworld-m1/agent_snapshot.py",
+     "integrations/pcbworld-m1/agent_solver.py",
++    "integrations/pcbworld-m1/agent_zones.py",
+     "integrations/pcbworld-m1/apply128.py",
+     "integrations/pcbworld-m1/project_route.py",
+     "integrations/pcbworld-m1/project_editor.py",
+@@ -63,6 +64,7 @@
+     "integrations/pcbworld-m1/write128.py",
+     "integrations/pcbworld-m1/prepare.py",
+     "integrations/pcbworld-m1/preview.py",
++    "integrations/pcbworld-m1/probes.py",
+     "integrations/pcbworld-m1/doctor.py",
+     "integrations/pcbworld-m1/routing_page.py",
+     "integrations/pcbworld-m1/stack_partition.py",
+--- a/docs/m1.md
++++ b/docs/m1.md
+@@ -20,14 +20,14 @@
+
+ - `native` 调用立创的 `autoRouting`，指定 RoutingNets 并保留已有铜。按物理层序传入已启用且未锁定的信号层，不在平面层上新增走线。原生求解器内部超时可达 15 分钟。
+ - `fastroute` 从真实 PCB 导出 DSN，核对网络、规则及已有铜，求解整板后仅写入选中网络的新增图元。支持双层和多层矩形板，要求所有启用的铜层均为未锁定的信号层，使用 mil 坐标。DSN 上限 96 KiB、SES 上限 256 KiB，新增线段和过孔各不超过 1024 个。未布通、违规、无法识别的规则或不支持的铜形状会中止操作。
+-- `pcbrouteagent` 为实验性本机接口，仅支持双层板上的单个有飞线的网络，两层均须可写，已有铜中不能有圆弧。新增直线和普通通孔各最多 1024 个。不支持叠孔、盲埋孔或远程模型。已在 Linux 4.1.128 上完成双层单网[真实客户端写入与重开验收](reports/2026-12-21-pcbrouteagent.md)。
++- `pcbrouteagent` 为实验性本机接口，支持 2 至 12 偶数铜层板上的单个有飞线的网络，已有铜中不能有圆弧。支持指定可写信号内层、具名盲埋孔。新增直线和过孔各最多 1024 个。叠孔和远程模型仍不支持。已在 Linux 4.1.128 上完成双层单网[真实客户端写入与重开验收](reports/2026-12-21-pcbrouteagent.md)。
+ - 三种引擎都要求本地文件夹中只有一个 `.eprj3` 索引，复制索引和 `pcb`、`sch`、`panel` 下的设计文件。附件及其他目录不复制。链接、压缩工程和远程工程不能直接使用。单个 PCB 容器上限 8 MiB，每类图元最多 8192 个。每个选中网络都须有待连接的飞线，网络名不得为空、重复或含逗号。
+
+ ## PCBRouteAgent 本机接口 v1
+
+ 控制器、Agent 和专业版应运行在同一操作系统上。控制器使用上表固定版本的采集器。随包提供 `integrations/pcbworld-m1/agent_entry.py`。Agent 环境须能在隔离模式下导入 PCBRouteAgent 的 `route_agent.integrations.lceda.request` 和 `runner`，并使用带 `prepare_board`、`extract_delta` 的 PCBWorld-LCEDA 及配套的 IPC 引擎。普通 `route_agent.cli.pipeline bench` 命令无法直接用作入口。请仅配置可信代码，独立进程与控制器使用相同的系统用户权限。解释器及脚本由 CLI 或 MCP 服务启动环境指定，工具参数不能覆盖。
+
+-纯数字网名会被拒绝。随包入口要求可完整对账的线宽、间距与通孔规则。带规则模板的工程还需 PCBWorld-LCEDA 支持从原始宿主采样核对生效的模板与间距矩阵。遇到无法对账的规则、规则回退或未建模障碍会中止。写前复核只接受默认规则范围内的直线和普通通孔。含铺铜、区域、铜弧、铜层填充或铜层折线的基线会被拒绝。焊盘限顶层、底层或多层的矩形、椭圆或长圆形，旋转角度须为 90 度的整数倍。异网焊盘按外接矩形保守检查，擦角的走线也可能被拒绝。连通性及规则对账由入口声明，最终以宿主重开后的飞线和 DRC 复核为准。
++纯数字网名会被拒绝。随包入口要求可完整对账的线宽、间距与过孔规则。带规则模板的工程还需 PCBWorld-LCEDA 支持从原始宿主采样核对生效的模板与间距矩阵。遇到无法对账的规则、规则回退或未建模障碍会中止。写前复核只接受默认规则范围内的新增直线和过孔。随包入口可保护经过完整对账的冻结铜区。含未支持的区域、铜弧或其他铜层图形的基线会被拒绝。焊盘限顶层、底层或多层的矩形、椭圆或长圆形，旋转角度须为 90 度的整数倍。异网焊盘按外接矩形保守检查，擦角的走线也可能被拒绝。连通性及规则对账由入口声明，最终以宿主重开后的飞线和 DRC 复核为准。
+
+ 恢复使用原运行目录中的冻结输入、前后线孔清单、规则文件、计划、宿主回执和工程副本。它不会重新求解、写入或补保存。成功摘要用 `netlistErrorsBefore`、`netlistErrorsAfter` 单列网表错误数，用 `importChangesBefore`、`importChangesAfter` 记录 Import Changes 数量。保留完整目录，摘要可检测文件变化，不能证明材料来自可信的第三方。
+
+@@ -44,15 +44,24 @@
+ lceda-connect routing project --recover /private/routes/project-RUN_ID
+ ```
+
++多层单网布线可通过 `--via-layer ID` 指定已获自动布线许可的内层，或通过 `--manual-layer ID` 显式授权一个可写内层。可配合 `--blind-rule NAME` 指定单内层具名孔规则。两者如同时提供，层 ID 须相同。使用随包 Agent 入口时，还可同时指定 `--manual-layers ENTRY_ID EXIT_ID --via-chain ENTRY_RULE BURIED_RULE EXIT_RULE`，按路径顺序授权两个内层及三条具名规则，两个内层必须不同。双内层与单内层参数互斥，预检和确认时传入相同参数。MCP 对应字段为 `viaLayer`、`manualLayer`、`blindRule`、`manualLayers`、`viaChain`，最后两项分别为两个层 ID 和三个规则名称的数组。
++
++```sh
++lceda-connect routing project --project /design/amp/amp.eprj3 --root /private/routes --pcb PCB_UUID --nets SDA --engine pcbrouteagent --manual-layers 15 18 --via-chain TopInner1 Inner1Inner4 TopInner4
++lceda-connect routing project --project /design/amp/amp.eprj3 --root /private/routes --pcb PCB_UUID --nets SDA --engine pcbrouteagent --manual-layers 15 18 --via-chain TopInner1 Inner1Inner4 TopInner4 --revision REVISION --confirm
++```
++
++规则名称由工程提供。盲埋孔新写入如果产生新孔处的零长度飞线，控制器仅在副本已经自动落盘且证据吻合时允许诊断重开。诊断刷新和独立重开均须达到零飞线、零 DRC。
++
+ MCP 工具 `eda_route_project` 的预检参数可用 `{"project":"/design/amp/amp.eprj3","root":"/private/routes","pcb":"PCB_UUID","nets":["SDA"],"engine":"pcbrouteagent"}`。确认时加上 `revision` 和 `confirm: true`。恢复只传 `{"recover":"/private/routes/project-RUN_ID"}`，无需 Agent 环境或编辑器。
+
+ 控制器在运行目录下的 `agent/` 子目录中启动 `PYTHON -I ENTRY --request request.json --result result.json`，默认超时 120 秒。入口依赖须能在 Python 隔离模式下导入。预检绑定解释器与入口文件的路径及内容摘要，依赖包版本由本机环境管理。任务目录中的文件均含设计或验证数据，请整体保留。
+
+-- `request.json` 包含 `schemaVersion=1`、`runId`、`boardUuid`、`nets`、`sourceDigest` 以及两个相对路径 `sourcePath=source.epcb2`、`snapshotPath=snapshot.json`。摘要按文件原始字节计算 SHA-256。原始宿主采样另存为 `host.json`，`snapshot.json` 为转换器所需的 mil 快照。独立的 `config.json` 内容为 `{"engine":"kicad","provider":"none","shoveFallback":false,"ripupCap":0,"angleRepair":false,"finalCleanup":false}`。
+-- 成功时进程以 0 退出，`result.json` 不超过 2 MiB，回显请求前五项，另附 `snapshotDigest`、`config`、 `status="planned"`、`plan` 和 `evidence`。未成功时使用 `status="rejected"` 并说明原因，不得附带计划。控制器对非成功结果停止写入。
++- `request.json` 包含 `schemaVersion=1`、`runId`、`boardUuid`、`nets`、`sourceDigest` 以及两个相对路径 `sourcePath=source.epcb2`、`snapshotPath=snapshot.json`。摘要按文件原始字节计算 SHA-256。原始宿主采样另存为 `host.json`，`snapshot.json` 为转换器所需的 mil 快照。未指定内层时，独立的 `config.json` 内容为 `{"engine":"kicad","provider":"none","shoveFallback":false,"ripupCap":0,"angleRepair":false,"finalCleanup":false}`。单内层授权在请求和配置中绑定 `manualLayer`，双内层授权在两者中同时绑定 `manualLayers` 和 `viaChain`。
++- 成功时进程以 0 退出，`result.json` 不超过 2 MiB，回显任务身份和已提供的显式内层授权字段，另附 `snapshotDigest`、`config`、 `status="planned"`、`plan` 和 `evidence`。未成功时使用 `status="rejected"` 并说明原因，不得附带计划。控制器对非成功结果停止写入。
+ - `evidence` 含非空构建标识 `build`，以及均为 `true` 的 `connected`、`noNewDrc`、`reconciled`。`evidence.files` 将 `before.json`、`after.json`、`rules.kicad_pro` 三个文件名分别映射到其 SHA-256 小写十六进制摘要。各文件不超过 16 MiB，规则文件须为非空 JSON 对象。
+ - 随包入口会在 `conversion/baseline` 和 `routing` 保留实际 KiCad 工作板及规则，离线恢复会根据 `delta.json`、`routing/offline.json` 重验文件摘要、构建身份、目标连通和 DRC 差异。
+-- 前后线孔清单均为全量、归一化后的铜线和通孔数据，格式与增量 `plan` 相同。控制器独立复算增量，再核验计划与宿主状态。以下示例只展示格式。最终成功仍需宿主副本独立重开并通过验收。
++- 前后线孔清单均为全量、归一化后的铜线和过孔数据，格式与增量 `plan` 相同。控制器独立复算增量，再核验计划与宿主状态。以下示例只展示格式。最终成功仍需宿主副本独立重开并通过验收。
+
+ ```json
+ {
