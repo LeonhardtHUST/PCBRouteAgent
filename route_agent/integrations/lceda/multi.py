@@ -7,7 +7,8 @@ import math
 import os
 from collections import Counter
 from contextlib import closing
-from itertools import islice
+from heapq import nsmallest
+from itertools import chain, islice, product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -16,6 +17,12 @@ from .chain import check_chain, check_pad_order
 # Limit attempts as well as successful commits for a finite, reproducible run.
 _MAX_EDGES = 128
 _MAX_ATTEMPTS = 256
+# Alternate anchors are drawn from the two native copper connectivity
+# clusters of a ratline, never from guesses about the deleted route.
+_MAX_CLUSTER_EDGES = 4
+_MAX_CLUSTER_ANCHORS = 64
+_MAX_CLUSTER_PAIRS = 32
+_MAX_CLUSTER_PROPOSALS = 96
 # LCEDA 4.1.128 discarded newly created segments of 0.003–0.066 mil in
 # actual write/readback. Keep this conservative writeability floor specific
 # to the LCEDA workboard path. Never apply it to copper in the input board.
@@ -168,7 +175,7 @@ def _landing_options(a, b, path, rules):
     return tuple(dict.fromkeys(candidates))
 
 
-def _route_edge(engine, code, a, path, landings):
+def _route_edge(engine, code, a, path, landings, destination=None):
     from pcb_world.core import action
 
     x, y = a["x"], a["y"]
@@ -178,7 +185,12 @@ def _route_edge(engine, code, a, path, landings):
                 or engine.get_current_net_code() != code):
             raise RouteRejected("could not start on the exact target anchor")
         if index == len(path) - 1:
-            ok, _ = action.finish(engine, routing_mode=2)
+            if destination is None:
+                ok, _ = action.finish(engine, routing_mode=2)
+            else:
+                # On a net with existing branches, PNS's automatic Finish
+                # can choose an anchor already in the starting copper group.
+                ok, _ = action.make_line(engine, destination["x"], destination["y"], routing_mode=2)
         else:
             before = Counter(_via_key(via) for via in engine.get_vias())
             ok, _ = action.make_via(engine, *landings[index], routing_mode=2)
@@ -284,6 +296,140 @@ def _proposals(engine, geometry, code, edges, *, manual, already_used):
                     yield start, finish, path, landings
 
 
+def _point_key(x, y, layer):
+    return round(x * 1e6), round(y * 1e6), layer
+
+
+def _target_anchors(engine, code, layer_count):
+    """Index actual target-copper endpoints and pad/via centers on their layers."""
+    anchors = {}
+
+    def add(x, y, layer, width=0, height=0):
+        key = _point_key(x, y, layer)
+        anchor = anchors.setdefault(key, dict(x=key[0] / 1e6, y=key[1] / 1e6,
+                                               layer=layer, width=0, height=0))
+        anchor["width"] = max(anchor["width"], width)
+        anchor["height"] = max(anchor["height"], height)
+
+    for track in engine.get_tracks():
+        if track.net_code == code:
+            layer = engine.layer_map.board_to_human(track.layer)
+            add(track.x1_mm, track.y1_mm, layer)
+            add(track.x2_mm, track.y2_mm, layer)
+    for via in engine.get_vias():
+        if via.net_code == code:
+            top = engine.layer_map.board_to_human(via.top_layer)
+            bottom = engine.layer_map.board_to_human(via.bottom_layer)
+            for layer in range(top, bottom + 1):
+                add(via.x_mm, via.y_mm, layer)
+    for pad in engine.get_pads():
+        if pad.net_code != code:
+            continue
+        layers = (range(1, layer_count + 1) if pad.pad_type == "thru_hole" else
+                  (engine.layer_map.board_to_human(pad.layer),))
+        for layer in layers:
+            add(pad.x_mm, pad.y_mm, layer, pad.width_mm, pad.height_mm)
+    return anchors
+
+
+def _ratline_cluster(engine, x, y, board_layer, allowed, anchors):
+    """Resolve the native cluster at a ratline point to proven target copper."""
+    try:
+        layers = (engine.layer_map.board_to_human(board_layer),)
+    except KeyError:
+        # KiCad uses -2 for an all-layer endpoint. A ratsnest point need not
+        # equal the pad center to the nanometre; use the engine's native
+        # point-in-copper lookup and its actual connected anchor coordinates.
+        if board_layer != -2:
+            return frozenset()
+        layers = allowed
+    cluster = frozenset()
+    for layer in layers:
+        points = engine.get_connected_points(x, y, layer)
+        observed = frozenset(_point_key(px, py, span) for px, py, span in points)
+        if not observed:
+            continue
+        if observed - anchors.keys() or (cluster and observed != cluster):
+            return frozenset()
+        cluster = observed
+    return cluster
+
+
+def _distance_squared(a, b):
+    return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
+
+
+def _cluster_proposals(engine, geometry, code, edges, *, manual, already_used):
+    ids = _layer_ids(geometry)
+    allowed = tuple(ids.index(i) + 1 for i in geometry["rules"]["routing_layers"])
+    preferred = ids.index(manual) + 1 if manual is not None else None
+    must_use = preferred is not None and not already_used
+    anchors = _target_anchors(engine, code, len(ids))
+    ordered = sorted((e for e in edges if e.net_code == code),
+                     key=lambda e: (math.hypot(e.x2_mm - e.x1_mm, e.y2_mm - e.y1_mm),
+                                    e.x1_mm, e.y1_mm, e.x2_mm, e.y2_mm),
+                     reverse=must_use)
+    for edge in ordered[:_MAX_CLUSTER_EDGES]:
+        left = _ratline_cluster(engine, edge.x1_mm, edge.y1_mm, edge.layer1, allowed, anchors)
+        right = _ratline_cluster(engine, edge.x2_mm, edge.y2_mm, edge.layer2, allowed, anchors)
+        if not left or not right or left & right:
+            continue
+        # Bound the Cartesian product even on a net spanning a large copper
+        # area. Keep preferred-layer anchors and those nearest the other end.
+        def nearest(cluster, x, y):
+            origin = _point_key(x, y, 0)
+            return nsmallest(_MAX_CLUSTER_ANCHORS, (p for p in cluster if p[2] in allowed),
+                             key=lambda p: (must_use and p[2] != preferred,
+                                            _distance_squared(p, origin), p))
+
+        a_points = nearest(left, edge.x2_mm, edge.y2_mm)
+        b_points = nearest(right, edge.x1_mm, edge.y1_mm)
+        pairs = nsmallest(_MAX_CLUSTER_PAIRS, product(a_points, b_points),
+                          key=lambda pair: (must_use and preferred not in (pair[0][2], pair[1][2]),
+                                            pair[0][2] != pair[1][2],
+                                            _distance_squared(*pair), pair))
+        # Try same-layer connections across all candidate pairs before
+        # consuming the search budget on vertical transitions.
+        for path_length in (1, 2, 3):
+            for left_key, right_key in pairs:
+                a, b = anchors[left_key], anchors[right_key]
+                for start, finish in ((a, b), (b, a)):
+                    for path in _paths(start, finish, allowed, preferred, must_use):
+                        if len(path) != path_length or (must_use and preferred not in path):
+                            continue
+                        for landings in _landing_options(start, finish, path, geometry["rules"]):
+                            yield start, finish, path, landings
+
+
+def _choice_key(a, b, path, landings):
+    return ((a["x"], a["y"], a["layer"]), (b["x"], b["y"], b["layer"]), path, landings)
+
+
+def _fallback_choices(board, project, geometry, code, names, connectivity, edges, existing,
+                      *, manual, already_used, budget):
+    """Only open the additional search after the existing choices are exhausted."""
+    if budget <= 0 or not any(edge.net_code == code for edge in edges):
+        return
+    from pcb_world.engine.kicad_engine import KiCadEngine
+
+    seen = {_choice_key(a, b, path, landings) for a, b, path, landings in existing}
+    choices = []
+    with closing(KiCadEngine.for_board_file(str(board), str(project))) as engine:
+        actual, current_edges = _connectivity(engine)
+        if engine.get_net_names() != names or actual != connectivity:
+            raise RouteRejected("connectivity changed before alternate-anchor search")
+        for a, b, path, landings in _cluster_proposals(engine, geometry, code, current_edges,
+                                                       manual=manual, already_used=already_used):
+            key = _choice_key(a, b, path, landings)
+            if key in seen:
+                continue
+            seen.add(key)
+            choices.append((a, b, path, landings, b))
+            if len(choices) >= min(budget, _MAX_CLUSTER_PROPOSALS):
+                break
+    yield from choices
+
+
 def _ordinary(board, project, geometry, route, stage):
     """Complete a multi-pad or previously routed net by bounded walkaround steps."""
     from pcb_world.engine.kicad_engine import KiCadEngine
@@ -311,7 +457,12 @@ def _ordinary(board, project, geometry, route, stage):
             proposals = list(islice(_proposals(engine, geometry, code, edges,
                                                manual=manual, already_used=used_manual),
                                      _MAX_ATTEMPTS - attempts + 1))
-        for a, b, path, landings in proposals:
+        choices = [(a, b, path, landings, None) for a, b, path, landings in proposals]
+        choices.extend((a, b, path, landings, b) for a, b, path, landings in proposals)
+        fallback = _fallback_choices(current, project, geometry, code, names, connectivity,
+                                     edges, proposals, manual=manual, already_used=used_manual,
+                                     budget=_MAX_ATTEMPTS - attempts - len(choices))
+        for a, b, path, landings, destination in chain(choices, fallback):
             attempts += 1
             if attempts > _MAX_ATTEMPTS:
                 raise RouteRejected(f"attempt limit exceeded for {target}")
@@ -329,7 +480,7 @@ def _ordinary(board, project, geometry, route, stage):
                 copper = _payload(engine, geometry)
                 existing_tracks = list(engine.get_tracks())
                 try:
-                    transitions = _route_edge(engine, code, a, path, landings)
+                    transitions = _route_edge(engine, code, a, path, landings, destination)
                     _remove_unwritable_lines(engine, existing_tracks, code)
                     after, _ = _connectivity(engine)
                     _safe_progress(before, after, target)

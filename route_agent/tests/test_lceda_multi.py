@@ -35,6 +35,94 @@ class MultiProgressTests(unittest.TestCase):
         self.assertEqual(multi._paths(a, b, (1, 3, 4), 3, True), expected)
         self.assertEqual(multi._paths(a, b, (1, 3, 4), 3, False), (expected[1], expected[0], expected[2]))
 
+    def test_cluster_alternative_uses_verified_pad_center_and_authorized_layer(self):
+        geometry = dict(copper_layers=[dict(id=n) for n in (1, 15, 16, 2)],
+                        rules=dict(routing_layers=[1, 16, 2]))
+        layers = {0: 1, 4: 2, 6: 3, 2: 4}
+        edge = SimpleNamespace(x1_mm=1, y1_mm=2, layer1=6, x2_mm=2.000025,
+                               y2_mm=3.000025, layer2=-2, net_code=1)
+        left = [(1, 2, 3), (1, 1.5, 3)]
+        right = [(2, 3, i) for i in range(1, 5)]
+        queries = {(1, 2, 3): left}
+        queries.update({(edge.x2_mm, edge.y2_mm, i): right for i in (1, 3, 4)})
+        engine = SimpleNamespace(
+            layer_map=SimpleNamespace(board_to_human=layers.__getitem__),
+            get_tracks=lambda: [SimpleNamespace(net_code=1, layer=6, x1_mm=1, y1_mm=2,
+                                                 x2_mm=1, y2_mm=1.5)],
+            get_vias=lambda: [],
+            get_pads=lambda: [SimpleNamespace(net_code=1, pad_type="thru_hole", width_mm=1,
+                                               height_mm=1, layer=-2, x_mm=2, y_mm=3)],
+            get_connected_points=lambda x, y, layer: queries.get((x, y, layer), []))
+        with patch.object(multi, "_landing_options", return_value=((),)):
+            proposals = list(multi._cluster_proposals(engine, geometry, 1, [edge],
+                                                       manual=16, already_used=False))
+            self.assertTrue(proposals)
+            a, b, path, _ = proposals[0]
+            self.assertEqual((a["x"], a["y"], a["layer"]), (1, 2, 3))
+            self.assertEqual((b["x"], b["y"], b["layer"]), (2, 3, 3))
+            self.assertEqual(path, (3,))
+            self.assertEqual(b["width"], 1)
+            for start, finish, path, _ in proposals:
+                self.assertTrue({start["layer"], finish["layer"], *path} <= {1, 3, 4})
+                self.assertIn(3, path)
+                self.assertNotEqual((finish["x"], finish["y"]), (edge.x2_mm, edge.y2_mm))
+            for points in queries.values():
+                points.reverse()
+            self.assertEqual(proposals, list(multi._cluster_proposals(engine, geometry, 1, [edge],
+                                                                      manual=16, already_used=False)))
+            # A lookup that includes an anchor not on the target copper or
+            # a point shared with the other cluster is not a trusted bridge.
+            for bad in ([(9, 9, 4)], [(1, 2, 3), *right]):
+                for i in (1, 3, 4):
+                    queries[edge.x2_mm, edge.y2_mm, i] = bad
+                self.assertEqual(list(multi._cluster_proposals(engine, geometry, 1, [edge],
+                                                               manual=16, already_used=False)), [])
+
+    def test_fallback_is_lazy_bounded_and_rejects_reopened_drift(self):
+        a = dict(x=0, y=0, layer=1)
+        b = dict(x=3, y=0, layer=1)
+        c = dict(x=3, y=2, layer=1)
+        original = (a, b, (1,), ())
+        alternate = (a, c, (1,), ())
+        engine = SimpleNamespace(get_net_names=lambda: {1: "A"}, close=lambda: None)
+        before = {"A": (2, 1)}
+        edges = [SimpleNamespace(net_code=1)]
+        with (
+            patch.dict(sys.modules, {"pcb_world.engine.kicad_engine": SimpleNamespace(
+                KiCadEngine=SimpleNamespace(for_board_file=lambda *_: engine))}),
+            patch.object(multi, "_connectivity", return_value=(before, edges)) as read,
+            patch.object(multi, "_cluster_proposals", return_value=iter([original, alternate, alternate])) as search,
+        ):
+            choices = multi._fallback_choices(Path("board"), Path("rules"), {}, 1, {1: "A"},
+                                               before, edges, [original],
+                                               manual=None, already_used=False, budget=1)
+            read.assert_not_called()
+            search.assert_not_called()
+            self.assertEqual(list(choices), [(*alternate, c)])
+            read.assert_called_once()
+            search.assert_called_once()
+            read.return_value = ({"A": (1, 0)}, edges)
+            with self.assertRaisesRegex(multi.RouteRejected, "connectivity changed"):
+                list(multi._fallback_choices(Path("board"), Path("rules"), {}, 1, {1: "A"},
+                                             before, edges, [original],
+                                             manual=None, already_used=False, budget=1))
+            self.assertEqual(list(multi._fallback_choices(Path("board"), Path("rules"), {}, 1, {1: "A"},
+                                                         before, edges, [original],
+                                                         manual=None, already_used=False, budget=0)), [])
+
+    def test_cluster_via_anchors_only_use_the_proven_physical_span(self):
+        layers = {0: 1, 4: 2, 6: 3, 2: 4}
+        engine = SimpleNamespace(
+            layer_map=SimpleNamespace(board_to_human=layers.__getitem__),
+            get_tracks=lambda: [],
+            get_pads=lambda: [],
+            get_vias=lambda: [
+                SimpleNamespace(net_code=1, top_layer=4, bottom_layer=6, x_mm=1, y_mm=2),
+                SimpleNamespace(net_code=2, top_layer=0, bottom_layer=2, x_mm=3, y_mm=4),
+            ])
+        anchors = multi._target_anchors(engine, 1, 4)
+        self.assertEqual(set(anchors), {(1000000, 2000000, 2), (1000000, 2000000, 3)})
+
     def test_stage_review_rejects_changed_geometry_evidence(self):
         before = dict(engine={"cpp_hash": "a"}, otherNets={"B": [2, 1]},
                       padGroups=2, airwires=1, angles=[], violations=[], copper={})
@@ -261,13 +349,14 @@ class OrdinaryReadbackTests(unittest.TestCase):
                             KiCadEngine=SimpleNamespace(for_board_file=open_engine)),
                     }),
                     patch.object(multi, "_connectivity", side_effect=[
-                        (initial, ()), (initial, ()), (complete, ())]),
+                        (initial, ()), (initial, ()), (complete, ()),
+                        *(((initial, ()), (complete, ())) if rejected else ())]),
                     patch.object(multi, "_proposals", return_value=iter([(a, b, (1,), ())])),
                     patch.object(multi, "_payload", return_value={}),
-                    patch.object(multi, "_route_edge", return_value=[]),
+                    patch.object(multi, "_route_edge", return_value=[]) as edge,
                     patch.object(multi, "_remove_unwritable_lines"),
                     patch.object(multi, "_additive_delta", side_effect=[
-                        step, dict(report=dict(empty=True))]),
+                        step, dict(report=dict(empty=True))] * (2 if rejected else 1)),
                     patch.object(multi, "_check_delta"),
                     patch.object(multi, "_review_stage",
                                  side_effect=multi.RouteRejected("DRC regression") if rejected else None) as review,
@@ -278,7 +367,15 @@ class OrdinaryReadbackTests(unittest.TestCase):
                     else:
                         candidate = multi._ordinary(board, project, {}, route, stage)
                         self.assertEqual(candidate.read_bytes(), b"baseline+A")
-                    review.assert_called_once_with(before, observed, {}, route)
-                self.assertEqual(len(opened), 2)
-                self.assertEqual(reads, [board, stage / "step-0-attempt-1.kicad_pcb"])
+                    if rejected:
+                        self.assertEqual(review.call_count, 2)
+                        self.assertEqual(edge.call_args.args[-1], b)
+                    else:
+                        review.assert_called_once_with(before, observed, {}, route)
+                        self.assertIsNone(edge.call_args.args[-1])
+                self.assertEqual(len(opened), 3 if rejected else 2)
+                expected_reads = [board, stage / "step-0-attempt-1.kicad_pcb"]
+                if rejected:
+                    expected_reads.append(stage / "step-0-attempt-2.kicad_pcb")
+                self.assertEqual(reads, expected_reads)
                 self.assertEqual(board.read_bytes(), b"baseline")

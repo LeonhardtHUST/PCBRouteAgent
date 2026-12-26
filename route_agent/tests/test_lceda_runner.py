@@ -78,3 +78,25 @@ class OfflineTests(unittest.TestCase):
                     replace(after, copper=after.copper + Counter({("C", "line"): 1}))):
             with self.assertRaises(ValueError):
                 _check_result(self.before, bad, ("A", "B"), report)
+
+    def test_source_spacing_requires_proven_exact_rule_and_matching_raw_score(self):
+        after = replace(self.after, groups={"A": 1, "B": 1}, missing=Counter(),
+                        copper=self.after.copper + Counter({("B", "line"): 1}))
+        report = {"per_net": [{"net_name": "A"}, {"net_name": "B"}],
+                  "summary": {"score": {**self.report["summary"]["score"], "drv_rule_errors": 2}}}
+        row = dict(ruleSha256="a" * 64, trackTrackClearanceMm=0.102, conservativeClearanceMm=0.152,
+                   conservativeRuleErrors=2, sourceRuleErrors=0, conservativeViolations=3,
+                   sourceViolations=1, suppressedTrackTrackErrors=2, suppressedTrackTrackViolations=2)
+        audit = {"before": dict(row, conservativeViolations=5, sourceViolations=3), "after": row}
+        with self.assertRaises(ValueError):
+            _check_result(self.before, after, ("A", "B"), report)
+        self.assertEqual(_check_result(self.before, after, ("A", "B"), report, source_spacing=audit), 2)
+        for changed in (
+            dict(row, sourceRuleErrors=1, suppressedTrackTrackErrors=1),
+            dict(row, ruleSha256="b" * 64),
+            dict(row, conservativeRuleErrors=1, suppressedTrackTrackErrors=1),
+            dict(row, suppressedTrackTrackViolations=1),
+        ):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                _check_result(self.before, after, ("A", "B"), report,
+                              source_spacing=dict(audit, after=changed))

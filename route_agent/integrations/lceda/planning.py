@@ -10,7 +10,7 @@ from route_agent.engines.kicad.paths import require_pcbworld
 
 from .chain import ViaChain, check_chain, check_options, check_pad_order
 from .request import RoutingRequest, load_request, parse_object, task_file
-from .runner import run_workboard
+from .runner import run_workboard, source_spacing_errors
 
 
 def _encode(obj: dict) -> bytes:
@@ -54,6 +54,13 @@ def _check_audit(task: RoutingRequest, offline: dict, delta: dict) -> None:
             or audit["padGroups"][0] < 2 * len(task.nets)
             or audit["padGroups"][1] != len(task.nets) or audit["drcCounts"][1] > audit["drcCounts"][0]):
         raise ValueError("delta connectivity or DRC failed")
+    if "sourceSpacingAudit" in audit or "sourceSpacingAudit" in offline:
+        if (not multi or "sourceSpacingAudit" not in audit or "sourceSpacingAudit" not in offline
+                or _encode(audit["sourceSpacingAudit"]) != _encode(offline["sourceSpacingAudit"])):
+            raise ValueError("source spacing audit mismatch")
+        source_spacing_errors(audit["sourceSpacingAudit"])
+        if [audit["sourceSpacingAudit"][key]["conservativeViolations"] for key in ("before", "after")] != audit["drcCounts"]:
+            raise ValueError("source spacing audit totals disagree")
     if multi:
         expected = task.identity()["netRoutes"]
         evidence = audit.get("perNet")

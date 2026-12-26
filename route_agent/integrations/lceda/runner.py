@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 import shutil
 from collections import Counter
 from contextlib import closing, redirect_stdout
@@ -65,7 +67,37 @@ def _inspect(board: Path, project: Path, blind_spans=()) -> BoardState:
         return BoardState(identity, copper, groups, Counter(names[r.net_code] for r in driver.ratsnest()), angles, layers)
 
 
-def _check_result(before: BoardState, after: BoardState, net: str | tuple[str, ...], report: dict) -> int:
+def source_spacing_errors(audit: dict) -> int:
+    """Validate exact source Track–Track DRC evidence alongside the conservative score."""
+    fields = {"ruleSha256", "trackTrackClearanceMm", "conservativeClearanceMm"}
+    counts = {"conservativeRuleErrors", "sourceRuleErrors", "conservativeViolations", "sourceViolations",
+              "suppressedTrackTrackErrors", "suppressedTrackTrackViolations"}
+    if not isinstance(audit, dict) or set(audit) != {"before", "after"}:
+        raise ValueError("invalid source spacing audit")
+    for row in audit.values():
+        if (not isinstance(row, dict) or set(row) != fields | counts
+                or not isinstance(row["ruleSha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", row["ruleSha256"])
+                or any(type(row[key]) not in (int, float) or not math.isfinite(row[key])
+                       for key in fields - {"ruleSha256"})
+                or not 0 < row["trackTrackClearanceMm"] < row["conservativeClearanceMm"]
+                or any(type(row[key]) is not int or row[key] < 0 for key in counts)):
+            raise ValueError("invalid source spacing audit")
+        if (row["conservativeRuleErrors"] - row["sourceRuleErrors"] != row["suppressedTrackTrackErrors"]
+                or row["conservativeViolations"] - row["sourceViolations"] != row["suppressedTrackTrackViolations"]
+                or row["suppressedTrackTrackErrors"] > row["suppressedTrackTrackViolations"]
+                or row["conservativeRuleErrors"] > row["conservativeViolations"]
+                or row["sourceRuleErrors"] > row["sourceViolations"]):
+            raise ValueError("source spacing counts disagree")
+    before, after = audit["before"], audit["after"]
+    if (any(before[key] != after[key] for key in fields) or after["sourceRuleErrors"]
+            or after["conservativeViolations"] > before["conservativeViolations"]
+            or after["conservativeRuleErrors"] > before["conservativeRuleErrors"]):
+        raise ValueError("source spacing rule or DRC failed")
+    return after["conservativeRuleErrors"]
+
+
+def _check_result(before: BoardState, after: BoardState, net: str | tuple[str, ...], report: dict,
+                  *, source_spacing: dict | None = None) -> int:
     targets = {net} if isinstance(net, str) else set(net)
     if before.layers != after.layers:
         raise ValueError("copper stack changed")
@@ -85,7 +117,10 @@ def _check_result(before: BoardState, after: BoardState, net: str | tuple[str, .
             or any(count != 1 or item in before.copper for item, count in added.items())):
         raise ValueError("invalid copper additions")
     score = report["summary"]["score"]
-    if (type(score["drv_rule_errors"]) is not int or score["drv_rule_errors"] != 0
+    if source_spacing is not None and len(targets) < 2:
+        raise ValueError("source spacing audit requires multinet verification")
+    rule_errors = 0 if source_spacing is None else source_spacing_errors(source_spacing)
+    if (type(score["drv_rule_errors"]) is not int or score["drv_rule_errors"] != rule_errors
             or score.get("check_angle") != DEFAULT_CHECK_ANGLE
             or type(score["track_angle_drv"]) is not int or score["track_angle_drv"] != after.angles.total()
             or before.angles != after.angles):
@@ -147,6 +182,7 @@ def run_workboard(board: Path, project: Path, net: str | tuple[str, ...], out: P
         raise ValueError("target net missing or already connected")
     routed = out / "routed.kicad_pcb"
     routed_pro = routed.with_suffix(".kicad_pro")
+    source_spacing = None
     if multi:
         from pcb_world.lceda.agent import extract_delta
 
@@ -159,11 +195,14 @@ def run_workboard(board: Path, project: Path, net: str | tuple[str, ...], out: P
             delta = extract_delta(prepared["baseline"], candidate, prepared["mapping"], list(nets))
             if delta["report"].get("netRoutes") != routes:
                 raise ValueError("frozen multinet intent mismatch")
+            source_spacing = delta["report"].get("sourceSpacingAudit")
             shutil.copyfile(candidate, routed)
             shutil.copyfile(pro, routed_pro)
             score = official_score(str(routed), str(routed_pro))
         targets = sorted({row["net"] for kind in ("lines", "vias") for row in delta["plan"][kind]})
         report = {"per_net": [{"net_name": name} for name in targets], "summary": {"score": score}}
+        if source_spacing is not None:
+            report["summary"]["sourceSpacingAudit"] = source_spacing
         (out / "bench_report.json").write_text(json.dumps(report, allow_nan=False))
     elif prepared is not None:
         from pcb_world.lceda.route_signal import route_prepared
@@ -205,7 +244,7 @@ def run_workboard(board: Path, project: Path, net: str | tuple[str, ...], out: P
                 raise RuntimeError("routing failed")
         report = json.loads((out / "bench_report.json").read_text())
     after = _inspect(routed, routed_pro, spans)
-    added = _check_result(before, after, nets, report)
+    added = _check_result(before, after, nets, report, source_spacing=source_spacing)
     if any(file_sha256(frozen / name) != digest for name, digest in hashes.items()):
         raise ValueError("frozen inputs changed")
     result = {"status": "offline", "added": added, "inputs": hashes, "routedDigest": file_sha256(routed),
@@ -216,6 +255,8 @@ def run_workboard(board: Path, project: Path, net: str | tuple[str, ...], out: P
         if per_net != delta["report"].get("perNet"):
             raise ValueError("multinet connectivity evidence differs")
         result.update(nets=list(nets), netRoutes=routes, perNet=per_net)
+        if source_spacing is not None:
+            result["sourceSpacingAudit"] = source_spacing
     else:
         result["net"] = nets[0]
     if via_chain is not None:
