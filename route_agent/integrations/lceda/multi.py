@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .chain import check_chain, check_pad_order
+from .electrical import layout_score
 
 # Limit attempts as well as successful commits for a finite, reproducible run.
 _MAX_EDGES = 128
@@ -464,6 +465,7 @@ def _ordinary(board, project, geometry, route, stage):
 
     target = route["net"]
     manual = route.get("manualLayer")
+    rank = target in geometry.get("electricalIntent", {}).get("nets", {})
     baseline = read_board(board, project, geometry, [target], baseline=False)
     if baseline["padGroups"] < 2 or not baseline["airwires"]:
         raise RouteRejected("target already complete")
@@ -489,7 +491,11 @@ def _ordinary(board, project, geometry, route, stage):
         fallback = _fallback_choices(current, project, geometry, code, names, connectivity,
                                      edges, proposals, manual=manual, already_used=used_manual,
                                      budget=_MAX_ATTEMPTS - attempts - len(choices))
+        best = None
+        stop = _MAX_ATTEMPTS
         for a, b, path, landings, destination in chain(choices, fallback):
+            if best and attempts >= stop:
+                return best[1]
             attempts += 1
             if attempts > _MAX_ATTEMPTS:
                 raise RouteRejected(f"attempt limit exceeded for {target}")
@@ -536,14 +542,26 @@ def _ordinary(board, project, geometry, route, stage):
                         or observed["angles"] != baseline["angles"]):
                     raise RouteRejected("candidate changed on reopen")
                 if observed["padGroups"] == 1 and observed["airwires"] == 0:
-                    _review_stage(baseline, observed, geometry, route)
-                    return candidate
+                    plan = _review_stage(baseline, observed, geometry, route)
+                    if not rank:
+                        return candidate
+                    # Only compare independently reopened completions of this step.
+                    cost = layout_score(plan, geometry)["cost"]
+                    if best is None:
+                        stop = min(stop, attempts + 3)
+                    if best is None or cost < best[0]:
+                        best = cost, candidate
+                    continue
             except ValueError:
+                continue
+            if best:
                 continue
             used_manual = manual_now
             current = candidate
             break
         else:
+            if best:
+                return best[1]
             raise RouteRejected(f"no additive route for {target}")
     raise RouteRejected(f"step limit exceeded for {target}")
 
@@ -557,6 +575,7 @@ def _review_stage(before, after, geometry, route):
         raise RouteRejected("stage added DRC or changed angle violations")
     delta = _additive_delta(before["copper"], after["copper"], route["net"], geometry)
     _check_delta(delta, geometry, manual=route.get("manualLayer"), chain=route.get("viaChain"), complete=True)
+    return delta["plan"]
 
 
 def route_multi(prepared: dict, board: Path, project: Path, routes: list[dict]) -> Path:
@@ -571,6 +590,8 @@ def route_multi(prepared: dict, board: Path, project: Path, routes: list[dict]) 
             or json.dumps(routes, sort_keys=True) != json.dumps(geometry.get("netRoutes"), sort_keys=True)
             or len({route["net"] for route in routes}) != len(routes)):
         raise ValueError("multi-net authorization mismatch")
+    if "electricalIntent" in geometry:
+        layout_score(dict(unit="mil", lines=[], vias=[]), geometry)
     final = board.with_name("routed.kicad_pcb")
     if final.exists():
         raise FileExistsError(final)

@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 
+from .electrical import OPTIONS, validate_intent
+
 
 class RequestError(ValueError):
     """Invalid request or changed input. Never emit a plan for this task."""
@@ -143,12 +145,16 @@ class RoutingRequest:
     manual_layers: tuple[int, int] | None = None
     via_chain: tuple[str, str, str] | None = None
     net_routes: tuple[NetRoute, ...] = ()
+    electrical_intent: dict | None = None
+    fabrication_profile: str | None = None
 
     def identity(self) -> dict:
         return {**({"manualLayer": self.manual_layer} if self.manual_layer is not None else {}),
                 **({"manualLayers": list(self.manual_layers), "viaChain": list(self.via_chain)}
                    if self.manual_layers is not None else {}),
                 **({"netRoutes": [route.identity() for route in self.net_routes]} if self.net_routes else {}),
+                **({"electricalIntent": self.electrical_intent} if self.electrical_intent is not None else {}),
+                **({"fabricationProfile": self.fabrication_profile} if self.fabrication_profile is not None else {}),
                 "schemaVersion": 1, "runId": self.run_id, "boardUuid": self.board_uuid,
                 "nets": list(self.nets), "sourceDigest": self.source_digest, "snapshotDigest": self.snapshot_digest}
 
@@ -180,7 +186,7 @@ def load_request(request_path: str | Path) -> RoutingRequest:
         _regular_file(path)
         root = path.parent.resolve(strict=True)
         data = parse_object(path.read_bytes())
-        optional = {"manualLayer", "manualLayers", "viaChain", "netRoutes"}
+        optional = {"manualLayer", "manualLayers", "viaChain", "netRoutes", *OPTIONS}
         if set(data) - optional != {"schemaVersion", "runId", "boardUuid", "nets", "sourceDigest", "sourcePath", "snapshotPath"}:
             raise RequestError("unexpected or missing request fields")
         if type(data["schemaVersion"]) is not int or data["schemaVersion"] != 1:
@@ -197,6 +203,16 @@ def load_request(request_path: str | Path) -> RoutingRequest:
             if manual is not None or layers is not None:
                 raise RequestError("netRoutes conflicts with global routing intent")
             routes = parse_net_routes(names, data.get("netRoutes"))
+        if "electricalIntent" in data:
+            if not routes:
+                raise RequestError("electricalIntent requires multinet routing")
+            try:
+                validate_intent(data["electricalIntent"], names)
+            except ValueError as exc:
+                raise RequestError(str(exc)) from exc
+        if "fabricationProfile" in data and (data["fabricationProfile"] != "jlc-hdi-1"
+                or not (chain or any(r.via_chain for r in routes))):
+            raise RequestError("expected a first-order HDI chain")
         source = task_file(root, _text(data["sourcePath"], "sourcePath"), ".epcb2")
         snapshot = task_file(root, _text(data["snapshotPath"], "snapshotPath"), ".json")
         if snapshot.samefile(path):
@@ -211,6 +227,7 @@ def load_request(request_path: str | Path) -> RoutingRequest:
             nets=names, source_digest=digest, source_path=source, snapshot_path=snapshot,
             snapshot_digest=hashlib.sha256(raw).hexdigest(), task_dir=root, manual_layer=manual,
             manual_layers=layers, via_chain=chain, net_routes=routes,
+            electrical_intent=data.get("electricalIntent"), fabrication_profile=data.get("fabricationProfile"),
         )
     except (OSError, RuntimeError) as exc:
         raise RequestError("cannot read task inputs") from exc

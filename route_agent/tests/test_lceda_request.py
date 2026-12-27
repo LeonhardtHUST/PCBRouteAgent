@@ -29,6 +29,22 @@ class RequestTest(unittest.TestCase):
         }
         self.job.write_text(json.dumps(self.data), encoding="utf-8")
 
+    def test_electrical_and_profile_binding(self):
+        routes = [dict(net="A", manualLayers=[15, 32], viaChain=["a", "b", "c"]), dict(net="GND")]
+        intent = dict(nets={"GND": dict(role="ground")})
+        job = dict(self.data, nets=["A", "GND"], netRoutes=routes, electricalIntent=intent,
+                   fabricationProfile="jlc-hdi-1")
+        self.job.write_text(json.dumps(job))
+        task = load_request(self.job)
+        self.assertEqual(task.identity()["electricalIntent"], intent)
+        self.assertEqual(task.preparation()["fabricationProfile"], "jlc-hdi-1")
+        for data in (dict(job, electricalIntent=None), dict(job, fabricationProfile="other"),
+                     dict(job, netRoutes=[dict(net="A"), routes[1]]),
+                     dict(self.data, electricalIntent=intent)):
+            with self.assertRaises(RequestError):
+                self.job.write_text(json.dumps(data))
+                load_request(self.job)
+
     def test_frozen_inputs(self):
         request = load_request(str(self.job))
         self.assertEqual((request.board_uuid, request.run_id, request.nets), ("pcb1", "test-1", ("/SDA",)))

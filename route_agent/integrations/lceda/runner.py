@@ -14,6 +14,7 @@ from route_agent.engines.kicad import paths
 from route_agent.engines.kicad.evaluator import DEFAULT_CHECK_ANGLE
 
 from .chain import ViaChain, check_chain, check_options, check_pad_order
+from .electrical import layout_score, routing_options
 from .request import parse_net_routes, validate_net
 
 
@@ -259,6 +260,12 @@ def run_workboard(board: Path, project: Path, net: str | tuple[str, ...], out: P
             result["sourceSpacingAudit"] = source_spacing
     else:
         result["net"] = nets[0]
+    if prepared is not None:
+        result.update(routing_options(geom))
+        if "electricalIntent" in geom:
+            if not multi:
+                raise ValueError("electricalIntent requires multinet routing")
+            result["layoutScore"] = layout_score(delta["plan"], geom)
     if via_chain is not None:
         result["viaChain"] = list(via_chain)
         if manual_layers is not None:

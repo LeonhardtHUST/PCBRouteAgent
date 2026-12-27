@@ -325,7 +325,8 @@ class CumulativeRoutingTests(unittest.TestCase):
 class OrdinaryReadbackTests(unittest.TestCase):
     def test_final_candidate_review_uses_independent_saved_readback(self):
         """Ordinary routing owns the stage review and cannot return an unchecked candidate."""
-        for rejected in (False, True):
+        for rejected, ranked in ((False, False), (True, False), (False, True)):
+            twice = rejected or ranked
             with self.subTest(rejected=rejected), tempfile.TemporaryDirectory() as tmp:
                 stage = Path(tmp)
                 board = stage / "board.kicad_pcb"
@@ -370,14 +371,15 @@ class OrdinaryReadbackTests(unittest.TestCase):
                     }),
                     patch.object(multi, "_connectivity", side_effect=[
                         (initial, ()), (initial, ()), (complete, ()),
-                        *(((initial, ()), (complete, ())) if rejected else ())]),
+                        *(((initial, ()), (complete, ())) if twice else ())]),
                     patch.object(multi, "_proposals", return_value=iter([(a, b, (1,), ())])),
                     patch.object(multi, "_payload", return_value={}),
                     patch.object(multi, "_route_edge", return_value=[]) as edge,
                     patch.object(multi, "_remove_unwritable_lines"),
                     patch.object(multi, "_additive_delta", side_effect=[
-                        step, dict(report=dict(empty=True))] * (2 if rejected else 1)),
+                        step, dict(report=dict(empty=True))] * (2 if twice else 1)),
                     patch.object(multi, "_check_delta"),
+                    patch.object(multi, "layout_score", side_effect=[dict(cost=7), dict(cost=3)]),
                     patch.object(multi, "_review_stage",
                                  side_effect=multi.RouteRejected("DRC regression") if rejected else None) as review,
                 ):
@@ -385,17 +387,20 @@ class OrdinaryReadbackTests(unittest.TestCase):
                         with self.assertRaisesRegex(multi.RouteRejected, "no additive route"):
                             multi._ordinary(board, project, {}, route, stage)
                     else:
-                        candidate = multi._ordinary(board, project, {}, route, stage)
+                        geometry = {"electricalIntent": {"nets": {"A": {}}}} if ranked else {}
+                        candidate = multi._ordinary(board, project, geometry, route, stage)
+                        if ranked:
+                            self.assertEqual(candidate.name, "step-0-attempt-2.kicad_pcb")
                         self.assertEqual(candidate.read_bytes(), b"baseline+A")
-                    if rejected:
+                    if twice:
                         self.assertEqual(review.call_count, 2)
                         self.assertEqual(edge.call_args.args[-1], b)
                     else:
                         review.assert_called_once_with(before, observed, {}, route)
                         self.assertIsNone(edge.call_args.args[-1])
-                self.assertEqual(len(opened), 3 if rejected else 2)
+                self.assertEqual(len(opened), 3 if twice else 2)
                 expected_reads = [board, stage / "step-0-attempt-1.kicad_pcb"]
-                if rejected:
+                if twice:
                     expected_reads.append(stage / "step-0-attempt-2.kicad_pcb")
                 self.assertEqual(reads, expected_reads)
                 self.assertEqual(board.read_bytes(), b"baseline")

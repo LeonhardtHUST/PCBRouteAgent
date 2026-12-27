@@ -189,7 +189,7 @@ def _stack(run: Path, req: dict) -> list[int]:
 
 
 def _multi_layers(run: Path, req: dict, summary: dict, base: dict, after: dict, reopened: dict) -> dict:
-    from .planning import _check_audit, _check_net_routes, _encode
+    from .planning import _check_audit, _check_net_routes, _check_options, _check_score, _encode
 
     if req.get("agent", {}).get("bundled") is not True:
         raise ValueError("multinet requires bundled controller")
@@ -230,7 +230,10 @@ def _multi_layers(run: Path, req: dict, summary: dict, base: dict, after: dict, 
     if (_digest(geometry) != mapping["digests"]["board.geometry.json"]
             or _encode(mapping.get("netRoutes")) != _encode(expected["netRoutes"])):
         raise ValueError("multinet frozen geometry mismatch")
-    _check_net_routes(task, delta, parse_object(geometry.read_bytes()))
+    _check_options(expected, req, result, result["config"], receipt, mapping)
+    parsed = parse_object(geometry.read_bytes())
+    _check_score(task, parsed, offline, delta)
+    _check_net_routes(task, delta, parsed)
     spans = _spans(base, stack)
     names = task.nets
     added = _added(base, reopened, names)
@@ -268,6 +271,7 @@ def _multi_layers(run: Path, req: dict, summary: dict, base: dict, after: dict, 
     if any(summary.get(key) != value for key, value in totals.items()):
         raise ValueError("multinet host totals disagree")
     return dict(copperLayers=len(stack), layerOrder=stack, netRoutes=expected["netRoutes"], perNet=per_net,
+                **({"layoutScore": offline["layoutScore"]} if task.electrical_intent else {}),
                 fullBoardConnected=reopened["rats"]["total"] == 0,
                 **{kind + "ViasAdded": all_counts[kind] for kind in ("through", "blind", "buried")})
 

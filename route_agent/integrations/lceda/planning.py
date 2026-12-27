@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from route_agent.engines.kicad.paths import require_pcbworld
 
 from .chain import ViaChain, check_chain, check_options, check_pad_order
+from .electrical import layout_score, routing_options
 from .request import RoutingRequest, load_request, parse_object, task_file
 from .runner import run_workboard, source_spacing_errors
 
@@ -32,9 +33,24 @@ def _prepare(task: RoutingRequest, folder: Path) -> dict:
     return files
 
 
+def _check_options(expected, *records):
+    if any(_encode(routing_options(record)) != _encode(routing_options(expected)) for record in records):
+        raise ValueError("frozen routing options mismatch")
+
+
+def _check_score(task, geometry, offline, delta):
+    _check_options(task.identity(), geometry)
+    if (task.electrical_intent is not None
+            and _encode(offline.get("layoutScore")) != _encode(layout_score(delta["plan"], geometry))):
+        raise ValueError("layout score mismatch")
+
+
 def _check_audit(task: RoutingRequest, offline: dict, delta: dict) -> None:
     plan, audit = delta["plan"], delta["report"]
     multi = bool(task.net_routes)
+    _check_options(task.identity(), offline, audit)
+    if ("layoutScore" in offline) != (task.electrical_intent is not None):
+        raise ValueError("unexpected or missing layout score")
     counts = {kind: len(plan[kind]) for kind in ("lines", "vias")}
     if (set(plan) != {"unit", "lines", "vias"} or plan["unit"] != "mil"
             or any(type(plan[k]) is not list or n > 1024 for k, n in counts.items())
@@ -117,7 +133,9 @@ def _extract(task: RoutingRequest, files: dict, run: Path, via_layer: int | None
     delta = extract_delta(files["baseline"], routed, files["mapping"], list(task.nets))
     _check_audit(task, offline, delta)
     if task.net_routes:
-        _check_net_routes(task, delta, parse_object(Path(files["geometry"]).read_bytes()))
+        geometry = parse_object(Path(files["geometry"]).read_bytes())
+        _check_score(task, geometry, offline, delta)
+        _check_net_routes(task, delta, geometry)
     else:
         _check_layer(delta, via_layer, blind_rule, via_chain)
     if via_chain is not None:
@@ -213,6 +231,7 @@ def verify_plan(request: Path, run: Path, *, via_layer: int | None = None,
     via_chain = _routing_chain(task, via_layer, blind_rule, via_chain)
     mapping = parse_object(task_file(run, "conversion/baseline/mapping.json", ".json").read_bytes())
     identity = task.identity()
+    _check_options(identity, mapping)
     if mapping.get("manualLayer") != task.manual_layer:
         raise ValueError("recorded manualLayer mismatch")
     if any(_encode(mapping.get(key)) != _encode(identity.get(key)) for key in ("manualLayers", "viaChain", "netRoutes")):

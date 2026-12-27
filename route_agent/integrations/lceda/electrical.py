@@ -1,0 +1,123 @@
+"""Rank added LCEDA copper on a frozen workboard without implicit material values."""
+import math
+
+FAST = {"highSpeed", "clock", "differential"}
+OPTIONS = ("electricalIntent", "fabricationProfile")
+
+
+def routing_options(data):
+    return {key: data[key] for key in OPTIONS if key in data}
+
+
+def _positive(x):
+    return type(x) in (float, int) and 0 < x < 1e100
+
+
+def validate_intent(intent, nets):
+    if (type(intent) is not dict or set(intent) != {"nets"} or type(intent["nets"]) is not dict
+            or not intent["nets"] or not intent["nets"].keys() <= set(nets)):
+        raise ValueError("invalid electricalIntent target set")
+    specs = intent["nets"]
+    for name, row in specs.items():
+        role = row.get("role") if type(row) is dict else None
+        if type(role) is not str or role not in FAST | {"signal", "power", "ground"}:
+            raise ValueError("invalid net role")
+        required = {"role"}
+        if role in FAST or role == "power" or {"referenceNet", "referenceLayers"} & row.keys():
+            required.update(("referenceNet", "referenceLayers"))
+            ref, ids = row.get("referenceNet"), row.get("referenceLayers")
+            if (type(ref) is not str or not ref or ref.strip() != ref or ref == name
+                    or type(ids) is not list or not ids or any(type(i) is not int or i <= 0 for i in ids)
+                    or len(set(ids)) != len(ids)):
+                raise ValueError("invalid reference plane")
+        if role in FAST:
+            required.update(("impedanceOhm", "delayPsPerMm", "maxDelayPs"))
+        if role == "differential":
+            required.update(("mate", "maxSkewPs"))
+            mate = row.get("mate")
+            if (type(mate) is not str or mate == name or type(specs.get(mate)) is not dict
+                    or specs[mate] != dict(row, mate=name)):
+                raise ValueError("expected reciprocal differential targets")
+        if role == "power":
+            required.update(("voltageV", "rippleV", "stepA", "bandHz", "resistivityOhmM"))
+            band = row.get("bandHz")
+            if (type(band) is not list or len(band) != 2 or not all(map(_positive, band))
+                    or band[0] >= band[1]):
+                raise ValueError("invalid PDN band")
+        numbers = required - {"role", "referenceNet", "referenceLayers", "mate", "bandHz"}
+        if set(row) != required or any(not _positive(row[k]) for k in numbers):
+            raise ValueError("missing, extra or invalid electrical target")
+        if role == "power" and row["rippleV"] >= row["voltageV"]:
+            raise ValueError("invalid PDN voltage budget")
+    return specs
+
+
+def _covered(line, points):
+    # PCBWorld admits convex solid polygons. Include the trace end caps.
+    sign = 0
+    if len(points) < 3:
+        return False
+    for (x, y), (u, v) in zip(points, points[1:] + points[:1]):
+        dx, dy = u - x, v - y
+        margin = math.hypot(dx, dy) * line["width"] * 12700
+        for i in ("1", "2"):
+            area = dx * (-line["y" + i] * 25400 - y) - dy * (line["x" + i] * 25400 - x)
+            if not margin or abs(area) < margin or sign * area < 0:
+                return False
+            sign = 1 if area > 0 else -1
+    return True
+
+
+def layout_score(plan, geometry):
+    """Lower costs are preferable. Length and delay only cover added traces."""
+    if plan.get("unit") != "mil":
+        raise ValueError("expected LCEDA mil plan")
+    specs = validate_intent(geometry["electricalIntent"], geometry["nets"])
+    ids = [x["id"] for x in geometry["copper_layers"]]
+    thickness = {x["id"]: x["thickness_mm"] for x in geometry.get("stackup", []) if x["type"] == "copper"}
+    results = {}
+    for name, spec in specs.items():
+        role = spec["role"]
+        refs = spec.get("referenceLayers", [])
+        zones = [z for z in geometry.get("zones", []) if z["layer"] in refs and z["net"] == spec["referenceNet"]]
+        if set(refs) != {z["layer"] for z in zones} or not set(refs) <= set(ids):
+            raise ValueError("unproven reference plane")
+        if role == "power" and set(ids) != set(thickness):
+            raise ValueError("power scoring requires physical copper thickness")
+        length = uncovered = squares = resistance = 0.0
+        vias = sum(v["net"] == name for v in plan["vias"])
+        for line in plan["lines"]:
+            if line["net"] != name:
+                continue
+            layer = line["layer"]
+            mm = math.hypot(line["x2"] - line["x1"], line["y2"] - line["y1"]) * 0.0254
+            ratio = mm / (line["width"] * 0.0254)
+            length += mm
+            squares += ratio
+            if role == "power":
+                resistance += ratio * spec["resistivityOhmM"] * 1000 / thickness[layer]
+            if refs and not any(abs(ids.index(layer) - ids.index(z["layer"])) == 1
+                                and _covered(line, z["points_nm"]) for z in zones):
+                uncovered += mm
+        row = dict(role=role, lengthMm=length, vias=vias, uncoveredMm=uncovered if refs else None)
+        # Weights express preferences, never fabrication or solver limits.
+        cost = length + vias + 5 * uncovered
+        if role in FAST:
+            delay = length * spec["delayPsPerMm"]
+            row.update(addedDelayPs=delay, targetImpedanceOhm=spec["impedanceOhm"])
+            cost += 4 * vias + 10 * delay / spec["maxDelayPs"]
+        elif role == "power":
+            target = spec["rippleV"] / spec["stepA"]
+            row.update(targetOhm=target, sumTraceOhm=resistance, bandHz=spec["bandHz"])
+            cost += 10 * resistance / target
+        elif role == "ground":
+            cost += squares
+        results[name] = dict(row, cost=cost)
+    for name, spec in specs.items():
+        if "mate" in spec:
+            row = results[name]
+            skew = abs(row["addedDelayPs"] - results[spec["mate"]]["addedDelayPs"])
+            row["addedSkewPs"] = skew
+            row["cost"] += 5 * skew / spec["maxSkewPs"]
+    return dict(scope="added-copper", simulation=False, perNet=results,
+                cost=math.fsum(row["cost"] for row in results.values()))
