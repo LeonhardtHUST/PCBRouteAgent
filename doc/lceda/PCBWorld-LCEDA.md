@@ -1,5 +1,9 @@
 # PCBWorld-LCEDA 开发需求 · 可信转换与增量布线计划
 
+## 二十层联合验证
+
+集成分支 `integration/pcbrouteagent-multinet` 已提交至 `462a613`。转换器保存物理铜序、铜厚和介质参数，绑定电气与 HDI 选项，逐项重开复核新增孔径与孔跨。旧版无孔贴片焊盘只有在源与快照均无孔、孔偏移为零时才接受空孔角度。原 `lceda-fix` 工作树独立保留。详见[验收数据与复算步骤](../../docs/lceda-20l.md)。下文保留各阶段记录。
+
 ## 复杂工程本地集成
 
 本地 `integration/pcbrouteagent-multinet` 分支已合入双内层、多网及复杂工程转换修订。已针对真实 Smart Home 工程支持有效 ticket 日志、独立 NPTH、原圆孔偏移、精确纳米网格和原始轨迹间距复算。本地集成提交 `3f48b91` 已支持双层及十二层 32 网真实工作板的离线求解和最终宿主回执复算，具名孔跨层及指定内层复核通过。新增[复杂工程补丁](patches/PCBWorld-LCEDA-complex.patch)，以多网补丁为基线，联调证据见[规模化记录](../../docs/lceda-scale-acceptance.md)。

@@ -66,7 +66,7 @@ routeagent-lceda verify-plan "$sample/request.json" --run runs/sda-1
 2. Agent 在 `routing/` 内执行 workboard，PCBWorld 的 `extract_delta` 在冻结规则下重开前后板。两份报告的目标网络、构建身份、文件摘要和新增铜数量须一致。成功才发布 `delta.json`，包含 plan 和 report，标准输出状态为 `planned`。
 3. `verify-plan` 使用原始可信请求在临时目录重新转换，独立核对已存板和项目摘要，复算并比较增量及报告。它不运行求解器、不改原任务，成功返回 `recomputed`。报告绑定实际引擎路径和构建，请使用同一环境。若输入与结果都来自不可信来源，摘要本身无法证明来源。
 
-v1 仅覆盖支持的双层单网直线和普通通孔。冻结 SDA 样本应新增一条 500 mil 长、6 mil 宽的顶层线，保留 GND 线孔各一个。目标飞线从 1 降至 0，焊盘组从 2 降至 1。引擎 DRC 从 3 项降至 2 项，剩余两项为既有 GND 警告。
+最小 v1 回归样本覆盖双层单网直线和普通通孔。冻结 SDA 样本应新增一条 500 mil 长、6 mil 宽的顶层线，保留 GND 线孔各一个。目标飞线从 1 降至 0，焊盘组从 2 降至 1。引擎 DRC 从 3 项降至 2 项，剩余两项为既有 GND 警告。
 
 ## 与 lceda-connect 联调
 
@@ -85,7 +85,7 @@ python scripts/verify.py exchange
 
 ## 多层 LCEDA 请求
 
-对已授权目标层的 2 至 12 层偶数信号板，使用冻结请求和 PCBWorld-LCEDA 的 `route_prepared` 接口。单独的 `workboard` 缺少 LCEDA 物理层号和规则，继续限于双层。多层路径目前处理两个焊盘之间尚无走线的单网。
+对已授权目标层的 2 至 20 层偶数信号板，使用冻结请求和 PCBWorld-LCEDA 的 `route_prepared` 接口。单独的 `workboard` 缺少 LCEDA 物理层号和规则，继续限于双层。单网路径处理两个焊盘之间尚无走线的网络，多网任务按下文的有序授权执行。
 
 ```bash
 routeagent-lceda plan job/request.json --out job/attempt --via-layer 15
@@ -137,9 +137,12 @@ python -I -B -m route_agent.integrations.lceda.chain_entry \
 
 ## 真实工程副本复核
 
-复杂工程的可控目标切线与离线容量试验使用 `scripts/prepare_lceda_scale_copy.py` 、`scripts/prepare_lceda_stack_scale.py` 和 `scripts/lceda_capacity_probe.py`。切线脚本根据实际源文件摘要及逐项确认的目标铜记录创建独立工程副本，复核其它活动记录及文件完整性。叠层脚本检查 4–12 层信号栈、总物理厚度、授权切线及具名孔路径。容量脚本为规则及容量探针。若真实原厂独立开板对同网同层 T 形连接执行几何等价拆线，可使用 `scripts/normalize_lceda_t_node.py` 对两份真实冻结采样和新派生源进行严格覆盖证明，得到新源文件清单及新的预览授权。原生导入、精确源规则及真实规模化回执见[复杂工程联调记录](lceda-scale-acceptance.md)。
+[20 层与电气仿真记录](lceda-20l.md)给出了当前四仓基线、手动内层和 HDI 约束、测试板准备、SI/PDN 复算与输出解释。早期补丁供历史对照，联调应使用已包含配套改动的工作树。
 
-多网工作使用 [跨仓补丁](../doc/lceda/patches/README.md)，冻结请求的 `netRoutes` 与 `nets` 顺序一致。将多网请求交给原有 `plan`、`verify-plan` 命令，它们从内含的逐网设置读取布线意图。控制器 CLI 的 `--net-routes` 传递 JSON 数组，例子针对六层的三网样板。
+
+复杂工程的可控目标切线与离线容量试验使用 `scripts/prepare_lceda_scale_copy.py` 、`scripts/prepare_lceda_stack_scale.py` 和 `scripts/lceda_capacity_probe.py`。切线脚本根据实际源文件摘要及逐项确认的目标铜记录创建独立工程副本，复核其它活动记录及文件完整性。叠层脚本检查 4–20 层信号栈、总物理厚度、授权切线及具名孔路径。容量脚本为规则及容量探针。若真实原厂独立开板对同网同层 T 形连接执行几何等价拆线，可使用 `scripts/normalize_lceda_t_node.py` 对两份真实冻结采样和新派生源进行严格覆盖证明，得到新源文件清单及新的预览授权。原生导入、精确源规则及真实规模化回执见[复杂工程联调记录](lceda-scale-acceptance.md)。
+
+多网工作使用配对的 PCBWorld 和控制器集成分支，冻结请求的 `netRoutes` 与 `nets` 顺序一致。将多网请求交给原有 `plan`、`verify-plan` 命令，它们从内含的逐网设置读取布线意图。控制器 CLI 的 `--net-routes` 传递 JSON 数组，例子针对六层的三网样板。
 
 ```bash
 routes='[{"net":"GND"},{"net":"LED_X","manualLayers":[15,18],"viaChain":["TopInner1","Inner1Inner4","TopInner4"]},{"net":"V_LED","manualLayer":16}]'

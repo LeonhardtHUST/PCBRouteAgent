@@ -1,5 +1,9 @@
 # PCBWorld-Engine-LCEDA 联调需求 · PCBRouteAgent 逐步布线
 
+## 二十层联合验证
+
+`main` 上的 `0ef0471` 新增 20 层原生导出回读、末内层用途与厚度验证。IPC 仍为 1.9，C++ 摘要 `a07aa897`，沿用配对的 cache19 构建。不要将嘉立创层号 32 与 KiCad 的 In18.Cu 枚举 38 混用。详见[验收数据与复算步骤](../../docs/lceda-20l.md)。下文保留各阶段记录。
+
 ## 复杂板多网引擎验证
 
 配对 IPC `4c479af` 已提供 `get_connected_points` 真实铜连接簇与指定 `.kicad_dru` 的独立 DRC 检查。使用该版本完成 Smart Home 双层及十二层 32 网累计离线求解与最终宿主结果的独立复算，具名盲埋孔跨度核验通过，精确源规则错误为 0。当前引擎继续复用。直接连接簇锚点和真实几何证据见[规模化联调记录](../../docs/lceda-scale-acceptance.md)。

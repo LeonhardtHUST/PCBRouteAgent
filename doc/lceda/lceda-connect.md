@@ -1,5 +1,9 @@
 # lceda-connect 开发需求 · 接入 PCBRouteAgent 求解器
 
+## 二十层联合验证
+
+集成分支 `integration/pcbrouteagent-multinet` 已提交至 `1c3e52a`。控制器接收 `--electrical-intent` 与 `--fabrication-profile jlc-hdi-1`，校验多网回执及一阶盲埋孔。首次样板孔线间距未达 6 mil，现从源规则设置 0.18 mm。仿真侧严格比较所有端口、频率与参考阻抗。主工作树独立的 CAM 变更保持原状。详见[验收数据与复算步骤](../../docs/lceda-20l.md)。下文保留各阶段记录。
+
 ## 原生复杂项目回执
 
 本地 `integration/pcbrouteagent-multinet` 分支已有双内层、多网及原生复杂项目支持，原开发工作树仍独立维护。官方导入生成的 EPRJ3 工程说明文件纳入冻结清单，历史公制孔及多网新增的默认公制通孔按严格原盘、冻结计划、源 getter 和具体规则证明尺寸。圆形和长圆焊盘使用真实铜轮廓判断接触。具名公制孔、精确半格坐标和原始 Import Changes 诊断已依据四层和 32 网真实宿主证据增加严格复核。最终本地集成提交 `531da1d`，双层至 32 网、四层四网及十二层 32 网正式宿主验收通过。十二层任务自动落盘、两次独立重开、401 个既有铜保护及全板连通复核均通过，原有一项 Import Changes 保留。连接及源规则精确审计绑定离线报告与独立回放。增量见[复杂工程控制器补丁](patches/lceda-connect-complex.patch)与[规模化记录](../../docs/lceda-scale-acceptance.md)。
