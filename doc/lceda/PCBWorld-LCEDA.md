@@ -2,7 +2,7 @@
 
 ## 复杂工程本地集成
 
-本地 `integration/pcbrouteagent-multinet` 分支已合入双内层、多网及复杂工程转换修订。已针对真实 Smart Home 工程支持有效 ticket 日志、独立 NPTH、原圆孔偏移、精确纳米网格和原始轨迹间距复算。双层及十二层 32 网真实工作板离线完整通过，具名孔跨层及指定内层复核通过。新增[复杂工程补丁](patches/PCBWorld-LCEDA-complex.patch)，以多网补丁为基线，联调证据见[规模化记录](../../docs/lceda-scale-acceptance.md)。
+本地 `integration/pcbrouteagent-multinet` 分支已合入双内层、多网及复杂工程转换修订。已针对真实 Smart Home 工程支持有效 ticket 日志、独立 NPTH、原圆孔偏移、精确纳米网格和原始轨迹间距复算。本地集成提交 `3f48b91` 已支持双层及十二层 32 网真实工作板的离线求解和最终宿主回执复算，具名孔跨层及指定内层复核通过。新增[复杂工程补丁](patches/PCBWorld-LCEDA-complex.patch)，以多网补丁为基线，联调证据见[规模化记录](../../docs/lceda-scale-acceptance.md)。
 
 ## 多网增量交接
 

@@ -2,7 +2,7 @@
 
 ## 复杂板多网引擎验证
 
-配对 IPC `4c479af` 已提供 `get_connected_points` 真实铜连接簇与指定 `.kicad_dru` 的独立 DRC 检查。通过这些已有接口完成真实 Smart Home 双层及十二层 32 网累计离线求解、具名盲埋孔与源规则复算，无需修改当前引擎。直接连接簇锚点和真实几何证据见[规模化联调记录](../../docs/lceda-scale-acceptance.md)。
+配对 IPC `4c479af` 已提供 `get_connected_points` 真实铜连接簇与指定 `.kicad_dru` 的独立 DRC 检查。使用该版本完成 Smart Home 双层及十二层 32 网累计离线求解与最终宿主结果的独立复算，具名盲埋孔跨度核验通过，精确源规则错误为 0。当前引擎继续复用。直接连接簇锚点和真实几何证据见[规模化联调记录](../../docs/lceda-scale-acceptance.md)。
 
 ## 多网工作板复验
 
