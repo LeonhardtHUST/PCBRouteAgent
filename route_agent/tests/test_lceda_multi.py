@@ -35,6 +35,26 @@ class MultiProgressTests(unittest.TestCase):
         self.assertEqual(multi._paths(a, b, (1, 3, 4), 3, True), expected)
         self.assertEqual(multi._paths(a, b, (1, 3, 4), 3, False), (expected[1], expected[0], expected[2]))
 
+    def test_native_collinear_join_preserves_existing_lines(self):
+        def line(x1, y1, x2, y2, **overrides):
+            return dict(net="+5V", layer="F.Cu", width=0.254,
+                        startX=x1, startY=y1, endX=x2, endY=y2) | overrides
+
+        old = line(50, 51, 29, 51)
+        for join in (line(28, 51, 29, 51), line(29, 51, 28, 51)):
+            with self.subTest(join=join), self.assertRaisesRegex(multi.RouteRejected, "protected copper"):
+                multi._check_native_line_joins([old], [old, join])
+        for join in (
+            line(28, 52, 29, 51),
+            line(28, 51, 29, 51, width=0.3),
+            line(28, 51, 29, 51, layer="B.Cu"),
+            line(28, 51, 29, 51, net="B"),
+            line(27, 51, 28, 51),
+        ):
+            with self.subTest(join=join):
+                multi._check_native_line_joins([old], [old, join])
+        multi._check_native_line_joins([old], [old])
+
     def test_cluster_alternative_uses_verified_pad_center_and_authorized_layer(self):
         geometry = dict(copper_layers=[dict(id=n) for n in (1, 15, 16, 2)],
                         rules=dict(routing_layers=[1, 16, 2]))

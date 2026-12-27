@@ -78,8 +78,35 @@ def _safe_progress(before, after, target):
 def _additive_delta(before, after, net, geometry):
     from pcb_world.lceda.delta import compare_copper
 
-    return compare_copper(before, after, [net], copper_layers=_layer_ids(geometry),
-                          blind_vias=geometry["rules"].get("blind_vias"))
+    delta = compare_copper(before, after, [net], copper_layers=_layer_ids(geometry),
+                           blind_vias=geometry["rules"].get("blind_vias"))
+    _check_native_line_joins(before["lines"], after["lines"])
+    return delta
+
+
+def _check_native_line_joins(before, after):
+    """Reject collinear continuations that LCEDA can merge into existing copper."""
+
+    def line_key(line):
+        a = (round(line["startX"] * 1e6), round(line["startY"] * 1e6))
+        b = (round(line["endX"] * 1e6), round(line["endY"] * 1e6))
+        return line["net"], line["layer"], round(line["width"] * 1e6), min(a, b), max(a, b)
+
+    old = Counter(map(line_key, before))
+    added = Counter(map(line_key, after)) - old
+    if not added:
+        return
+    endpoints = {}
+    for net, layer, width, a, b in old:
+        endpoints.setdefault((net, layer, width, a), []).append(b)
+        endpoints.setdefault((net, layer, width, b), []).append(a)
+    for net, layer, width, a, b in added:
+        for join, end in ((a, b), (b, a)):
+            dx, dy = end[0] - join[0], end[1] - join[1]
+            for previous in endpoints.get((net, layer, width, join), ()):
+                px, py = previous[0] - join[0], previous[1] - join[1]
+                if dx * py == dy * px and dx * px + dy * py < 0:
+                    raise RouteRejected("native collinear join would replace protected copper")
 
 
 def _check_delta(delta, geometry, *, manual=None, chain=None, complete=False):
