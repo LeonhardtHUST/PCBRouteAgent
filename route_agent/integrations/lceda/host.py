@@ -355,10 +355,18 @@ def _diagnostic_refresh(run: Path, req: dict, summary: dict, first: dict, fresh:
     base, after, reopened = samples
     net = tuple(req["nets"]) if len(req["nets"]) > 1 else req["nets"][0]
     states = [_stage(sample, net) for sample in (base, after, refreshed, reopened)]
+    retained = {kind: count for kind, count in states[0]["drc"].items() if kind != "Connection Error"}
+    # The controller verifies the exact Import Changes leaf, allowing only its
+    # regenerated diagnostic index. Independently bind its count at each stage.
+    if retained and ("netRoutes" not in req or retained != {"Netlist Error": 1}
+                     or any(summary.get(kind + stage) != 1
+                            for kind in ("netlistErrors", "importChanges") for stage in ("Before", "After"))):
+        raise ValueError("unexpected diagnostic baseline DRC")
     if (states[0]["ratlines"] != states[0]["targetRatlines"]
             or not states[1]["targetRatlines"] or states[1]["ratlines"] != states[1]["targetRatlines"]
             or any(gap["length"] != 0 or gap["start"] != gap["end"] for gap in after["rats"]["items"])
-            or any(state["ratlines"] or state["drc"] for state in states[2:])
+            or {kind: count for kind, count in states[1]["drc"].items() if kind != "Connection Error"} != retained
+            or any(state["ratlines"] or state["drc"] != retained for state in states[2:])
             or _added(base, refreshed, net) != _added(base, reopened, net)
             or _spans(refreshed, _load(run, "agent/snapshot")["copperLayers"])
             != _spans(reopened, _load(run, "agent/snapshot")["copperLayers"])):

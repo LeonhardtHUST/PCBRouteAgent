@@ -10,7 +10,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from route_agent.integrations.lceda.host import main, summarize
+from route_agent.integrations.lceda.host import _diagnostic_refresh, main, summarize
 
 CHAIN = ["TopInner1", "Inner1Inner4", "TopInner4"]
 
@@ -322,6 +322,53 @@ class HostReviewTests(unittest.TestCase):
         self.write("reopened", snap)
         with self.assertRaises(ValueError):
             summarize(self.run, self.source, self.recovery)
+
+    def test_multinet_diagnostic_refresh_retains_verified_import_changes(self):
+        self.multilayer([1, 15, 16, 2], "outer")
+        req = self.read("request") | dict(nets=["A", "B"], netRoutes=[dict(net="A"), dict(net="B")])
+        gap = dict(net="A", length=0, start=dict(x=10, y=0), end=dict(x=10, y=0))
+        imported = dict(errorType="Netlist Error", ruleName="Import Changes")
+        connection = dict(errorType="Connection Error")
+        for stage, items, drc in (
+                ("base", [dict(net="A"), dict(net="B")], [connection, connection, imported]),
+                ("after", [gap], [connection, imported]),
+                ("reopened", [], [imported])):
+            sample = self.read(stage)
+            if stage != "base":
+                sample["state"]["Line"].append(dict(PrimitiveId="b", Net="B", Layer=16))
+            self.write(stage, sample | dict(rats=dict(hasMore=False, items=items, total=len(items)), drc=drc))
+        self.write("after-intent", self.read("base-intent"))
+        self.write("refreshed", self.read("reopened"))
+        self.write("refreshed-intent", dict(session="refresh", renderer=2, binding=dict(pcb="id")))
+        summary = dict(diagnosticReload=True, explicitSave=False, netlistErrorsBefore=1, netlistErrorsAfter=1,
+                       importChangesBefore=1, importChangesAfter=1)
+
+        def review(request, totals):
+            names = ("after", "after-intent", "refreshed", "refreshed-intent", "reopened", "reopened-intent", "disk")
+            self.write("agent-host", {name: hashlib.sha256((self.run / (name + ".json")).read_bytes()).hexdigest()
+                                      for name in names})
+            return _diagnostic_refresh(self.run, request, totals, self.read("base-intent"),
+                                       self.read("reopened-intent"), [self.read(s) for s in ("base", "after", "reopened")])
+
+        result = review(req, summary)
+        self.assertEqual(result["ratlines"], 0)
+        self.assertEqual(result["drc"], {"Netlist Error": 1})
+        with self.assertRaisesRegex(ValueError, "baseline DRC"):
+            review({k: v for k, v in req.items() if k != "netRoutes"}, summary)
+        for key in ("netlistErrorsBefore", "netlistErrorsAfter", "importChangesBefore", "importChangesAfter"):
+            with self.subTest(summary=key), self.assertRaisesRegex(ValueError, "baseline DRC"):
+                review(req, summary | {key: 0})
+        for stage, drc in (
+                ("base", [connection, dict(errorType="Clearance Error")]),
+                ("after", [connection]),
+                ("after", [connection, imported, imported]),
+                ("refreshed", []),
+                ("reopened", [connection, imported])):
+            original = self.read(stage)
+            self.write(stage, original | dict(drc=drc))
+            with self.subTest(stage=stage, drc=drc), self.assertRaisesRegex(ValueError, "diagnostic"):
+                review(req, summary)
+            self.write(stage, original)
 
     def test_unsupported_and_unbound_stacks(self):
         frozen = self.read("agent/snapshot")
