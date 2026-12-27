@@ -12,11 +12,11 @@
 
 后续复杂工程转换提交为 PCBWorld-LCEDA `46344de`、`ca32c09`、`3f48b91`，控制器提交为 lceda-connect `e8cb4a7`、`eaedc03`、`c0fd3c3`、`0ea8fc3`。对应[转换器](../doc/lceda/patches/PCBWorld-LCEDA-complex.patch)与[控制器](../doc/lceda/patches/lceda-connect-complex.patch)复杂工程增量接在既有多网补丁后。
 
-开始时两个主开发分支的双内层与多网补丁均未合入。使用 `git worktree add -b` 建立独立工作树，分别审查并提交基础补丁及其增量。原 lceda-connect 工作树有正在开发的 CAM 相关改动，保持其原有分支及修改。转换器多网提交同时补齐了底层 32 网界限，修订旧单网测试并验证两个合法目标和 33 网拒绝。对应[多网转换补丁](../doc/lceda/patches/PCBWorld-LCEDA-multinet.patch)已同步。所有提交暂留本地。
+开始时两个主开发分支的双内层与多网补丁均未合入。使用 `git worktree add -b` 建立独立工作树，分别审查并提交基础补丁及其增量。原 lceda-connect 工作树有正在开发的 CAM 相关改动，保持其原有分支及修改。转换器多网提交同时补齐了底层 32 网界限，修订旧单网测试并验证两个合法目标和 33 网拒绝。对应[多网转换补丁](../doc/lceda/patches/PCBWorld-LCEDA-multinet.patch)已同步。所有提交暂留本地。临时工作树清理后，将两个集成分支在本仓忽略目录 `runs/lceda/integration-worktrees` 重新检出，便于持续联调。
 
 集成分支相关测试中，转换器通过 252 项、跳过 23 项，控制器 Python 通过 68 项、跳过 3 项，TS 项目路由 19 项通过。本仓容量优化后 `core` 运行 235 项、`full` 运行 377 项（各跳过 4 项），配对引擎 `live` 及冻结协议 `exchange` 均通过。
 
-截至本轮再次勘察，原 lceda-connect 开发分支已推进至 `0c37453`，相对 `0dd77d9` 的新增提交集中于生产交付、CAM 与电测，`integrations/pcbworld-m1` 无提交差异。PCBWorld-LCEDA 与 PCBWorld-Engine-LCEDA 仍分别为 `b0064b8`、`4c479af`。
+截至本轮再次勘察，原 lceda-connect 开发分支已推进至 `20b123e`，相对 `0dd77d9` 的新增提交集中于生产交付、CAM 与电测，`integrations/pcbworld-m1` 无提交差异。PCBWorld-LCEDA 与 PCBWorld-Engine-LCEDA 仍分别为 `b0064b8`、`4c479af`。
 
 ## 十二层离线容量验证
 
@@ -81,7 +81,7 @@ Smart Home 候选来源为 lceda-connect 本地归档 `out/m13/search/c2c24b1c59
 | 12/4 | 404/24 | 12/5 | I1→I10，I2 指定 | 保存重开通过 |
 | 12/32 | 376/24 | 50/11 | I1→I10，I2 指定 | 保存重开通过 |
 
-十二层 32 网新增 2 个盲孔、1 个埋孔与 8 个通孔，线路分布 Top 28、Bottom 17、I1 2、I2 1、I10 2，全部目标及非目标焊盘组连通，精确源规则错误 0 → 0。确认保守引擎 DRC 112 → 32（26 项已有原规则间距及 6 项已有角度证据）。最终冻结源板 SHA-256 `46e2043d321189ddf00d3ad72a6572d2b8b054860f0413172ed2889f4cc217de`，完整源、副本变化及离线结果存于忽略的 `runs/lceda/scale-plan/smart-stack-12-final-32` 与 `smart-stack-12-chain139-32`。
+十二层 32 网新增 2 个盲孔、1 个埋孔与 8 个通孔，线路分布 Top 28、Bottom 17、I1 2、I2 1、I10 2，全部目标及非目标焊盘组连通，精确源规则错误 0 → 0。确认保守引擎 DRC 112 → 32（26 项已有原规则间距及 6 项已有角度证据）。最终冻结源板 SHA-256 `46e2043d321189ddf00d3ad72a6572d2b8b054860f0413172ed2889f4cc217de`，T 节点规范化后的十二层 32 网副本也独立完成 50 线、11 孔及全部网络连接复算，精确源规则错误为 0。完整源、副本变化及离线结果存于忽略的 `runs/lceda/scale-plan/smart-stack-12-final-32` 与 `smart-stack-12-chain139-32`。
 
 ### 实机验收
 
@@ -95,6 +95,8 @@ Smart Home 候选来源为 lceda-connect 本地归档 `out/m13/search/c2c24b1c59
 
 八网规范化副本 `project-0528db91e10e439f8592b5429fa14390` 全流程通过，宿主 402 线、24 孔完整保留，新增 10 线、1 孔，全板飞线 8 → 0 → 0、DRC 17 → 1 → 1。宿主保存摘要 `372b17c2c4cb20d6e51f393976b313d67556f2b4190729296529776857c28cc5`；本仓独立 `host` 与 `verify-plan` 均通过，9 个冻结源文件完整，精确源规则错误 0。
 
+十六网 `project-59af2d5ff30147a195988670d6a88029` 全流程通过，保护 394 线、24 孔，新增 21 线、2 孔，全板飞线 16 → 0 → 0、DRC 33 → 1 → 1。磁盘摘要 `6f4e46da0d8d2e8ae344c939ba466d6d6859bcec64a9dfca09336f6c2b384f58`。独立 `host` 和 `verify-plan` 通过，精确源规则错误 0。
+
 四层四网 `project-1bb69f4bd5054bfdb21babc51bdac396` 通过绑定、4 条全板飞线的宿主基线、离线计划和回执，随后写入调用返回未知。现存磁盘 PCB 和原始文件逐字节相等，隔离此次运行并禁止重派。对该磁盘的独立副本重新打开并只读采样，出现相同的 404 段线、24 个孔、4 条全板飞线、8 项连接类 DRC 和 1 项原始网表 DRC；铜 getter 逐项相同。控制器新增封闭式错误码及固定失败阶段标签记录，并保持未知写入禁止重派。
 
-本仓当前验证通过 `core` 250 项、`full` 392 项（各跳过 4 项）、`live`、`exchange`。转换器相关配对 IPC 回归 449 项通过、10 项跳过、23 子项通过；实际重复 UUID 修订的来源间距专项 20 项通过。控制器相关 Python 回归 78 项运行，3 项私有归档跳过，原生工程说明追加测试通过。
+本仓当前 `core` 运行 250 项、`full` 运行 392 项（各跳过 4 项，其余通过），`live`、`exchange` 均通过。转换器相关配对 IPC 回归 449 项通过、10 项跳过、23 子项通过；实际重复 UUID 修订的来源间距专项 20 项通过。控制器最新相关 Python 回归运行 92 项，5 项环境条件跳过。包含新公制通孔、原生工程说明及固定阶段调用诊断。
