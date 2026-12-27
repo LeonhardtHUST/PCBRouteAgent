@@ -109,6 +109,78 @@ index 76f03bd..febf26b 100644
              and before + added == after, "agent copper delta")
      receipt = dict(resultDigest=digest(result), agent=req["agent"])
      if "manualLayer" in req:
+diff --git a/integrations/pcbworld-m1/agent_geometry.py b/integrations/pcbworld-m1/agent_geometry.py
+index 0cd5e31..ffa59f5 100644
+--- a/integrations/pcbworld-m1/agent_geometry.py
++++ b/integrations/pcbworld-m1/agent_geometry.py
+@@ -16,6 +16,12 @@ def _near(p, a, b, diameter):
+     return 4 * ((p[0] - end[0]) ** 2 + (p[1] - end[1]) ** 2) <= diameter ** 2
+
+
++def _segments_contact(a, b, c, d, diameter):
++    return ((_cross(a, b, c) * _cross(a, b, d) < 0 and _cross(c, d, a) * _cross(c, d, b) < 0)
++            or _near(a, c, d, diameter) or _near(b, c, d, diameter)
++            or _near(c, a, b, diameter) or _near(d, a, b, diameter))
++
++
+ def _shapes(lines, vias):
+     for net, layer, x, y, u, v, width in lines:
+         yield net, (layer,), (x, y), (u, v), width
+@@ -34,7 +40,17 @@ def _pad_box(row):
+     w, h = (_ticks(value, "pad", positive=True) for value in pad[1:3])
+     if rotation % 180:
+         w, h = h, w
+-    return row["Net"], layer, (_ticks(row["X"], "pad"), _ticks(row["Y"], "pad")), w, h
++    capsule = len(pad) == 3 and (pad[0] == "OVAL" or pad[0] == "ELLIPSE" and w == h)
++    return row["Net"], layer, (_ticks(row["X"], "pad"), _ticks(row["Y"], "pad")), w, h, capsule
++
++
++def _capsule_contact(a, b, width, x, y, w, h):
++    # Circle and oval pads have a round-ended centerline. Double the grid
++    # to represent its half-tick endpoint offsets exactly.
++    dx, dy = max(w - h, 0), max(h - w, 0)
++    c, d = (2*x - dx, 2*y - dy), (2*x + dx, 2*y + dy)
++    return _segments_contact(tuple(2*i for i in a), tuple(2*i for i in b),
++                             c, d, 2*(width + min(w, h)))
+
+
+ def _bounds(shape):
+@@ -50,16 +66,20 @@ def check_contacts(existing, planned, pads):
+     for shape in _shapes(*planned):
+         net, layer, a, b, width = shape
+         x0, y0, x1, y1 = bounds = _bounds(shape)
+-        for other, lid, center, w, h in boxes:
++        for other, lid, center, w, h, capsule in boxes:
+             if other == net or (lid != 12 and lid not in layer):
+                 continue
+             x, y = center
+             if 2*x + w < x0 or 2*x - w > x1 or 2*y + h < y0 or 2*y - h > y1:
+                 continue
+-            # Separating axis normal to the trace. Inflate the pad's box by
+-            # the trace radius on both axes, conservatively including corners.
+-            if 2 * abs(_cross(a, b, center)) <= (abs(b[0] - a[0]) * (h + width)
+-                                                 + abs(b[1] - a[1]) * (w + width)):
++            if capsule:
++                contact = _capsule_contact(a, b, width, x, y, w, h)
++            else:
++                # Separating axis normal to the trace. Inflate the pad's box by
++                # the trace radius on both axes, conservatively including corners.
++                contact = 2 * abs(_cross(a, b, center)) <= (
++                    abs(b[0] - a[0]) * (h + width) + abs(b[1] - a[1]) * (w + width))
++            if contact:
+                 raise ValueError("agent pad contact")
+         for (left, bottom, right, top), (other, lid, c, d, size) in copper:
+             if right < x0 or left > x1 or top < y0 or bottom > y1:
+@@ -77,8 +97,6 @@ def check_contacts(existing, planned, pads):
+                 if a != b or c != d:
+                     continue  # line to same-net via
+             diameter = width + size
+-            if ((_cross(a, b, c) * _cross(a, b, d) < 0 and _cross(c, d, a) * _cross(c, d, b) < 0)
+-                    or _near(a, c, d, diameter) or _near(b, c, d, diameter)
+-                    or _near(c, a, b, diameter) or _near(d, a, b, diameter)):
++            if _segments_contact(a, b, c, d, diameter):
+                 raise ValueError("agent copper contact")
+         copper.append((bounds, shape))
 diff --git a/integrations/pcbworld-m1/project_editor.py b/integrations/pcbworld-m1/project_editor.py
 index 3005621..883f519 100644
 --- a/integrations/pcbworld-m1/project_editor.py
@@ -400,6 +472,81 @@ index 912b62b..df6975b 100644
 +        for bad in (dict(proven, X=11), dict(proven, Diameter=24.1), dict(proven, Net="OTHER")):
 +            with self.assertRaises(ValueError):
 +                entry.protected_vias([raw], [bad])
+diff --git a/integrations/pcbworld-m1/test_agent_geometry.py b/integrations/pcbworld-m1/test_agent_geometry.py
+new file mode 100644
+index 0000000..3d9f7ce
+--- /dev/null
++++ b/integrations/pcbworld-m1/test_agent_geometry.py
+@@ -0,0 +1,69 @@
++"""Rounded pad contact checks on the frozen collector grid."""
++import unittest
++
++from agent_geometry import _capsule_contact, check_contacts
++
++try:
++    from integrations.lceda_agent.acceptance import _ticks
++except ModuleNotFoundError as exc:
++    if exc.name not in ("integrations", "integrations.lceda_agent"):
++        raise
++    _ticks = None
++
++
++@unittest.skipUnless(_ticks, "collector required")
++class RoundedPadContactTests(unittest.TestCase):
++    def check(self, pad, line):
++        coordinates = tuple(_ticks(v, "test") for v in line)
++        trace = ("A", 1, *coordinates)
++        check_contacts(([], []), ([trace], []), [pad])
++
++    def pad(self, shape, x, y, w, h, rotation=0):
++        return dict(Layer=12, Net="B", X=x, Y=y, Rotation=rotation,
++                    Pad=[shape, w, h])
++
++    def test_round_copper_clears_diagonal_through_outer_box(self):
++        pad = self.pad("ELLIPSE", 0, 0, 63, 63)
++        line = (-50.00299, 15.37642, -16.51311, 48.86630, 10)
++        self.check(pad, line)
++        pad["Pad"] = ["RECT", 63, 63, 0]
++        with self.assertRaisesRegex(ValueError, "pad contact"):
++            self.check(pad, line)
++        pad["Pad"] = ["ELLIPSE", 63, 63]
++        with self.assertRaisesRegex(ValueError, "pad contact"):
++            self.check(pad, (-20, 36.5, 20, 36.5, 10))  # exact tangency
++        self.check(pad, (-20, 36.50001, 20, 36.50001, 10))
++
++    def test_oval_copper_and_rotation(self):
++        pad = self.pad("OVAL", 0, 0, 51.7, 64.7)
++        line = (-67.98240, 0.01772, 357.30650, 425.30661, 10)
++        self.check(pad, line)
++        pad["Pad"] = ["RECT", 51.7, 64.7, 0]
++        with self.assertRaisesRegex(ValueError, "pad contact"):
++            self.check(pad, line)
++        pad["Pad"] = ["OVAL", 51.7, 64.7]
++        with self.assertRaisesRegex(ValueError, "pad contact"):
++            self.check(pad, (-20, 37.35, 20, 37.35, 10))
++        pad["Rotation"] = 90
++        self.check(pad, (-20, 37.35, 20, 37.35, 10))
++        with self.assertRaisesRegex(ValueError, "pad contact"):
++            self.check(pad, (37.35, -20, 37.35, 20, 10))
++
++    def test_unknown_rounded_shape_detail_keeps_conservative_box(self):
++        pad = self.pad("ELLIPSE", 0, 0, 63, 63)
++        pad["Pad"].append(0)
++        with self.assertRaisesRegex(ValueError, "pad contact"):
++            self.check(pad, (-50.00299, 15.37642, -16.51311, 48.86630, 10))
++
++
++class CapsuleGridTests(unittest.TestCase):
++    def test_half_tick_endpoint_and_point_contact(self):
++        # A vertical 4-by-5 capsule ends at y=2.5. A width-1 point
++        # at y=3 is tangent, with no rounding of the centerline endpoints.
++        self.assertTrue(_capsule_contact((0, 3), (0, 3), 1, 0, 0, 4, 5))
++        self.assertFalse(_capsule_contact((0, 4), (0, 4), 1, 0, 0, 4, 5))
++        self.assertTrue(_capsule_contact((-5, 0), (5, 0), 1, 0, 0, 4, 5))
++
++
++if __name__ == "__main__":
++    unittest.main()
 diff --git a/integrations/pcbworld-m1/test_agent_multilayer.py b/integrations/pcbworld-m1/test_agent_multilayer.py
 index 51b164d..145980c 100644
 --- a/integrations/pcbworld-m1/test_agent_multilayer.py

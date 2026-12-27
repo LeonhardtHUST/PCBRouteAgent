@@ -10,7 +10,7 @@
 | PCBWorld-LCEDA | `b0064b8` | `integration/pcbrouteagent-multinet`，双内层 `ca4bade`，多网 `3632483` |
 | PCBWorld-Engine-LCEDA | `4c479af` | 继续复用原 IPC 1.9、cache19、C++ 摘要 `a07aa897` |
 
-后续复杂工程转换提交为 PCBWorld-LCEDA `46344de`、`ca32c09`、`3f48b91`，控制器提交为 lceda-connect `e8cb4a7`、`eaedc03`、`c0fd3c3`、`0ea8fc3`。对应[转换器](../doc/lceda/patches/PCBWorld-LCEDA-complex.patch)与[控制器](../doc/lceda/patches/lceda-connect-complex.patch)复杂工程增量接在既有多网补丁后。
+后续复杂工程转换提交为 PCBWorld-LCEDA `46344de`、`ca32c09`、`3f48b91`，控制器提交为 lceda-connect `e8cb4a7`、`eaedc03`、`c0fd3c3`、`0ea8fc3`、`ef76633`。对应[转换器](../doc/lceda/patches/PCBWorld-LCEDA-complex.patch)与[控制器](../doc/lceda/patches/lceda-connect-complex.patch)复杂工程增量接在既有多网补丁后。
 
 开始时两个主开发分支的双内层与多网补丁均未合入。使用 `git worktree add -b` 建立独立工作树，分别审查并提交基础补丁及其增量。原 lceda-connect 工作树有正在开发的 CAM 相关改动，保持其原有分支及修改。转换器多网提交同时补齐了底层 32 网界限，修订旧单网测试并验证两个合法目标和 33 网拒绝。对应[多网转换补丁](../doc/lceda/patches/PCBWorld-LCEDA-multinet.patch)已同步。所有提交暂留本地。临时工作树清理后，将两个集成分支在本仓忽略目录 `runs/lceda/integration-worktrees` 重新检出，便于持续联调。
 
@@ -96,6 +96,8 @@ Smart Home 候选来源为 lceda-connect 本地归档 `out/m13/search/c2c24b1c59
 八网规范化副本 `project-0528db91e10e439f8592b5429fa14390` 全流程通过，宿主 402 线、24 孔完整保留，新增 10 线、1 孔，全板飞线 8 → 0 → 0、DRC 17 → 1 → 1。宿主保存摘要 `372b17c2c4cb20d6e51f393976b313d67556f2b4190729296529776857c28cc5`；本仓独立 `host` 与 `verify-plan` 均通过，9 个冻结源文件完整，精确源规则错误 0。
 
 十六网 `project-59af2d5ff30147a195988670d6a88029` 全流程通过，保护 394 线、24 孔，新增 21 线、2 孔，全板飞线 16 → 0 → 0、DRC 33 → 1 → 1。磁盘摘要 `6f4e46da0d8d2e8ae344c939ba466d6d6859bcec64a9dfca09336f6c2b384f58`。独立 `host` 和 `verify-plan` 通过，精确源规则错误 0。
+
+二十四网 `project-b2d01ae29df047c6987c1249ad56e4d9` 离线计划通过，保护 386 线、24 孔，新增 29 线、2 孔，工作板飞线 24 → 0，精确源规则错误 0。控制器在写入前以焊盘外接矩形误拒绝两条走线。实测圆形及长圆形焊盘的铜边距分别为 0.247148 mm 和 0.320984 mm，均超过保守间距 0.15200122 mm。修订使用整数网格计算圆形及胶囊形铜轮廓，真实接触和相切仍拒绝，其他形状仍保留原检查。二十四网归档和 12 份已验收多网归档的计划只读复核均通过。57 项相关测试中 54 项通过、3 项跳过。
 
 四层四网 `project-1bb69f4bd5054bfdb21babc51bdac396` 通过绑定、4 条全板飞线的宿主基线、离线计划和回执，随后写入调用返回未知。现存磁盘 PCB 和原始文件逐字节相等，隔离此次运行并禁止重派。对该磁盘的独立副本重新打开并只读采样，出现相同的 404 段线、24 个孔、4 条全板飞线、8 项连接类 DRC 和 1 项原始网表 DRC；铜 getter 逐项相同。控制器新增封闭式错误码及固定失败阶段标签记录，并保持未知写入禁止重派。
 

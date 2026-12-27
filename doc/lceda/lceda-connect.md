@@ -2,7 +2,7 @@
 
 ## 原生复杂项目回执
 
-本地 `integration/pcbrouteagent-multinet` 分支已有双内层、多网及原生复杂项目支持，原开发工作树仍独立维护。官方导入生成的 EPRJ3 工程说明文件纳入冻结清单，历史公制孔及多网新增的默认公制通孔按严格原盘、冻结计划、源 getter 和具体规则证明尺寸。连接及源规则精确审计绑定离线报告与独立回放。增量见[复杂工程控制器补丁](patches/lceda-connect-complex.patch)与[规模化记录](../../docs/lceda-scale-acceptance.md)。
+本地 `integration/pcbrouteagent-multinet` 分支已有双内层、多网及原生复杂项目支持，原开发工作树仍独立维护。官方导入生成的 EPRJ3 工程说明文件纳入冻结清单，历史公制孔及多网新增的默认公制通孔按严格原盘、冻结计划、源 getter 和具体规则证明尺寸。圆形和长圆焊盘使用真实铜轮廓判断接触，二十四网的冻结计划复核通过。连接及源规则精确审计绑定离线报告与独立回放。增量见[复杂工程控制器补丁](patches/lceda-connect-complex.patch)与[规模化记录](../../docs/lceda-scale-acceptance.md)。
 
 ## 多网控制器交接
 

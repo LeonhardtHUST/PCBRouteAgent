@@ -10,7 +10,7 @@
 | `PCBWorld-LCEDA.patch` | `b0064b8` | 显式双内层许可、冻结几何及映射、具名三孔求解和独立工作板复验 |
 | `lceda-connect-multinet.patch` | 已应用 `lceda-connect.patch` | 有序多网冻结、逐网授权、累计增量单次写入、诊断重载及标准 CLI/MCP |
 | `PCBWorld-LCEDA-multinet.patch` | 已应用 `PCBWorld-LCEDA.patch` | 每网工作板授权、逐网连接状态、累积增量保护及最终全目标复算 |
-| `lceda-connect-complex.patch` | 已应用 `lceda-connect-multinet.patch` | 原生工程文件清单、公制旧孔及新孔源/磁盘复验、精确源间距回执、封闭式调用错误阶段 |
+| `lceda-connect-complex.patch` | 已应用 `lceda-connect-multinet.patch` | 原生工程文件清单、公制旧孔及新孔源/磁盘复验、精确源间距回执、封闭式调用错误阶段、圆形及长圆焊盘接触 |
 | `PCBWorld-LCEDA-complex.patch` | 已应用 `PCBWorld-LCEDA-multinet.patch` | 有效日志、NPTH、真实孔偏移、板框与整数网格、源规则几何及历史删除保护 |
 
 在与基线相符的独立 checkout 中运行以下命令，分别核对并应用补丁。变量指向本仓补丁和对应仓库的独立 checkout。
