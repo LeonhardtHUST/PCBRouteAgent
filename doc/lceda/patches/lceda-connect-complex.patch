@@ -556,10 +556,10 @@ index 0000000..3d9f7ce
 +if __name__ == "__main__":
 +    unittest.main()
 diff --git a/integrations/pcbworld-m1/test_agent_multilayer.py b/integrations/pcbworld-m1/test_agent_multilayer.py
-index 51b164d..a20f66b 100644
+index 51b164d..52b8564 100644
 --- a/integrations/pcbworld-m1/test_agent_multilayer.py
 +++ b/integrations/pcbworld-m1/test_agent_multilayer.py
-@@ -7,6 +7,411 @@ from test_user_verify import acceptance, multilayer
+@@ -7,6 +7,453 @@ from test_user_verify import acceptance, multilayer
  from user_verify import agent_layers, agent_stack, verify_agent_plan
 
 
@@ -839,6 +839,48 @@ index 51b164d..a20f66b 100644
 +        with self.assertRaises(ValueError):
 +            agent_serialized(self.base, self.after, reopened, self.plan, **options)
 +
++    def test_native_tie_at_connected_line_and_via_after_unit_conversion(self):
++        from copy import deepcopy
++        from user_verify import agent_serialized, source_map
++
++        # A real P23 line/via endpoint after mil conversion. The plan's
++        # double rounds up, while the same-grid raw getter rounds down.
++        proposed, getter, persisted = 1428.67055, 1428.6705499999998, 1428.6705
++        self.new_metric_via()
++        self.plan["lines"][-1]["x2"] = proposed
++        self.plan["lines"].append(dict(net="OUT", layer=2, x1=proposed, y1=50, x2=1442.2365, y2=50, width=5))
++        self.plan["vias"][0]["x"] = proposed
++        _, source = source_map(self.after["source"])
++        for kind, pid, key, value in (("LINE", "line-OUT", "endX", persisted),
++                                     ("VIA", "new-via", "centerX", persisted)):
++            body = source[kind, pid]
++            self.after["source"] = self.after["source"].replace(
++                self.record(kind, pid, body), self.record(kind, pid, dict(body, **{key: value})))
++        self.after["state"]["Line"][-1]["EndX"] = getter
++        self.after["state"]["Via"][-1]["X"] = getter
++        self.after["state"]["Line"].append(dict(self.after["state"]["Line"][-1],
++            PrimitiveId="second", Layer=2, StartX=getter, EndX=1442.2365))
++        self.after["source"] += self.record("LINE", "second", dict(source["LINE", "line-OUT"],
++            layerId=2, startX=persisted, endX=1442.2365))
++        fresh = deepcopy(self.after)
++        fresh["state"]["Line"][-2]["EndX"] = persisted
++        fresh["state"]["Line"][-1]["StartX"] = persisted
++        fresh["state"]["Via"][-1]["X"] = persisted
++        options = dict(nets=self.req["nets"], net_routes=self.req["netRoutes"])
++        _, _, plan = agent_serialized(self.base, self.after, fresh, self.plan, **options)
++        self.assertEqual(plan["lines"][-2]["x2"], persisted)
++        self.assertEqual(plan["lines"][-1]["x1"], persisted)
++        self.assertEqual(plan["vias"][0]["x"], persisted)
++        for invalid in (proposed, 1428.670549999):
++            bad = deepcopy(self.after)
++            bad["state"]["Via"][-1]["X"] = invalid
++            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
++                agent_serialized(self.base, bad, None, self.plan, **options)
++        bad = deepcopy(self.after)
++        bad["source"] = bad["source"].replace('"centerX": 1428.6705', '"centerX": 1428.6704')
++        with self.assertRaises(ValueError):
++            agent_serialized(self.base, bad, None, self.plan, **options)
++
 +    def named_metric_vias(self):
 +        from copy import deepcopy
 +
@@ -1105,7 +1147,7 @@ index 4da1f96..9f93a31 100644
          run = self.preview()
          route.record(run, "claim", self.args.revision)
 diff --git a/integrations/pcbworld-m1/user_verify.py b/integrations/pcbworld-m1/user_verify.py
-index 1fe1f19..03904bd 100644
+index 1fe1f19..4fccd0f 100644
 --- a/integrations/pcbworld-m1/user_verify.py
 +++ b/integrations/pcbworld-m1/user_verify.py
 @@ -445,6 +445,7 @@ def verify_agent_plan(base, nets, plan, *, manual=None, manual_layers=None, via_
@@ -1158,7 +1200,7 @@ index 1fe1f19..03904bd 100644
          return False
      # The source stores radii in mil, but the API reports diameters in mm.
      form = rule["form"]
-@@ -521,14 +542,150 @@ def _metric_native_through(row, body, base, records, *, agent=False):
+@@ -521,14 +542,148 @@ def _metric_native_through(row, body, base, records, *, agent=False):
      return True
 
 
@@ -1288,9 +1330,9 @@ index 1fe1f19..03904bd 100644
 +    def alternate(target, original, body, row, fields):
 +        from integrations.lceda_agent.acceptance import _ticks
 +
-+        # At an exact four-decimal halfway value the native binary double
-+        # may round down where the decimal proposal rounds up. Admit only
-+        # that exact alternate serialization, backed by the raw getter.
++        # Native unit conversion can move an exact four-decimal halfway
++        # coordinate's double across the tie while preserving its grid
++        # value. The raw getter must prove the alternate serialization.
 +        quantum = Decimal("0.0001")
 +        for key, api, persisted in fields:
 +            if body[persisted] == target[key]:
@@ -1300,8 +1342,6 @@ index 1fe1f19..03904bd 100644
 +                    and type(getter) in (int, float) and math.isfinite(getter)
 +                    and abs(Decimal(str(number)) / quantum) % 1 == Decimal("0.5")
 +                    and _ticks(number, "agent tie") == _ticks(getter, "agent tie")
-+                    and float(Decimal.from_float(float(number)).quantize(quantum, rounding=ROUND_HALF_UP))
-+                    == body[persisted]
 +                    and float(Decimal.from_float(float(getter)).quantize(quantum, rounding=ROUND_HALF_UP))
 +                    == body[persisted]):
 +                return False
@@ -1310,7 +1350,7 @@ index 1fe1f19..03904bd 100644
      result = deepcopy(plan)
      observations = [deepcopy(after), deepcopy(reopened)]
      records = source_map(base["source"])[1]
-@@ -545,12 +702,13 @@ def agent_serialized(base, after, reopened, plan):
+@@ -545,12 +700,13 @@ def agent_serialized(base, after, reopened, plan):
              identity = (target["net"], target.get("layer", target.get("blindRule", "")),
                          *(target[key] for key, _, _ in fields))
              require(identity not in expected, "agent serialization collision")
@@ -1325,7 +1365,7 @@ index 1fe1f19..03904bd 100644
              for row in sample["state"][kind]:
                  pid = row["PrimitiveId"]
                  if pid in old:
-@@ -558,10 +716,20 @@ def agent_serialized(base, after, reopened, plan):
+@@ -558,10 +714,20 @@ def agent_serialized(base, after, reopened, plan):
                  body = source[kind.upper(), pid]
                  identity = (row["Net"], row["Layer"] if kind == "Line" else row["DesignRuleBlindViaName"],
                              *(body[key] for _, _, key in fields))
@@ -1350,7 +1390,7 @@ index 1fe1f19..03904bd 100644
                  for key, api, persisted in fields:
                      # Before reopening, getters must still match the exact planned geometry.
                      # A reopened getter may instead expose the proven serialized value.
-@@ -571,7 +739,10 @@ def agent_serialized(base, after, reopened, plan):
+@@ -571,7 +737,10 @@ def agent_serialized(base, after, reopened, plan):
                          or (stage and math.isclose(value, body[persisted], rel_tol=0, abs_tol=1e-8))
                          or (metric and key in ("diameter", "drill"))), "agent getter mismatch")
                      row[api] = body[persisted]
@@ -1361,7 +1401,7 @@ index 1fe1f19..03904bd 100644
      return *observations, result
 
 
-@@ -596,7 +767,7 @@ def check_added(kind, row, body, layers, base, stack, rules, native=False, recor
+@@ -596,7 +765,7 @@ def check_added(kind, row, body, layers, base, stack, rules, native=False, recor
                      and {span[0], span[-1]} <= layers, "blind via source mismatch")
              _blind_size(base, body["viaDiameter"], body["holeDiameter"])
          pairs = (("X", "centerX"), ("Y", "centerY"))
@@ -1370,7 +1410,7 @@ index 1fe1f19..03904bd 100644
              pairs += (("HoleDiameter", "holeDiameter"), ("Diameter", "viaDiameter"))
      for api, source in pairs:
          # 4.1.128 serializes native solver coordinates to four decimal places.
-@@ -686,11 +857,12 @@ def _check_stack_drc(drc, source, added, rules):
+@@ -686,11 +855,12 @@ def _check_stack_drc(drc, source, added, rules):
          pairs.remove(pair)
 
 
@@ -1385,7 +1425,7 @@ index 1fe1f19..03904bd 100644
      except (KeyError, TypeError, IndexError, OverflowError, RecursionError) as exc:
          raise ValueError("invalid reload evidence") from exc
 
-@@ -729,7 +901,19 @@ def _check_reload_candidate(data, current, added, rules, drc, *, baseline=()):
+@@ -729,7 +899,19 @@ def _check_reload_candidate(data, current, added, rules, drc, *, baseline=()):
      require(not endpoints, "missing DRC on gap endpoint")
 
 
@@ -1406,7 +1446,7 @@ index 1fe1f19..03904bd 100644
      """Require the exact same copper and cleared diagnostics before full verification."""
      from integrations.lceda_agent import acceptance
      from integrations.lceda_agent.host_acceptance import assess_drc
-@@ -739,10 +923,20 @@ def verify_reloaded(after, refreshed):
+@@ -739,10 +921,20 @@ def verify_reloaded(after, refreshed):
      current = acceptance._snapshot(_geometry(refreshed), "refreshed")
      require(not acceptance._preservation(before, current, "refreshed")
              and not acceptance._preservation(current, before, "after"), "reload state drift")
@@ -1429,7 +1469,7 @@ index 1fe1f19..03904bd 100644
      from integrations.lceda_agent import acceptance
      from integrations.lceda_agent.host_acceptance import assess_drc
 
-@@ -811,10 +1005,16 @@ def _verify(base, after, reopened, nets, plan, *, before_reload=False, stack_rev
+@@ -811,10 +1003,16 @@ def _verify(base, after, reopened, nets, plan, *, before_reload=False, stack_rev
                  # observation carries exact zero-length endpoints at new holes.
                  require(raw_after["rats"] == data["rats"] and raw_after["drc"] == data["drc"],
                          "reload diagnostics changed")

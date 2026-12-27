@@ -10,13 +10,13 @@
 | PCBWorld-LCEDA | `b0064b8` | `integration/pcbrouteagent-multinet`，双内层 `ca4bade`，多网 `3632483` |
 | PCBWorld-Engine-LCEDA | `4c479af` | 继续复用原 IPC 1.9、cache19、C++ 摘要 `a07aa897` |
 
-后续复杂工程转换提交为 PCBWorld-LCEDA `46344de`、`ca32c09`、`3f48b91`，控制器提交为 lceda-connect `e8cb4a7`、`eaedc03`、`c0fd3c3`、`0ea8fc3`、`ef76633`、`1cf855b`。对应[转换器](../doc/lceda/patches/PCBWorld-LCEDA-complex.patch)与[控制器](../doc/lceda/patches/lceda-connect-complex.patch)复杂工程增量接在既有多网补丁后。
+后续复杂工程转换提交为 PCBWorld-LCEDA `46344de`、`ca32c09`、`3f48b91`，控制器提交为 lceda-connect `e8cb4a7`、`eaedc03`、`c0fd3c3`、`0ea8fc3`、`ef76633`、`1cf855b`、`531da1d`。对应[转换器](../doc/lceda/patches/PCBWorld-LCEDA-complex.patch)与[控制器](../doc/lceda/patches/lceda-connect-complex.patch)复杂工程增量接在既有多网补丁后。
 
 开始时两个主开发分支的双内层与多网补丁均未合入。使用 `git worktree add -b` 建立独立工作树，分别审查并提交基础补丁及其增量。原 lceda-connect 工作树有正在开发的 CAM 相关改动，保持其原有分支及修改。转换器多网提交同时补齐了底层 32 网界限，修订旧单网测试并验证两个合法目标和 33 网拒绝。对应[多网转换补丁](../doc/lceda/patches/PCBWorld-LCEDA-multinet.patch)已同步。所有提交暂留本地。临时工作树清理后，将两个集成分支在本仓忽略目录 `runs/lceda/integration-worktrees` 重新检出，便于持续联调。
 
 集成分支相关测试中，转换器通过 252 项、跳过 23 项，控制器 Python 通过 68 项、跳过 3 项，TS 项目路由 19 项通过。本仓容量优化后 `core` 运行 235 项、`full` 运行 377 项（各跳过 4 项），配对引擎 `live` 及冻结协议 `exchange` 均通过。
 
-截至本轮再次勘察，原 lceda-connect 开发分支已推进至 `20b123e`，相对 `0dd77d9` 的新增提交集中于生产交付、CAM 与电测，`integrations/pcbworld-m1` 无提交差异。PCBWorld-LCEDA 与 PCBWorld-Engine-LCEDA 仍分别为 `b0064b8`、`4c479af`。
+截至本轮再次勘察，原 lceda-connect 开发分支已推进至 `4af9af4`，相对 `0dd77d9` 的新增提交集中于生产交付、CAM 与电测，`integrations/pcbworld-m1` 无提交差异。PCBWorld-LCEDA 与 PCBWorld-Engine-LCEDA 仍分别为 `b0064b8`、`4c479af`。
 
 ## 十二层离线容量验证
 
@@ -101,10 +101,12 @@ Smart Home 候选来源为 lceda-connect 本地归档 `out/m13/search/c2c24b1c59
 
 二十四网正式复测 `project-8032dbdfe9c0487997cd1e392170aa38` 已通过宿主写入、自动落盘、独立重开及本仓 `host` 和 `verify-plan`。保护 386 线、24 孔，新增 29 线、2 孔，全板飞线 24 → 0 → 0，DRC 49 → 1 → 1。9 个冻结源文件完整，精确源规则错误为 0，保存 PCB 摘要 `9870923330b49920866223678a5c71ec4e039f48114f3e719c5d5c841566d58a`。
 
+双层 32 网 `project-0fe595372e7d4afcb128cb6319ff99a4` 实际写入 43 段线、6 个孔，保护 378 线、24 孔，全板飞线 32 → 0，DRC 65 → 1。控制器在 P23 两段线与孔的同一半格坐标复核时严格拒绝。冻结坐标 1428.67055 mil 和原始 getter 1428.6705499999998 mil 在采集整数网格上完全相同，getter 的精确二进制值推导源和磁盘序列化 1428.6705 mil。修订按实际 getter 证明相邻盘格，仅处理冻结的精确半格和同一整数网格。此失败归档经事后只读复核全部铜、计划、回执和九个盘文件通过，保存摘要 `41e5b0921e1480e8f10b7fbb43291dfd2ad54b13e1b5abb9cb128fd8b896e89f`，正式宿主验收仍须新副本独立重开。
+
 四层四网 `project-1bb69f4bd5054bfdb21babc51bdac396` 通过绑定、4 条全板飞线的宿主基线、离线计划和回执，随后写入调用返回未知。现存磁盘 PCB 和原始文件逐字节相等，隔离此次运行并禁止重派。对该磁盘的独立副本重新打开并只读采样，出现相同的 404 段线、24 个孔、4 条全板飞线、8 项连接类 DRC 和 1 项原始网表 DRC；铜 getter 逐项相同。控制器新增封闭式错误码及固定失败阶段标签记录，并保持未知写入禁止重派。
 
 规范化四层四网 `project-48be0e516ad34900bfa5e7286fd73296` 已取得 17 个创建回执，三个具名孔及两通孔的实际源、getter、冻结计划与盘记录匹配。宿主把新 +5V 末段与既有同层同宽共线铜合为一段，旧图元 ID 消失，因此拒绝此轮原铜保护验收。首次写入出现四条 $1N139 零长飞线，另有 7 项连接错误及原始 Import Changes 1 项。该持久化盘的独立只读副本重开后飞线为 0，七项连接错误清除，原始 Import Changes 完整保留，9 个盘文件摘要保持不变。
 
 本仓离线候选检查新增精确同网、同层、同宽、共线端点延伸拒绝条件，借由既有的候选搜索找到 +5V 的另一条等价可行路径。规范化四层四网重新离线通过（405 线、24 孔保护，新增 12 线、5 孔），十二层 32 网重新离线通过（377 线、24 孔保护，新增 50 线、11 孔）。两者精确源规则错误均为 0。控制器同时依据实际冻结公制默认规则、具名孔物理范围以及精确二进制半格序列化证明进行复核。诊断重开仅允许实测原始 Import Changes 的完整指纹保留，任何新增或未匹配错误仍拒绝。
 
-本仓当前 `core` 运行 252 项、`full` 运行 394 项（各跳过 4 项，其余通过），`live`、`exchange` 均通过。转换器相关配对 IPC 回归 449 项通过、10 项跳过、23 子项通过；实际重复 UUID 修订的来源间距专项 20 项通过。控制器最新相关 Python 回归运行 99 项，94 项通过、5 项跳过，覆盖新公制通孔、具名孔、圆形及长圆焊盘、四位序列化边界、原生工程说明及诊断重开。
+本仓当前 `core` 运行 252 项、`full` 运行 394 项（各跳过 4 项，其余通过），`live`、`exchange` 均通过。转换器相关配对 IPC 回归 449 项通过、10 项跳过、23 子项通过；实际重复 UUID 修订的来源间距专项 20 项通过。控制器最新相关 Python 回归运行 100 项，95 项通过、5 项跳过，覆盖新公制通孔、具名孔、圆形及长圆焊盘、四位序列化边界、原生工程说明及诊断重开。
