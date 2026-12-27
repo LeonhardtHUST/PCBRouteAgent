@@ -50,6 +50,16 @@ class ElectricalTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 layout_score(self.plan, dict(self.geom, **change))
 
+    def test_return_strips_must_overlap_on_one_net_and_layer(self):
+        strips = [dict(net="GND", layer=15, start=dict(x=0, y=y), end=dict(x=4, y=y), width=.6)
+                  for y in (-.15, -.55)]
+        geom = dict(self.geom, zones=[], lines=strips)
+        self.assertEqual(layout_score(self.plan, geom)["perNet"]["C"]["uncoveredMm"], 0)
+        for change in (dict(net="C"), dict(width=.1), dict(layer=16)):
+            geom["lines"] = [strips[0], dict(strips[1], **change)]
+            with self.assertRaisesRegex(ValueError, "reference plane"):
+                layout_score(self.plan, geom)
+
     def test_differential_requires_paired_targets(self):
         pair = dict(self.clock, role="differential", mate="V", maxSkewPs=10)
         self.intent["nets"]["C"] = pair

@@ -68,6 +68,36 @@ def _covered(line, points):
     return True
 
 
+def _reference_areas(geometry, ref, layers):
+    """Recognize solid rectangles made from overlapping parallel return tracks."""
+    areas = [z for z in geometry.get("zones", []) if z["layer"] in layers and z["net"] == ref]
+    if not layers:
+        return areas
+    groups = {}
+    for line in geometry.get("lines", []):
+        layer = line["layer"]
+        a, b = line["start"], line["end"]
+        if layer in layers and line["net"] == ref and a["y"] == b["y"]:
+            x, u = sorted((a["x"], b["x"]))
+            r = line["width"] / 2
+            groups.setdefault((layer, x, u), []).append((a["y"] - r, a["y"] + r))
+    for (layer, x, u), spans in groups.items():
+        if len(spans) < 2:
+            continue
+        spans.sort()
+        y, v = spans[0]
+        for lo, hi in spans[1:]:
+            if lo >= v:
+                break
+            v = max(v, hi)
+        else:
+            # Exclude the semicircular end caps. The union within this box
+            # is filled copper, even if the editor has no plane primitive.
+            areas.append(dict(layer=layer, net=ref, points_nm=[
+                [round(i * 1e6), round(j * 1e6)] for i, j in ((x, y), (u, y), (u, v), (x, v))]))
+    return areas
+
+
 def layout_score(plan, geometry):
     """Lower costs are preferable. Length and delay only cover added traces."""
     if plan.get("unit") != "mil":
@@ -79,7 +109,7 @@ def layout_score(plan, geometry):
     for name, spec in specs.items():
         role = spec["role"]
         refs = spec.get("referenceLayers", [])
-        zones = [z for z in geometry.get("zones", []) if z["layer"] in refs and z["net"] == spec["referenceNet"]]
+        zones = _reference_areas(geometry, spec.get("referenceNet"), refs)
         if set(refs) != {z["layer"] for z in zones} or not set(refs) <= set(ids):
             raise ValueError("unproven reference plane")
         if role == "power" and set(ids) != set(thickness):
