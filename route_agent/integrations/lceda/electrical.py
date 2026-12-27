@@ -52,20 +52,15 @@ def validate_intent(intent, nets):
     return specs
 
 
-def _covered(line, points):
-    # PCBWorld admits convex solid polygons. Include the trace end caps.
-    sign = 0
-    if len(points) < 3:
-        return False
-    for (x, y), (u, v) in zip(points, points[1:] + points[:1]):
-        dx, dy = u - x, v - y
-        margin = math.hypot(dx, dy) * line["width"] * 12700
-        for i in ("1", "2"):
-            area = dx * (-line["y" + i] * 25400 - y) - dy * (line["x" + i] * 25400 - x)
-            if not margin or abs(area) < margin or sign * area < 0:
-                return False
-            sign = 1 if area > 0 else -1
-    return True
+def _covered(line, zone):
+    """Cover both round caps and the full trace, including at notches and voids."""
+    from shapely import LineString, Polygon
+
+    copper = Polygon(zone["points_nm"], zone.get("holes_nm", ()))
+    if not copper.is_valid or copper.is_empty:
+        raise ValueError("invalid reference copper")
+    axis = LineString([(line["x" + i] * 25400, -line["y" + i] * 25400) for i in ("1", "2")])
+    return copper.covers(axis) and copper.boundary.distance(axis) >= line["width"] * 12700
 
 
 def _reference_areas(geometry, ref, layers):
@@ -130,7 +125,7 @@ def layout_score(plan, geometry):
             if role == "power":
                 resistance += ratio * spec["resistivityOhmM"] * 1000 / thickness[layer]
             if refs and not any(abs(ids.index(layer) - ids.index(z["layer"])) == 1
-                                and _covered(line, z["points_nm"]) for z in zones):
+                                and _covered(line, z) for z in zones):
                 uncovered += mm
         row = dict(role=role, lengthMm=length, vias=vias, uncoveredMm=uncovered if refs else None)
         # Weights express preferences, never fabrication or solver limits.

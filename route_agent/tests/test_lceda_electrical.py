@@ -50,6 +50,23 @@ class ElectricalTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 layout_score(self.plan, dict(self.geom, **change))
 
+    def test_reference_clearance_checks_middle_caps_holes_and_concavity(self):
+        zone = self.geom["zones"][0]
+        score = lambda: layout_score(self.plan, self.geom)["perNet"]["C"]["uncoveredMm"]
+        zone["holes_nm"] = [[[1000000, -300000], [1200000, -300000], [1200000, -350000], [1000000, -350000]]]
+        self.assertAlmostEqual(score(), 2.54)  # Only the edge of the trace crosses this void.
+        zone["holes_nm"][0] = [[x + 1850000, y] for x, y in zone["holes_nm"][0]]
+        self.assertAlmostEqual(score(), 2.54)  # The end cap reaches the cutout.
+        zone.pop("holes_nm")
+        zone["points_nm"][3:3] = [[2000000, -1000000], [2000000, -500000],
+                                  [1000000, -500000], [1000000, -1000000]]
+        self.assertEqual(score(), 0)
+        zone["points_nm"][4][1] = -200000
+        self.assertAlmostEqual(score(), 2.54)
+        zone["holes_nm"] = [[[0, 0], [1, 0], [1, 1]]]
+        with self.assertRaisesRegex(ValueError, "invalid reference"):
+            score()
+
     def test_return_strips_must_overlap_on_one_net_and_layer(self):
         strips = [dict(net="GND", layer=15, start=dict(x=0, y=y), end=dict(x=4, y=y), width=.6)
                   for y in (-.15, -.55)]
