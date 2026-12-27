@@ -458,14 +458,21 @@ def _fallback_choices(board, project, geometry, code, names, connectivity, edges
     yield from choices
 
 
-def _ordinary(board, project, geometry, route, stage):
+def _ordinary(board, project, geometry, route, stage, *, paired=None):
     """Complete a multi-pad or previously routed net by bounded walkaround steps."""
     from pcb_world.engine.kicad_engine import KiCadEngine
     from pcb_world.lceda.readback import read_board
 
     target = route["net"]
     manual = route.get("manualLayer")
-    rank = target in geometry.get("electricalIntent", {}).get("nets", {})
+    specs = geometry.get("electricalIntent", {}).get("nets", {})
+    mate = specs.get(target, {}).get("mate")
+
+    def accept(best):
+        if mate and paired is not None:
+            paired[target] = best[2]["lines"]
+        return best[1]
+
     baseline = read_board(board, project, geometry, [target], baseline=False)
     if baseline["padGroups"] < 2 or not baseline["airwires"]:
         raise RouteRejected("target already complete")
@@ -495,7 +502,7 @@ def _ordinary(board, project, geometry, route, stage):
         stop = _MAX_ATTEMPTS
         for a, b, path, landings, destination in chain(choices, fallback):
             if best and attempts >= stop:
-                return best[1]
+                return accept(best)
             attempts += 1
             if attempts > _MAX_ATTEMPTS:
                 raise RouteRejected(f"attempt limit exceeded for {target}")
@@ -543,14 +550,17 @@ def _ordinary(board, project, geometry, route, stage):
                     raise RouteRejected("candidate changed on reopen")
                 if observed["padGroups"] == 1 and observed["airwires"] == 0:
                     plan = _review_stage(baseline, observed, geometry, route)
-                    if not rank:
+                    if target not in specs:
                         return candidate
                     # Only compare independently reopened completions of this step.
-                    cost = layout_score(plan, geometry)["cost"]
+                    candidate_plan = plan
+                    if paired and mate in paired:
+                        candidate_plan = dict(plan, lines=plan["lines"] + paired[mate])
+                    cost = layout_score(candidate_plan, geometry)["cost"]
                     if best is None:
                         stop = min(stop, attempts + 3)
                     if best is None or cost < best[0]:
-                        best = cost, candidate
+                        best = cost, candidate, plan
                     continue
             except ValueError:
                 continue
@@ -561,7 +571,7 @@ def _ordinary(board, project, geometry, route, stage):
             break
         else:
             if best:
-                return best[1]
+                return accept(best)
             raise RouteRejected(f"no additive route for {target}")
     raise RouteRejected(f"step limit exceeded for {target}")
 
@@ -597,9 +607,11 @@ def route_multi(prepared: dict, board: Path, project: Path, routes: list[dict]) 
         raise FileExistsError(final)
     with TemporaryDirectory(dir=board.parent, prefix="multinet-") as directory:
         current = board
+        paired = {}
         for index, route in enumerate(routes):
             target = route["net"]
             view = routing_geometry(geometry, target)
+            differential = "mate" in geometry.get("electricalIntent", {}).get("nets", {}).get(target, {})
             stage = Path(directory) / str(index)
             stage.mkdir(mode=0o700)
             if route.get("viaChain") is not None:
@@ -607,12 +619,14 @@ def route_multi(prepared: dict, board: Path, project: Path, routes: list[dict]) 
                 next_board = route_one(current, project, geometry, target,
                                        via_chain=route["viaChain"], out=stage / "chain.kicad_pcb")
                 after = read_board(Path(next_board), project, view, [target], baseline=False)
-                _review_stage(before, after, view, route)
+                reviewed = _review_stage(before, after, view, route)
+                if differential:
+                    paired[target] = reviewed["lines"]
             else:
                 # _ordinary independently reopens and reviews each final
                 # candidate before returning it, including original copper,
                 # non-target connectivity, target intent, DRC and angles.
-                next_board = _ordinary(current, project, view, route, stage)
+                next_board = _ordinary(current, project, view, route, stage, paired=paired if differential else None)
             current = Path(next_board)
         # Publish atomically without clobbering an existing output. The temporary
         # link is removed with the private stage directory, leaving one regular

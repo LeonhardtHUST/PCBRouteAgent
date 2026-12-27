@@ -84,13 +84,16 @@ def _reference_areas(geometry, ref, layers):
     for (layer, x, u), spans in groups.items():
         if len(spans) < 2:
             continue
-        spans.sort()
-        y, v = spans[0]
-        for lo, hi in spans[1:]:
-            if lo >= v:
-                break
-            v = max(v, hi)
-        else:
+        merged = []
+        for lo, hi in sorted(spans):
+            if merged and lo < merged[-1][1]:
+                y, v, count = merged[-1]
+                merged[-1] = y, max(v, hi), count + 1
+            else:
+                merged.append((lo, hi, 1))
+        for y, v, count in merged:
+            if count < 2:
+                continue
             # Exclude the semicircular end caps. The union within this box
             # is filled copper, even if the editor has no plane primitive.
             areas.append(dict(layer=layer, net=ref, points_nm=[
@@ -143,8 +146,9 @@ def layout_score(plan, geometry):
         elif role == "ground":
             cost += squares
         results[name] = dict(row, cost=cost)
+    routed = {line["net"] for line in plan["lines"]}
     for name, spec in specs.items():
-        if "mate" in spec:
+        if "mate" in spec and {name, spec["mate"]} <= routed:
             row = results[name]
             skew = abs(row["addedDelayPs"] - results[spec["mate"]]["addedDelayPs"])
             row["addedSkewPs"] = skew

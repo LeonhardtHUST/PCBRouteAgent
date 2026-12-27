@@ -55,6 +55,8 @@ class ElectricalTests(unittest.TestCase):
                   for y in (-.15, -.55)]
         geom = dict(self.geom, zones=[], lines=strips)
         self.assertEqual(layout_score(self.plan, geom)["perNet"]["C"]["uncoveredMm"], 0)
+        geom["lines"] = [*strips, dict(strips[0], start=dict(x=0, y=3), end=dict(x=4, y=3))]
+        self.assertEqual(layout_score(self.plan, geom)["perNet"]["C"]["uncoveredMm"], 0)
         for change in (dict(net="C"), dict(width=.1), dict(layer=16)):
             geom["lines"] = [strips[0], dict(strips[1], **change)]
             with self.assertRaisesRegex(ValueError, "reference plane"):
@@ -66,6 +68,8 @@ class ElectricalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_intent(self.intent, self.geom["nets"])
         self.intent["nets"]["V"] = dict(pair, mate="C")
+        first_leg = dict(self.plan, lines=[self.plan["lines"][1]])
+        self.assertNotIn("addedSkewPs", layout_score(first_leg, self.geom)["perNet"]["C"])
         self.plan["lines"][0]["x2"] = 60
         score = layout_score(self.plan, self.geom)
         self.assertAlmostEqual(score["perNet"]["C"]["addedSkewPs"], 7.62)

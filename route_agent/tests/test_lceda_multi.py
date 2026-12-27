@@ -276,7 +276,7 @@ class CumulativeRoutingTests(unittest.TestCase):
         self.enterContext(patch.object(multi, "_review_stage", side_effect=self.review))
         self.enterContext(patch.object(multi, "_ordinary", side_effect=self.ordinary))
 
-    def ordinary(self, board, project, geometry, route, stage):
+    def ordinary(self, board, project, geometry, route, stage, *, paired=None):
         self.assertEqual(board.read_bytes(), b"baseline+A")
         self.assertEqual(project, self.project)
         self.assertEqual(geometry, dict(target="B"))
@@ -379,7 +379,7 @@ class OrdinaryReadbackTests(unittest.TestCase):
                     patch.object(multi, "_additive_delta", side_effect=[
                         step, dict(report=dict(empty=True))] * (2 if twice else 1)),
                     patch.object(multi, "_check_delta"),
-                    patch.object(multi, "layout_score", side_effect=[dict(cost=7), dict(cost=3)]),
+                    patch.object(multi, "layout_score", side_effect=[dict(cost=7), dict(cost=3)]) as score,
                     patch.object(multi, "_review_stage",
                                  side_effect=multi.RouteRejected("DRC regression") if rejected else None) as review,
                 ):
@@ -387,9 +387,12 @@ class OrdinaryReadbackTests(unittest.TestCase):
                         with self.assertRaisesRegex(multi.RouteRejected, "no additive route"):
                             multi._ordinary(board, project, {}, route, stage)
                     else:
-                        geometry = {"electricalIntent": {"nets": {"A": {}}}} if ranked else {}
-                        candidate = multi._ordinary(board, project, geometry, route, stage)
+                        geometry = {"electricalIntent": {"nets": {"A": {"mate": "B"}}}} if ranked else {}
+                        review.return_value = {"lines": [{"net": "A"}]}
+                        paired = {"B": [{"net": "B"}]}
+                        candidate = multi._ordinary(board, project, geometry, route, stage, paired=paired)
                         if ranked:
+                            self.assertEqual(score.call_args.args[0]["lines"], paired["A"] + paired["B"])
                             self.assertEqual(candidate.name, "step-0-attempt-2.kicad_pcb")
                         self.assertEqual(candidate.read_bytes(), b"baseline+A")
                     if twice:
