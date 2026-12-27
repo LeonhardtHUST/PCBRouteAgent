@@ -83,14 +83,20 @@ def solve(z, y, edges, ports, freq, load, segments, out):
         analysis = f"sp lin 1 {freq} {freq}"
         vectors = "s_1_1 s_2_1 s_1_2 s_2_2"
     else:
-        source, cap, probe = ports
-        values = [float(load[k]) for k in ("sourceOhm", "sourceH", "esrOhm", "eslH", "capF")]
+        source, branch, probe = ports
+        divider = "dividerOhm" in load
+        keys = ("sourceOhm", "sourceH") + (("dividerOhm",) if divider else ("esrOhm", "eslH", "capF"))
+        if divider and set(load) != set(keys):
+            raise ValueError("ambiguous divider load")
+        values = [float(load[k]) for k in keys]
         if not all(math.isfinite(v) and v >= 0 for v in values) or not values[-1]:
-            raise ValueError("expected passive source and positive decoupling capacitance")
-        rs, ls, esr, esl, capacitance = values
-        _series(deck, "source", f"n{source}", "0", rs, ls)
-        _series(deck, "dec", f"n{cap}", "dec", esr, esl)
-        deck.append(f"Cdec dec 0 {capacitance}")
+            raise ValueError("expected passive source and positive capacitance or divider resistance")
+        _series(deck, "source", f"n{source}", "0", *values[:2])
+        if divider:
+            deck.append(f"Rdivider n{branch} 0 {values[2]}")
+        else:
+            _series(deck, "dec", f"n{branch}", "dec", *values[2:4])
+            deck.append(f"Cdec dec 0 {values[4]}")
         deck.append(f"Itest 0 n{probe} " + ("DC 0 AC 1" if freq else "DC 1"))
         # .op normally uses a node voltage as its scale. Label it explicitly as DC.
         analysis = f"ac lin 1 {freq} {freq}" if freq else "op\nlet hz = 0\nsetscale hz"
