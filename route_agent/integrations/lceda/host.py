@@ -181,7 +181,7 @@ def _stack(run: Path, req: dict) -> list[int]:
     frozen = _load(run, "agent/snapshot")
     stack = frozen["copperLayers"]
     if (frozen["boardUuid"] != req["pcb"] or frozen["sourceDigest"] != req["files"][req["board"]]
-            or not isinstance(stack, list) or len(stack) not in (2, 4, 6, 8, 10, 12)
+            or not isinstance(stack, list) or len(stack) not in range(2, 21, 2)
             or any(type(i) is not int for i in stack) or len(set(stack)) != len(stack)
             or stack[0] != 1 or stack[-1] != 2 or any(not 15 <= i <= 46 for i in stack[1:-1])):
         raise ValueError("invalid frozen copper stack")

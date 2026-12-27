@@ -27,7 +27,7 @@ def original_records():
         ("VIA", "existing"): dict(netName="GND", holeDiameter=12.0078, viaDiameter=24.0158),
         ("COMPONENT", "device"): dict(layerId=2),
     }
-    for layer in range(15, 25):
+    for layer in range(15, 33):
         records[layer_key("LAYER", layer)] = dict(
             layerId=layer, layerType="SIGNAL", use=False, show=False, locked=False,
             inactiveColor="#a.492f" if layer == 24 else "#15492f")
@@ -64,7 +64,7 @@ class StackFixtureTests(unittest.TestCase):
                 for kind, identifier in (("LINE", "outer"), ("VIA", "existing"), ("COMPONENT", "device")):
                     self.assertEqual(final[kind, identifier], original[kind, identifier])
                     self.assertNotIn((kind, identifier), changes)
-                self.assertEqual([layer for layer in range(15, 25)
+                self.assertEqual([layer for layer in range(15, 33)
                                   if final[layer_key("LAYER", layer)]["use"]], inner)
                 for index, layer in enumerate(inner):
                     self.assertTrue(final[layer_key("LAYER", layer)]["show"])
@@ -80,8 +80,22 @@ class StackFixtureTests(unittest.TestCase):
                 self.assertEqual(final[layer_key("LAYER", 24)]["inactiveColor"],
                                  "#15492f" if layers == 12 else "#a.492f")
 
+    def test_high_layer_derivatives_only_allow_through_vias(self):
+        for count in range(14, 21, 2):
+            source = original_records()
+            updates, order, names = stack_changes(source, count, [1, 2])
+            self.assertEqual(len(order), count)
+            self.assertEqual(order[-2], count + 12)
+            self.assertEqual(names, [])
+            self.assertNotIn(BLIND, updates)
+            self.assertNotIn(RADIUS, updates)
+            self.assertEqual(physical_thickness(source | updates), physical_thickness(source))
+            for (kind, key), body in updates.items():
+                if kind == "LAYER_PHYS" and json.loads(key)[1] >= 361:
+                    self.assertGreater(body["thickness"] * 25.4, 50)
+
     def test_reject_unsupported_source_or_stack(self):
-        for layers, order in ((2, [1, 2]), (5, [1, 2]), (14, [1, 2]), (4, [1, 15, 16, 2])):
+        for layers, order in ((2, [1, 2]), (5, [1, 2]), (22, [1, 2]), (4, [1, 15, 16, 2])):
             with self.subTest(layers=layers, order=order), self.assertRaises(ValueError):
                 stack_changes(original_records(), layers, order)
         for key, change in (

@@ -35,7 +35,7 @@ def _inspect(board: Path, project: Path, blind_spans=()) -> BoardState:
     with closing(PLUGIN.open_driver(str(board), str(project))) as driver:
         identity = paths.require_runtime_identity(driver.e)
         layers = tuple(driver.layer_names())
-        if (driver.info().rules_source != "kicad_pro" or len(layers) not in (2, 4, 6, 8, 10, 12)
+        if (driver.info().rules_source != "kicad_pro" or len(layers) not in range(2, 21, 2)
                 or layers != ("F.Cu", *(f"In{i}.Cu" for i in range(1, len(layers) - 1)), "B.Cu")):
             raise ValueError("expected a supported signal board with loaded project rules")
         arcs = driver.e.get_track_arcs()

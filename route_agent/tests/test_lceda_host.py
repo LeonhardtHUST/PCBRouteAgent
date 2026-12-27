@@ -89,7 +89,7 @@ class HostReviewTests(unittest.TestCase):
         for stack, rule, kind, span in (
             ([1, 16, 15, 2], "outer", "blind", [1, 16]),
             ([1, 18, 16, 15, 17, 2], "inner", "buried", [18, 16, 15, 17]),
-            ([1, *range(15, 25), 2], None, "through", [1, *range(15, 25), 2]),
+            *(([1, *range(15, end), 2], None, "through", [1, *range(15, end), 2]) for end in range(25, 34, 2)),
         ):
             with self.subTest(kind=kind):
                 self.multilayer(stack, rule)
@@ -372,7 +372,7 @@ class HostReviewTests(unittest.TestCase):
 
     def test_unsupported_and_unbound_stacks(self):
         frozen = self.read("agent/snapshot")
-        for change in (dict(copperLayers=[1, 15, 2]), dict(copperLayers=[1, *range(15, 27), 2]),
+        for change in (dict(copperLayers=[1, 15, 2]), dict(copperLayers=[1, *range(15, 35), 2]),
                        dict(copperLayers=[1, 15, 15, 2]), dict(copperLayers=[1, 2, 15, 16]), dict(copperLayers=[1, 3, 4, 2]),
                        dict(boardUuid="other"), dict(sourceDigest="changed")):
             self.write("agent/snapshot", frozen | change)

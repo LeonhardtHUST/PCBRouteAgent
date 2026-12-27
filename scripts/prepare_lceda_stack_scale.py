@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import runpy
+import shutil
 from decimal import Decimal
 from pathlib import Path
 
@@ -49,8 +50,8 @@ def _stack_changes(active, layers, source_order):
     if source_order != [1, 2]:
         raise ValueError("expected the two-layer source stack")
     # Preserve total physical thickness and all existing outer copper material.
-    if layers not in (4, 6, 8, 10, 12):
-        raise ValueError("expected an even stack of 4–12 layers")
+    if layers not in range(4, 21, 2):
+        raise ValueError("expected an even stack of 4–20 layers")
     changes = {}
     inner = list(range(15, 13 + layers))
     for layer in inner:
@@ -67,7 +68,8 @@ def _stack_changes(active, layers, source_order):
     substrate = active[_layer_key("LAYER", 361)]
     physical = active[_layer_key("LAYER_PHYS", 361)]
     foil = active[_layer_key("LAYER_PHYS", 1)]
-    inner_thickness = Decimal("1.378")
+    # Thinner finished foil for the high-layer test vehicle.
+    inner_thickness = Decimal("0.6" if layers > 12 else "1.378")
     room = Decimal(str(physical["thickness"])) - inner_thickness * len(inner)
     if layers == 4:
         dielectric = [Decimal("7.874"), room - Decimal("15.748"), Decimal("7.874")]
@@ -95,6 +97,8 @@ def _stack_changes(active, layers, source_order):
     blind = active[blind_key]
     if blind["ruleContext"]["blinds"]["content"] or blind["ruleState"] != "DEFAULT":
         raise ValueError("expected an original empty blind rule")
+    if layers > 12:
+        return changes, [1, *inner, 2], []
     last = layers - 2
     chain = [
         ("TopInner1", 1, inner[0]),
@@ -150,17 +154,42 @@ def prepare(source, manifest, count, layers, chain_net, manual_net, output):
         raise ValueError("missing or ambiguous original board")
     original_board, = board_candidates
     original_bytes = original_board.read_bytes()
-    if digest(original_bytes) != manifest["sourceDigest"]:
+    relative = original_board.relative_to(source.parent).as_posix()
+    if layers > 12:
+        # Reuse the authorized bridge cuts, changing only the physical stack.
+        files = common["inventory"](source.parent)
+        nets = manifest["nets"]
+        if (files != manifest["preparedFiles"] or len(nets) != count or not 2 <= count <= 32
+                or len(set(nets)) != count or manual_net not in nets
+                or manifest["netRoutes"] != [dict(net=n) for n in nets]
+                or output.resolve().is_relative_to(source.parent)):
+            raise ValueError("expected an inventoried through-via source and target")
+        source_digest = files[relative]
+    else:
+        source_digest = manifest["sourceDigest"]
+    if digest(original_bytes) != source_digest:
         raise ValueError("stack manifest differs from the frozen original board")
-    initial = load_strict(original_board, pcb, manifest["sourceDigest"])
+    initial = load_strict(original_board, pcb, source_digest)
     original_docs = active_docs(parse_container(original_board, source_bytes=original_bytes, strict=True))
     active = original_docs[document]
-    original = manifest["cutRoutes"]
     initial_rules = effective_rules(initial)
     changes, order, chain = _stack_changes(active, layers, source_stack(initial))
-    common["select_cuts"](manifest, len(original), active)
-    adjusted = _target_routes(original, active, count, chain_net, manual_net)
-    proof = common["prepare"](source, {**manifest, "cutRoutes": adjusted}, count, output)
+    if chain:
+        original = manifest["cutRoutes"]
+        common["select_cuts"](manifest, len(original), active)
+        adjusted = _target_routes(original, active, count, chain_net, manual_net)
+        proof = common["prepare"](source, {**manifest, "cutRoutes": adjusted}, count, output)
+        routes = [dict(net=chain_net, manualLayers=[order[1], order[-2]], viaChain=chain),
+                  dict(net=manual_net, manualLayer=16),
+                  *[dict(net=name) for name in proof["nets"][2:]]]
+    else:
+        output.mkdir(mode=0o700, parents=True)
+        folder = output / "project"
+        shutil.copytree(source.parent, folder)
+        proof = dict(status="prepared", project=str((folder / source.name).resolve()), pcb=pcb, nets=nets,
+                     sourceFiles=files, preparedFiles=files,
+                     preservedCopper=sum(k[0] in {"LINE", "VIA"} for k in active))
+        routes = [dict(net=n, manualLayer=order[-2]) if n == manual_net else dict(net=n) for n in nets]
     copied = Path(proof["project"]).parent / original_board.relative_to(source.parent)
     raw = copied.read_bytes()
     before = active_docs(parse_container(copied, source_bytes=raw, strict=True))
@@ -180,14 +209,10 @@ def prepare(source, manifest, count, layers, chain_net, manual_net, output):
     via_dimensions = {key: rules[key] for key in via_keys}
     if via_dimensions != {key: initial_rules[key] for key in via_keys}:
         raise ValueError("existing via size rule changed")
-    relative = original_board.relative_to(source.parent).as_posix()
     prepared_files = {**proof["preparedFiles"], relative: digest(after_bytes)}
     if (common["inventory"](copied.parent.parent) != prepared_files
             or common["inventory"](source.parent) != proof["sourceFiles"]):
         raise ValueError("unrelated project source file changed")
-    routes = [dict(net=chain_net, manualLayers=[order[1], order[-2]], viaChain=chain),
-              dict(net=manual_net, manualLayer=16),
-              *[dict(net=name) for name in proof["nets"][2:]]]
     proof.update(preparedFiles=prepared_files, copperLayers=order, netRoutes=routes,
                  originalCopperLayers=[1, 2], viaDimensionsMm=via_dimensions,
                  stackChanges=[dict(type=key[0], id=key[1], before=before[document].get(key), after=body)
@@ -201,7 +226,7 @@ def main():
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--nets", type=int, choices=range(2, 33), default=4)
-    parser.add_argument("--layers", type=int, choices=range(4, 13, 2), required=True)
+    parser.add_argument("--layers", type=int, choices=range(4, 21, 2), required=True)
     parser.add_argument("--chain-net", default="$1N139")
     parser.add_argument("--manual-net", default="$1N138")
     parser.add_argument("--output", type=Path, required=True)
