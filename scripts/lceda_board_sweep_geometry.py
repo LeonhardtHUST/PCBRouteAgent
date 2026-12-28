@@ -89,7 +89,8 @@ def verify_pours(disk, export, state):
     for i, row in fills.items():
         owner, layer = disk["POUR", i], owners[i]["Layer"]
         require(owner["layerId"] == layer == getters[i]["Layer"] and owner["netName"] == owners[i]["Net"]
-                and getters[i]["PourPrimitiveId"] == i and row["pourFill"], "different pour binding or missing fill")
+                and owner["locked"] == owners[i]["PrimitiveLock"] and getters[i]["PourPrimitiveId"] == i and row["pourFill"]
+                and len(row["pourFill"]) == len({a["id"] for a in row["pourFill"]}), "different pour binding or missing fill")
         for a, b, c in zip(row["pourFill"], source[i]["pourFill"], getters[i]["PourFills"], strict=True):
             require(a["id"] == b["id"] == c["id"] and a["fill"] == b["fill"] == c["fill"]
                     and a["strokeWidth"] == b["strokeWidth"] == c["lineWidth"]
@@ -119,6 +120,8 @@ def pins(disk, export, docs, state):
         fp = attrs[cid, "Footprint"]
         local, pad = docs[fp]["PAD", pin], pads[uid]
         require(tag == kind and uid not in result and sample["Footprint"]["uuid"] == fp
+                and math.dist((part["x"], part["y"]), (sample["X"], sample["Y"])) < 1e-8
+                and sample["Designator"] == attrs[cid, "Designator"] and sample["PrimitiveLock"] == part["locked"]
                 and (part["layerId"], part["angle"] % 360) == (sample["Layer"], sample["Rotation"] % 360)
                 and number == pad["PadNumber"] == local["num"] and pad["Net"] == row["padNet"], "changed pad binding")
         origin = complex(part["x"], part["y"])
@@ -131,14 +134,26 @@ def pins(disk, export, docs, state):
                 and pad["Layer"] == (12 if local["layerId"] == 12 else part["layerId"])
                 and shape["padType"] == values[0] and bool(pad["SpecialPad"]) == bool(local["specialPad"])
                 and pad["Metallization"] == local["plated"], "changed pad position or shape")
+        hole = local["hole"]
+        # 4.1.128 shows a synthetic round Hole even on undrilled polygon SMDs.
+        synthetic = values[0] == "POLYGON" and pad["Layer"] in (1, 2) and not hole and pad["Hole"] is not None
+        if hole:
+            match = (pad["Hole"] and hole["holeType"] == pad["Hole"][0] == "ROUND"
+                     and abs(pad["Hole"][1] - hole["width"]) <= 1e-8 and hole["width"] == hole["height"])
+        else:
+            match = pad["Hole"] is None or (synthetic and pad["Hole"][0] == "ROUND" and pad["Hole"][1] > 0)
+        require(match
+                and pad["HoleOffsetX"] == pad["HoleOffsetY"] == local["padOffsetX"] == local["padOffsetY"] == 0,
+                "changed pad drill or unsupported offset")
         if values[0] == "POLYGON":
             a, b = rotation.real, rotation.imag
             land = affine_transform(polygon(shape["path"]), [a, -sign*b, b, sign*a, origin.real, origin.imag])
             require(land.hausdorff_distance(polygon(values[1])) < .0001, "changed polygon pad")
         else:
-            require(abs(shape["width"] - values[1]) <= .050001 and abs(shape["height"] - values[2]) <= .050001,
+            require(abs(shape["width"] - values[1]) <= .050001 and abs(shape["height"] - values[2]) <= .050001
+                    and (values[0] != "RECT" or values[3] == shape["radius"]),
                     "changed pad dimensions")
-        result[uid] = dict(pad, pin=attrs[cid, "Designator"] + "." + number)
+        result[uid] = dict(pad, pin=attrs[cid, "Designator"] + "." + number, diskHole=hole)
     require(pads.keys() == result.keys() | {i for k, i in disk if k == "PAD"}
             and all(not p["Net"] for i, p in pads.items() if i not in result), "unbound getter pad")
     return result
@@ -151,21 +166,30 @@ def extract(saved, reopened):
     disk, export = docs[pcb], live[pcb]
     state = reopened["state"]
     require(not any(state[k] for k in ("Arc", "Fill", "Region"))
+            and all(not p["Net"] for p in state["Polyline"])
             and not any(k in {"ARC", "FILL", "REGION"} for k, i in disk.keys() | export.keys()), "unsupported copper")
     nets = set(keyed(disk, "NET")) - {""}
     require(nets and len(nets) == len(set(map(str.upper, nets))) and set(map(str.upper, nets)) == set(keyed(export, "NET")) - {""}, "different net inventory")
     stack = keyed(disk, "LAYER_PHYS")
     order = stackup(stack, keyed(export, "LAYER_PHYS"))
     copper = order[::2]
+    active = [p["id"] for p in reopened["layers"] if p["type"] in ("SIGNAL", "PLANE") and p["layerStatus"]]
+    require(sorted(active) == sorted(copper), "active layers differ from stack")
     proof = readback.readback(disk, export, state)
     proof.update(readback.short_lines(disk, state))
-    proof.update(pcb=pcb, ratlines=reopened["rats"]["total"], drcCategories=[x["name"] for x in reopened["drc"]])
+    proof.update(pcb=pcb, ratlines=reopened["rats"]["total"], drcCategories=Counter(
+        leaf["errorObjType"] for group in reopened["drc"] for category in group["list"] for leaf in category["list"]))
     require(not reopened["rats"]["hasMore"] and proof["ratlines"] == len(reopened["rats"]["items"]), "incomplete ratlines")
     pours = verify_pours(disk, export, state)
     pads = pins(disk, export, docs, state)
+    proof["undrilledSmdGetterHoles"] = {uid: p["Hole"] for uid, p in pads.items() if p["Hole"] and not p["diskHole"]}
     vias = index(state, "Via")
     require({i for k, i in disk if k == "LINE"} - proof["lines"].keys() == {i for k, i in export if k == "LINE"}, "different trace IDs")
     data = {net: dict(lines=[], pads=[], vias=[], pours=[]) for net in sorted(nets)}
+    open_nets = Counter(r["net"].upper() for r in reopened["rats"]["items"])
+    require(open_nets.keys() <= set(map(str.upper, nets)), "undeclared ratline net")
+    for name, net in data.items():
+        net["ratlines"] = open_nets[name.upper()]
     for pad in pads.values():
         if pad["Net"]:
             data[pad["Net"]]["pads"].append(pad)
@@ -183,9 +207,11 @@ def extract(saved, reopened):
         require(net in nets and net == b["netName"], "undeclared or changed net")
         if kind == "VIA":
             v = vias[key]
+            # Observed 4.1.128 getter rounding is up to +0.1 mil.
             require(a["viaType"] == b["viaType"] == "NORMAL" and v["ViaType"] == 0
+                    and -.000001 <= v["HoleDiameter"] - a["holeDiameter"] <= .100001
                     and v["PrimitiveLock"] == a["locked"] and 0 < a["holeDiameter"] < a["viaDiameter"], "unsupported via")
-            data[net]["vias"].append(dict(v, unused=a["unusedInnerLayers"]))
+            data[net]["vias"].append(dict(v, unused=a["unusedInnerLayers"], diskDrillMil=a["holeDiameter"]))
             continue
         layer = a["layerId"]
         require(layer == b["layerId"] and layer in copper, "changed or unknown layer")
@@ -216,10 +242,6 @@ def references(data, order, pours, reference="GND"):
         region = clip_by_rect(planes[layer], *bounds)
         return region if region.is_valid else planes[layer].intersection(box(*bounds))
 
-    @lru_cache(maxsize=256)
-    def eroded(layer, i, j, a, b, radius):
-        return tile(layer, i, j, a, b).buffer(-radius)
-
     grouped = defaultdict(list)
     for net in data.values():
         for line in net["lines"]:
@@ -237,7 +259,7 @@ def references(data, order, pours, reference="GND"):
                 key = (layer, (x-pad)//500, (y-pad)//500, (u+pad)//500, (v+pad)//500, radius)
                 grouped[key].append((axis, line))
     for key in sorted(grouped):
-        region = eroded(*key)
+        region = tile(*key[:-1]).buffer(-key[-1])
         for axis, line in grouped[key]:
             gap = axis.difference(region)
             line["adjacent"][key[0]] = dict(gapMm=gap.length*MIL,
@@ -258,6 +280,7 @@ def graph(net):
             for point in line["xyMil"]:
                 radius = via["Diameter"]/2 if degree[layer, *point] == 1 else .01
                 if math.dist(point, (via["X"], via["Y"])) < radius:
+                    require((layer, *point) not in vias or vias[layer, *point] == via["PrimitiveId"], "ambiguous via contact")
                     vias[layer, *point] = via["PrimitiveId"]
     for line in net["lines"]:
         start, end = [(line["layer"], *xy) for xy in line["xyMil"]]

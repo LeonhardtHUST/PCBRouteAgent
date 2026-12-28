@@ -28,9 +28,9 @@ def fixture():
 
     fp = [row("DOCHEAD", "", docType="FOOTPRINT", uuid="fp"),
           row("PAD", "p", centerX=0, centerY=0, num="1", layerId=1, padAngle=0, plated=True,
-              specialPad=[], defaultPad=dict(padType="ELLIPSE", width=20, height=20))]
+              specialPad=[], hole=None, padOffsetX=0, padOffsetY=0, defaultPad=dict(padType="ELLIPSE", width=20, height=20))]
     rows = [row("DOCHEAD", "", docType="PCB", uuid="new"), keyed("NET", "Signal"), keyed("NET", "GND")]
-    state = dict(Pad=[], Component=[], Via=[], Line=[], Poured=[], Pour=[], Region=[], Fill=[], Arc=[])
+    state = dict(Pad=[], Component=[], Via=[], Line=[], Poured=[], Pour=[], Region=[], Fill=[], Arc=[], Polyline=[])
     for i, layer in enumerate((5, 1, 361, 15, 362, 2, 6)):
         medium = dict(permittivity=4., lossTangent=.02) if layer >= 361 else {}
         rows.append(keyed("LAYER_PHYS", layer, zIndex=i, thickness=1, **medium))
@@ -39,22 +39,52 @@ def fixture():
                      row("ATTR", cid+"1", parentId=cid, key="Footprint", value="fp"),
                      row("ATTR", cid+"2", parentId=cid, key="Designator", value=cid),
                      row("PAD_NET", json.dumps(["PAD_NET", cid, "1", "p"]), padNet="Signal")])
-        state["Component"].append(dict(PrimitiveId=cid, Layer=1, Rotation=0, Footprint=dict(uuid="fp")))
+        state["Component"].append(dict(PrimitiveId=cid, Layer=1, Rotation=0, Footprint=dict(uuid="fp"),
+                                       Designator=cid, PrimitiveLock=False, X=x, Y=0))
         state["Pad"].append(dict(PrimitiveId=cid+"p", Layer=1, Rotation=0, PadNumber="1", X=x, Y=0, Net="Signal",
-                                 Pad=["ELLIPSE", 20, 20], Metallization=True, SpecialPad=[]))
+                                 Pad=["ELLIPSE", 20, 20], Metallization=True, SpecialPad=[], Hole=None, HoleOffsetX=0, HoleOffsetY=0))
     rows.append(row("LINE", "line", layerId=1, netName="Signal", width=4, startX=0, endX=100, startY=0, endY=0, locked=False))
     state["Line"].append(dict(PrimitiveId="line", Layer=1, Net="Signal", LineWidth=4, StartX=0, EndX=100, StartY=0, EndY=0, PrimitiveLock=False))
     paths = [[-1, -1, "L", 11, -1, 11, 1, -1, 1, -1, -1], [4, -.5, "L", 6, -.5, 6, .5, 4, .5, 4, -.5]]
     rows.append(row("POUR", "pour", layerId=15, netName="GND", locked=False, order=1))
     rows.append(keyed("POURED", "pour", pourFill=[dict(id="f", fill=True, strokeWidth=0, path=paths)]))
-    state["Pour"].append(dict(PrimitiveId="pour", Layer=15, Net="GND"))
+    state["Pour"].append(dict(PrimitiveId="pour", Layer=15, Net="GND", PrimitiveLock=False))
     state["Poured"].append(dict(PrimitiveId="pour", Layer=15, PourPrimitiveId="pour",
                                 PourFills=[dict(id="f", fill=True, lineWidth=0, path=dict(complexPolygon=paths))]))
     return "\n".join(fp + rows), dict(source="\n".join(rows).replace('NET\\", \\"Signal', 'NET\\", \\"SIGNAL'),
-                                      state=state, rats=dict(total=0, items=[], hasMore=False), drc=[])
+                                      state=state, rats=dict(total=0, items=[], hasMore=False), drc=[],
+                                      layers=[dict(id=i, type="SIGNAL", layerStatus=1) for i in (1, 15, 2)])
 
 
 class BoardGeometry(unittest.TestCase):
+    def test_revisions_resolve_before_inventory_and_single_pcb_is_required(self):
+        saved, reopened = fixture()
+        deleted = json.dumps(dict(type="LINE", id="line")) + "|||"
+        self.assertNotIn(("LINE", "line"), geometry.documents(saved+"\n"+deleted)[1]["new"])
+        with self.assertRaisesRegex(ValueError, "different trace IDs|unexpected live line"):
+            geometry.extract(saved+"\n"+deleted, reopened)
+        second = json.dumps(dict(type="DOCHEAD")) + "||" + json.dumps(dict(docType="PCB", uuid="other")) + "|"
+        with self.assertRaisesRegex(ValueError, "multiple PCB"):
+            geometry.documents(saved+"\n"+second)
+
+    def test_polygon_smd_getter_hole_is_logged_separately(self):
+        def path(x):
+            return [x-10, -10, "L", x+10, -10, x+10, 10, x-10, 10, x-10, -10]
+
+        saved, reopened = fixture()
+        original = dict(padType="ELLIPSE", width=20, height=20)
+        saved = saved.replace(json.dumps(original), json.dumps(dict(padType="POLYGON", path=path(0))))
+        for pad in reopened["state"]["Pad"]:
+            pad["Pad"] = ["POLYGON", path(pad["X"])]
+            pad["Hole"] = ["ROUND", 8.5]
+        data, _, _, _, proof = geometry.extract(saved, reopened)
+        self.assertEqual(set(proof["undrilledSmdGetterHoles"]), {"ap", "bp"})
+        self.assertTrue(all(p["diskHole"] is None for p in data["Signal"]["pads"]))
+        self.assertTrue(sweep.paths(data["Signal"], False)[0])
+        reopened["state"]["Pad"][0]["Pad"][1][3] += 1
+        with self.assertRaisesRegex(ValueError, "polygon pad"):
+            geometry.extract(saved, reopened)
+
     def test_all_named_nets_and_actual_reference_gap(self):
         data, stack, order, pours, proof = geometry.extract(*fixture())
         self.assertEqual(set(data), {"Signal", "GND"})
@@ -82,13 +112,28 @@ class BoardGeometry(unittest.TestCase):
                            ('"fill": true', '"fill": false'), ('"netName": "GND"', '"netName": "Signal"')):
             with self.subTest(change=end), self.assertRaises(ValueError):
                 geometry.extract(saved, dict(reopened, source=reopened["source"].replace(start, end)))
-        for kind, field, value in (("Line", "PrimitiveLock", True), ("Pad", "X", 10), ("Pad", "Net", "GND"), ("Poured", "Layer", 1)):
+        for kind, field, value in (("Line", "PrimitiveLock", True), ("Pad", "X", 10), ("Pad", "Net", "GND"),
+                                   ("Poured", "Layer", 1), ("Pad", "Hole", ["ROUND", 20]), ("Component", "X", 3)):
             bad = copy.deepcopy(reopened)
             bad["state"][kind][0][field] = value
             with self.subTest(getter=field), self.assertRaises(ValueError):
                 geometry.extract(saved, bad)
         with self.assertRaisesRegex(ValueError, "trace IDs|missing line"):
             geometry.extract(saved, dict(reopened, state=dict(reopened["state"], Line=[])))
+        with self.assertRaisesRegex(ValueError, "active layers"):
+            geometry.extract(saved, dict(reopened, layers=reopened["layers"][:2]))
+
+    def test_open_network_is_inventoried_but_excluded_from_sweep(self):
+        saved, reopened = fixture()
+        reopened["rats"] = dict(total=1, items=[dict(net="SIGNAL")], hasMore=False)
+        data, stack, order, pours, proof = geometry.extract(saved, reopened)
+        geometry.references(data, order, pours)
+        info, models = sweep.inspect_net("Signal", data["Signal"], {(1, 4): {}})
+        self.assertEqual(info["ratlines"], 1)
+        self.assertFalse(models)
+        reopened["rats"]["hasMore"] = True
+        with self.assertRaisesRegex(ValueError, "incomplete ratlines"):
+            geometry.extract(saved, reopened)
 
     def test_tree_preserves_open_branch_and_uses_plated_contact(self):
         data = geometry.extract(*fixture())[0]["Signal"]
@@ -158,3 +203,50 @@ class BoardCircuits(unittest.TestCase):
         asymmetric = fields.fields((dict(profile, upper_dk=3.), .12))
         self.assertTrue(asymmetric["passed"])
         self.assertGreater(asymmetric["fem"][-1]["Z_ohm"], uniform["fem"][-1]["Z_ohm"])
+
+
+class ModelComparison(unittest.TestCase):
+    def test_shared_model_keys_and_tamper_rejection(self):
+        from scripts import lceda_board_sweep_compare as compare
+        from scripts.lceda_coupon_sim import digest
+
+        def create(folder, length):
+            folder.mkdir()
+            params = parameters(False)
+            args = [(0, 1, 1, length)], [], params, False
+            values = np.array([circuits.distributed(*args), circuits.nodal(*args, False), circuits.nodal(*args, True)])
+            np.savez(folder / "curves.npz", signalHz=circuits.FS, pdnHz=circuits.FP, example=values)
+            data = dict(x=dict(pads=[dict(pin="U.1", PrimitiveId="a"), dict(pin="J.2", PrimitiveId="b")],
+                               vias=[], lines=[dict(id="line", lengthMm=length*1000)]))
+            (folder / "segments.json").write_text(json.dumps(data))
+            model = dict(circuits.check(values, False), curve="example", main=["line"], open=[], mainMm=length*1000,
+                         openMm=0., ports=["U.1", "J.2"])
+            report = dict(nets=dict(x=dict(role="signal", models=[model], layers={1: dict(lengthMm=length*1000)})), board=dict(pcb="id"), profiles={}, layerOrder=[],
+                          stack={}, supplyPattern="", curveRows=[], tolerances={}, assumptions=[], sections=[dict(passed=True)],
+                          summary=dict(numericalAgreement=True), evidence=dict(saved="fixture", reopened="sample"),
+                          outputs={p.name: digest(p) for p in folder.iterdir()},
+                          programs={p.name: digest(p) for p in Path(compare.__file__).parent.glob("lceda_*.py")})
+            (folder / "report.json").write_text(json.dumps(report))
+            return report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / "a", Path(tmp) / "b"
+            create(a, .01)
+            report = create(b, .012)
+            result = compare.compare(a, b)
+            self.assertEqual(result["summary"]["matchedSignalNets"], 1)
+            self.assertGreater(result["models"][0]["maxAbsComplexDelta"], 0)
+            self.assertEqual(list(result["layerChanges"]), ["x"])
+            for key, value in (("layerOrder", [1, 2]), ("assumptions", ["different"]), ("board", dict(pcb="other"))):
+                (b / "report.json").write_text(json.dumps(dict(report, **{key: value})))
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    compare.compare(a, b)
+            other = copy.deepcopy(report)
+            other["nets"]["x"]["models"][0]["ports"][0] = "U.99"
+            (b / "report.json").write_text(json.dumps(other))
+            with self.assertRaisesRegex(ValueError, "ports"):
+                compare.compare(a, b)
+            (b / "report.json").write_text(json.dumps(report))
+            (b / "curves.npz").write_bytes((a / "curves.npz").read_bytes())
+            with self.assertRaisesRegex(ValueError, "changed curves"):
+                compare.compare(a, b)

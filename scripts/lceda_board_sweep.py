@@ -28,18 +28,17 @@ else:
 POWER = re.compile(r"^(?:VCC|VIN|VTT|VDD|VREF|ADC_AVCC|DAC_AVCC|DAC_AVTT|LTM[0-9]+_VOUT)(?:_|\d|$)", re.I)
 
 
-def solve_fields(data, stack, order):
-    profiles = {k: field.section(stack, order, k) for k in order[::2]}
+def solve_fields(data, stack, order, pours):
+    profiles = {k: None if k in (1, 2) and k+4 not in stack else field.section(stack, order, k)
+                for k in order[::2]}
     keys = sorted({(l["layer"], l["widthMil"]) for net in data.values() for l in net["lines"] if profiles[l["layer"]]})
-    jobs = [(profiles[i], width*geometry.MIL) for i, width in keys]
     # A common section on several layers only needs one pair of field solves.
-    unique = {}
-    for job in jobs:
-        unique[json.dumps(job, sort_keys=True)] = job
+    jobs = {(i, w): (tuple(sorted(profiles[i].items())), w*geometry.MIL) for i, w in keys}
     with ProcessPoolExecutor(max_workers=3) as pool:
-        solved = dict(zip(unique, pool.map(field.fields, unique.values()), strict=True))
-    grids = {key: solved[json.dumps(job, sort_keys=True)] for key, job in zip(keys, jobs, strict=True)}
-    return profiles, grids
+        tasks = {job: pool.submit(field.fields, (dict(job[0]), job[1])) for job in dict.fromkeys(jobs.values())}
+        areas = geometry.references(data, order, pours)
+        grids = {key: tasks[job].result() for key, job in jobs.items()}
+    return profiles, grids, areas
 
 
 def paths(net, power):
@@ -61,8 +60,8 @@ def paths(net, power):
 def inspect_net(name, net, grids):
     lines = net["lines"]
     role = "reference" if name == "GND" else "supply" if POWER.match(name.split("/")[-1]) else "signal"
-    summary = dict(role=role, pads=len(net["pads"]), vias=len(net["vias"]), pours=len(net["pours"]),
-                   lines=len(lines), lengthMm=sum(l["lengthMm"] for l in lines), modeledMm=0., layers={}, models=[])
+    summary = dict(role=role, pads=len(net["pads"]), vias=len(net["vias"]), pours=len(net["pours"]), ratlines=net["ratlines"],
+                   lines=len(lines), lengthMm=sum(l["lengthMm"] for l in lines), sectionMm=0., layers={}, models=[])
     for line in lines:
         layer, width = line["layer"], line["widthMil"]
         group = summary["layers"].setdefault(layer, dict(lengthMm=0., references={}, widthsMil=[]))
@@ -70,7 +69,7 @@ def inspect_net(name, net, grids):
             group["widthsMil"].append(width)
         group["lengthMm"] += line["lengthMm"]
         if (layer, width) in grids:
-            summary["modeledMm"] += line["lengthMm"]
+            summary["sectionMm"] += line["lengthMm"]
         for k, result in line["adjacent"].items():
             coverage = group["references"].setdefault(k, dict(coveredMm=0., gapMm=0., unknownMm=0., longestSegmentGapMm=0.))
             if result is None:
@@ -81,6 +80,9 @@ def inspect_net(name, net, grids):
                 coverage["longestSegmentGapMm"] = max(coverage["longestSegmentGapMm"], result["longestGapMm"])
     if not lines or role == "reference":
         summary["excluded"] = "no line copper" if not lines else "ground reference"
+        return summary, []
+    if net["ratlines"]:
+        summary["excluded"] = "open ratlines"
         return summary, []
     if any((l["layer"], l["widthMil"]) not in grids for l in lines):
         summary["excluded"] = "unavailable material or unsupported dielectric loss"
@@ -126,6 +128,8 @@ def analyze(data, profiles, grids, out):
             result = sweep(candidate, params[power], grids, power, f"net{i}_{j}", curves, out, spice_check)
             summary["models"].append(result)
             results.append(result)
+        summary["circuitMm"] = sum(m["mainMm"] + m["openMm"] for m in summary["models"])
+        summary["unmodeledCircuitMm"] = max(0., summary["lengthMm"] - summary["circuitMm"])
     stats = dict(namedNets=len(nets), layersAndWidths=len(grids), lines=sum(n["lines"] for n in nets.values()),
                  roles=Counter(n["role"] for n in nets.values()), excluded=Counter(n["excluded"] for n in nets.values() if "excluded" in n),
                  signalNets=sum(bool(n["models"]) for n in nets.values() if n["role"] == "signal"),
@@ -133,6 +137,15 @@ def analyze(data, profiles, grids, out):
                  powerBranches=sum(len(n["models"]) for n in nets.values() if n["role"] == "supply"),
                  ngspicePoints=sum(len(m.get("ngspiceMaxAbsByIndex", {})) for m in results),
                  disagreements=[m["curve"] for m in results if not m["numericalAgreement"]])
+    stats["lengths"] = {key: sum(net[key] for net in nets.values()) for key in
+                        ("lengthMm", "sectionMm", "circuitMm", "unmodeledCircuitMm")}
+    stats["worst"] = {}
+    for key in ("maxAbsComplexS", "nrmse", "relativeDc", "refinement"):
+        worst = max(((m[key], name, m["curve"]) for name, net in nets.items() for m in net["models"] if key in m), default=None)
+        stats["worst"][key] = dict(value=worst[0], net=worst[1], curve=worst[2]) if worst else None
+    stats["maxFieldRelative"] = max((max(g["relative"].values()) for g in grids.values()), default=None)
+    stats["maxFieldRefinement"] = max((g["meshChange"] for g in grids.values()), default=None)
+    stats["maxSpiceAbs"] = max((x for m in results for x in m.get("ngspiceMaxAbsByIndex", {}).values()), default=None)
     stats["numericalAgreement"] = bool(results and all(g["passed"] for g in grids.values()) and not stats["disagreements"])
     np.savez_compressed(out / "curves.npz", signalHz=circuit.FS, pdnHz=circuit.FP, **curves)
     return dict(summary=stats, nets=nets, profiles=profiles, sections=[dict(layer=k, widthMil=w, **g) for (k, w), g in grids.items()])
@@ -143,26 +156,30 @@ def simulate(saved, reopened, out):
         return dict(saved=digest(saved), reopened=digest(reopened))
 
     source = hashes()
+    programs = {p.name: digest(p) for p in [Path(__file__), Path(__file__).with_name("lceda_native_sim_geometry.py"),
+                Path(__file__).with_name("lceda_native_short_routes.py"), *(Path(m.__file__) for m in
+                (geometry, geometry.readback, circuit, field, field.native, field.native.model, field.native.lceda_microstrip))]}
     data, stack, order, pours, proof = geometry.extract(saved.read_text(), read(reopened))
     out.mkdir(parents=True, mode=0o700, exist_ok=False)
     print("Matched saved and reopened copper", flush=True)
-    proof["groundMm2"] = geometry.references(data, order, pours)
+    profiles, grids, proof["groundMm2"] = solve_fields(data, stack, order, pours)
     (out / "segments.json").write_text(json.dumps(data, allow_nan=False))
-    print("Projected adjacent ground fills", flush=True)
-    profiles, grids = solve_fields(data, stack, order)
-    print(f"Solved {len(grids)} layer/width combinations", flush=True)
+    print(f"Projected ground fills and solved {len(grids)} layer/width combinations", flush=True)
     report = analyze(data, profiles, grids, out)
     require(source == hashes(), "input changed during solve")
     report.update(evidence=source, board=proof, stack=stack, layerOrder=order, productAcceptance=None,
         assumptions=[
             "Editor mil. Named ground is GND. Supply roles use the reported name pattern on the last path element.",
             "Each width uses ideal adjacent planes. Per-side full-width fill gaps and unknowns are geometric only.",
+            "Reference lengths use each actual side separately. Different sides can overlap. Gaps are in filled copper only.",
+            "SMD polygon drills follow disk footprint definitions. Conflicting getter values are recorded separately.",
             "No 3D return, coupling, via barrel, package, connector, bend, etch or thermal model.",
             "Via centres and pad contacts are ideal nodes. Pad polygons set port locations, with no planar length inside the land added.",
             "Smooth copper at 20 C, rho 1.724e-8 ohm m. Approximate spreading return strip on one side for conductor loss.",
             "Missing mask Dk and Df assumed 3.5 and 0.02. Inner dielectric interface at trace bottom.",
             "50 ohm single-ended S11,S21,S12,S22 at the lexicographically first two pins. Remaining branches are open.",
             "PDN unit-current test from pin to ideal short at a via or pad. Each isolated leg omits all other conductors and loads.",
+            "ngspice checks SSMP at worst sampled reflection and 5 GHz, and each longest selected supply leg at DC and peak.",
             "Missing VRM, decoupling, switching loads, product port assignments, budgets and measured reference curves.",
             "Numerical checks apply only to solved models. The controller separately verifies session identity and copper protection."
         ],
@@ -170,8 +187,7 @@ def simulate(saved, reopened, out):
         tolerances=dict(fieldRelative=.05, fieldRefinement=.03, maxAbsS=.02, pdnNrmse=.02, dcRelative=.02,
                         circuitRefinement=.01, spiceAbs=1e-6),
         ngspice=subprocess.check_output(["ngspice", "-v"], text=True).splitlines()[1],
-        programs={p.name: digest(p) for p in [Path(__file__), *(Path(m.__file__) for m in
-                  (geometry, geometry.readback, circuit, field, field.native, field.native.model, field.native.lceda_microstrip))]},
+        programs=programs,
         outputs={str(p.relative_to(out)): digest(p) for p in out.rglob("*") if p.is_file()})
     (out / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     print(json.dumps(report["summary"]))
