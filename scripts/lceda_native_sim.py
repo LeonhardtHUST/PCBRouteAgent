@@ -23,8 +23,8 @@ else:
     import lceda_native_si
     import lceda_native_sim_geometry as geometry
 
-# J12.2 source impedance is a test boundary. R234 and R235 are 10 kΩ and
-# 1 kΩ per the pinned board. Approximate the U42.7 input as open circuit.
+# Legacy sensitivity case only. R235 is labelled 1 kΩ but its part number
+# specifies 10 kΩ. Do not treat the 11 kΩ divider as a verified load.
 LOAD = dict(sourceOhm=.01, sourceH=1e-9, dividerOhm=11000)
 METHODS = ("fem", "fd16", "fd32")
 SIGNALS = {geometry.XA: "xa", geometry.P: "out0p", geometry.N: "out0n"}
@@ -152,7 +152,8 @@ def simulate(args):
         assumptions=[
             "Isolated 50 ohm S2P ports at track endpoints. No driver, coupling, bend, package or pad models.",
             "OUT0 local odd mode only on parallel spans at pitch <1.5 mm. No mixed-mode channel model.",
-            "VIN_12V from J12.2 to R2.1. Test supply impedance, R234 and R235 in series, open U42.7 input.",
+            "VIN_12V from J12.2 to R2.1. Test supply impedance, hypothetical 11 kohm divider, open U42.7 input.",
+            "R235 conflicts: label 1 kohm, part description 10 kohm. Excluded from verified loads.",
             "Smooth copper at 20 C. Missing mask Dk/Df assumed 3.5/0.02.",
             "Uniform L2 ground approximation, including projected cutouts. No 3D return or connector model.",
             "Numerical agreement compares the solvers only. No product targets or editor acceptance are inferred.",
