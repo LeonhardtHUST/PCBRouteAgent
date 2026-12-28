@@ -27,7 +27,7 @@ def _digest(path: Path) -> str:
 
 def _prepare(task: RoutingRequest, folder: Path) -> dict:
     require_pcbworld()
-    from pcb_world.lceda import prepare_board
+    from .world_api import prepare_board
 
     files = prepare_board(task.preparation(), folder)
     task.verify_inputs()
@@ -123,7 +123,7 @@ def _routing_chain(task: RoutingRequest, via_layer, blind_rule, via_chain):
 
 def _extract(task: RoutingRequest, files: dict, run: Path, via_layer: int | None,
              blind_rule: str | None, via_chain: ViaChain | None) -> dict:
-    from pcb_world.lceda import extract_delta
+    from .world_api import extract_delta
 
     routed = task_file(run, "routing/routed.kicad_pcb", ".kicad_pcb")
     project = task_file(run, "routing/routed.kicad_pro", ".kicad_pro")

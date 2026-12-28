@@ -46,6 +46,14 @@ def exchange() -> None:
 
 
 def verify(profile: str) -> None:
+    if profile != "core":
+        connect = Path(os.environ.get("LCEDA_CONNECT_ROOT") or ROOT.parent / "lceda-connect").expanduser().resolve()
+        os.environ["LCEDA_CONNECT_ROOT"] = str(connect)
+        world = connect / "modules/pcbworld"
+        if (world / "pcb_world").is_dir():
+            configured = Path(os.environ.setdefault("PCBWORLD_ROOT", str(world))).expanduser().resolve()
+            if configured == world.resolve():
+                os.environ.setdefault("PCBWORLD_ENGINE_HOME", str(connect / "modules/pcbworld-engine"))
     if profile == "exchange":
         return exchange()
     files = [TESTS / f"test_{name}.py" for name in CORE] + sorted(TESTS.glob("test_lceda*.py"))

@@ -1,6 +1,6 @@
 """KiCad engine: KiCad's push-and-shove router (PNS) driven through PCBWorld's headless build.
 
-Needs a PCBWorld checkout with the engine built (``$PCBWORLD_ROOT`` or ``third_party/PCBWorld``).
+Use the PCBWorld module in lceda-connect or set PCBWORLD_ROOT to a separate checkout.
 Open options: any ``KiCadEngine`` keyword argument.
 """
 from __future__ import annotations

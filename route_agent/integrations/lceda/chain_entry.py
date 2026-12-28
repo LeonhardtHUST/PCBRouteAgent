@@ -36,7 +36,8 @@ def _engine() -> dict:
 def _solve(request: Path, chain: ViaChain, engine: dict) -> dict:
     import agent_entry
     import agent_evidence
-    from pcb_world.lceda.agent import extract_delta, prepare_board
+
+    from .world_api import extract_delta, prepare_board
 
     def route(board, project, net, out, *, prepared, via_layer=None, blind_rule=None):
         if blind_rule is not None or type(via_layer) is not int:

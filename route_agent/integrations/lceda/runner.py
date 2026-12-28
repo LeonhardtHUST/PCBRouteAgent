@@ -185,11 +185,10 @@ def run_workboard(board: Path, project: Path, net: str | tuple[str, ...], out: P
     routed_pro = routed.with_suffix(".kicad_pro")
     source_spacing = None
     if multi:
-        from pcb_world.lceda.agent import extract_delta
-
         from route_agent.engines.kicad.evaluator import official_score
 
         from .multi import route_multi
+        from .world_api import extract_delta
 
         with (out / "bench.log").open("x") as log, redirect_stdout(log):
             candidate = route_multi(prepared, pcb, pro, routes)
@@ -206,9 +205,9 @@ def run_workboard(board: Path, project: Path, net: str | tuple[str, ...], out: P
             report["summary"]["sourceSpacingAudit"] = source_spacing
         (out / "bench_report.json").write_text(json.dumps(report, allow_nan=False))
     elif prepared is not None:
-        from pcb_world.lceda.route_signal import route_prepared
-
         from route_agent.engines.kicad.evaluator import official_score
+
+        from .world_api import route_prepared
 
         # Only the frozen LCEDA conversion binds native layer IDs and permissions.
         with (out / "bench.log").open("x") as log, redirect_stdout(log):
