@@ -65,6 +65,25 @@ class NativeReturnTests(unittest.TestCase):
         self.assertIsNone(blocked)
         self.assertGreater(failed["zone 20"], 0)
 
+    def test_pair_distance_and_obstacles_apply_after_rounding(self):
+        a, b = (0, 0), (40, 30)
+        self.assertEqual(native._pair_sites(a, b, 24), [])
+        self.assertEqual(native._pair_sites(a, b, 25), [(20, 15)])
+        with self.assertRaisesRegex(ValueError, "coincident"):
+            native._pair_sites(a, a, 30)
+        peer = dict(self.signal, X=40, Y=30)
+        args = self.signal, self.ground, self.planes, box(-90, -90, 90, 90), 20
+        point, _ = native._search(*args, [(Point(20, 15), 1, "Track", "T")], 30, False, peer=peer)
+        xy = Point(point["xMil"], point["yMil"])
+        self.assertGreaterEqual(xy.distance(Point(20, 15)), 1)
+        for signal in (a, b):
+            self.assertLessEqual(xy.distance(Point(signal)), 30)
+        point, failed = native._search(*args, [], 30, True, peer=peer)
+        self.assertIsNone(point)
+        self.assertEqual(failed["mate distance"], 1)
+        with self.assertRaisesRegex(ValueError, "mate"):
+            native.review(b"", b"", "N", "GND", 1, mate="N")
+
     def test_existing_site_must_be_in_bounds_and_on_both_islands(self):
         board = box(-50, -50, 50, 50)
         for bound, edge, valid in ((30, 10, True), (29, 10, False), (30, 21, False)):
@@ -128,3 +147,27 @@ class NativeReturnTests(unittest.TestCase):
         self.assertEqual(result["status"], "rejected")
         self.assertIn("ground pad contact", result["reason"])
         self.assertNotIn("candidate", result)
+
+    def test_conditional_repour_defers_only_bound_fill_shapes(self):
+        board, key = box(-80, -80, 80, 80), "owner"
+        frozen = [(board, 5, "zone 20", key), (board, 3, "thermal 20", key)]
+        fixed = [(Point(0, 0), 22, "Via", "S"), (board, 14, "Track", "T")]
+        hard, rebuild = native._repour_search(fixed + frozen, {key})
+        self.assertEqual((hard, rebuild), (fixed, frozen))
+        with self.assertRaisesRegex(ValueError, "unbound"):
+            native._repour_search(frozen, set())
+        with self.assertRaisesRegex(ValueError, "omission"):
+            native.review(b"", b"", "CLK", "GND", 1, trial_omit="G", repour_size=(18, 8))
+
+    def test_repour_requires_unlocked_stack_and_full_lands(self):
+        layers = [1, 15, 32, 2]
+        snapshot = dict(layers=[dict(id=k, layerStatus=1, locked=False) for k in layers],
+                        state={"Pour": [dict(PrimitiveLock=False)]})
+        self.assertEqual(native._pending_pours(snapshot, layers, (18, 8)),
+                         dict(Diameter=18, diskDrillMil=8, unused=[]))
+        for size in ((8, 18), (True, 8), (18.00001, 8), (18, float("nan"))):
+            with self.assertRaises(ValueError):
+                native._pending_pours(snapshot, layers, size)
+        for field, key in ((snapshot["layers"][1], "locked"), (snapshot["state"]["Pour"][0], "PrimitiveLock")):
+            with patch.dict(field, {key: True}), self.assertRaises(ValueError):
+                native._pending_pours(snapshot, layers, (18, 8))

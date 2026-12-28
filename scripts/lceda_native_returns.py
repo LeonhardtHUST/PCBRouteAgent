@@ -14,7 +14,7 @@ from route_agent.integrations.lceda.return_vias import _sites
 
 from . import lceda_return as native
 from .lceda_coupon_sim import require
-from .lceda_native_short_routes import MIL, pad, path_points, polygon
+from .lceda_native_short_routes import MIL, pad, polygon
 
 ZONE = "Copper/Plane Zone"
 # Native fill arcs are resolved to 0.02 mil sagitta. Reserve extra for coordinate roundoff.
@@ -163,18 +163,9 @@ def _obstacles(data, state, pours, reference, via, spacing, hole_gap, reuse):
             continue
         for key, layer in net["pours"]:
             for fill in pours[key]["pourFill"]:
-                rings = [path_points(path) for path in fill["path"]]
-                limit = gap(layer, ZONE) + FILL_ERROR
-                if fill["fill"]:
-                    for ring in rings:
-                        require(math.dist(ring[0], ring[-1]) < 1e-8, "open foreign pour")
-                        ring[-1] = ring[0]
-                    area = Polygon(rings[0], rings[1:])
-                    require(area.is_valid and not area.is_empty, "invalid foreign pour")
-                    yield area, limit, f"zone {layer}", key
-                if fill["strokeWidth"] > 0:
-                    for ring in rings:
-                        yield LineString(ring), limit + fill["strokeWidth"] * 5, f"thermal {layer}", key
+                for shape, radius in native.geometry.native.fill_parts(fill["path"], fill["fill"], fill["strokeWidth"]):
+                    kind = "thermal" if radius else "zone"
+                    yield shape, gap(layer, ZONE) + FILL_ERROR + radius, f"{kind} {layer}", key
     for p in state["Pad"]:
         layer = p["Layer"]
         require(layer in (1, 2, 12), "unsupported pad layer")
@@ -187,7 +178,28 @@ def _obstacles(data, state, pours, reference, via, spacing, hole_gap, reuse):
             yield shape, limit + radius + uncertainty, "Pad", p["PrimitiveId"]
 
 
-def _search(signal, via, islands, board, edge, obstacles, limit, reuse):
+def _pair_sites(a, b, limit):
+    """Search the overlap of two distance limits on a grid aligned with the pair."""
+    span = math.dist(a, b)
+    require(span > 0, "coincident signal vias")
+    if span > 2 * limit:
+        return []
+    ux, uy = (b[0] - a[0]) / span, (b[1] - a[1]) / span
+    cx, cy = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+    step = max(.25, limit / 128)
+    along = math.ceil((limit - span / 2) / step)
+    across = math.ceil(math.sqrt(max(0, limit**2 - (span/2)**2)) / step)
+    sites = set()
+    for i in range(-along, along + 1):
+        for j in range(-across, across + 1):
+            p = (round(cx + step * (i*ux - j*uy), 4), round(cy + step * (i*uy + j*ux), 4))
+            if max(math.dist(a, p), math.dist(b, p)) <= limit:
+                sites.add(p)
+    return sorted(sites, key=lambda p: (abs(math.dist(a, p) - math.dist(b, p)),
+                                        max(math.dist(a, p), math.dist(b, p)), p))
+
+
+def _search(signal, via, islands, board, edge, obstacles, limit, reuse, *, peer=None):
     origin = _center(signal)
     local = []
     for shape, clearance, kind, key in obstacles:
@@ -199,6 +211,8 @@ def _search(signal, via, islands, board, edge, obstacles, limit, reuse):
     signal_xy = signal["X"], signal["Y"]
     if reuse:
         sites = [(via["X"], via["Y"])]
+    elif peer is not None:
+        sites = _pair_sites(signal_xy, (peer["X"], peer["Y"]), limit)
     else:
         ticks = set(_sites((round(origin.x*scale), round(origin.y*scale)), 0, limit*scale))
         for shape, _, kind, _ in local:
@@ -211,6 +225,9 @@ def _search(signal, via, islands, board, edge, obstacles, limit, reuse):
     for x, y in sites:
         point = Point(x, y)
         distance = origin.distance(point)
+        if peer is not None and point.distance(_center(peer)) > limit:
+            failed["mate distance"] += 1
+            continue
         if distance > limit or not board.contains(point) or board.boundary.distance(point) < edge:
             failed["outline or distance"] += 1
             continue
@@ -230,8 +247,33 @@ def _search(signal, via, islands, board, edge, obstacles, limit, reuse):
     return None, failed
 
 
-def review(saved, reopened, net, reference, max_mm, *, trial_omit=None):
+def _pending_pours(snapshot, layers, size):
+    diameter, drill = size
+    require(all(type(v) in (float, int) and math.isfinite(v) and round(v, 4) == v for v in size)
+            and 0 < drill < diameter, "invalid through via size")
+    parents = snapshot["state"]["Pour"]
+    require(parents and all(r["PrimitiveLock"] is False for r in parents)
+            and {r["id"] for r in snapshot["layers"] if r["id"] in layers and r["locked"] is False
+                 and r["layerStatus"] in (1, 2)} == set(layers), "locked or unavailable repour")
+    return dict(Diameter=diameter, diskDrillMil=drill, unused=[])
+
+
+def _repour_search(obstacles, owners):
+    """Only derived fills may be rebuilt. All source copper remains an obstacle."""
+    fixed, fills = [], []
+    for row in obstacles:
+        if row[2].startswith(("zone ", "thermal ")):
+            require(row[3] in owners, "unbound repour obstacle")
+            fills.append(row)
+        else:
+            fixed.append(row)
+    return fixed, fills
+
+
+def review(saved, reopened, net, reference, max_mm, *, trial_omit=None, repour_size=None, mate=None):
     require(type(max_mm) in (float, int) and 0 < max_mm < math.inf, "invalid review distance")
+    require(repour_size is None or trial_omit is None, "cannot drill on an omission trial")
+    require(mate is None or (trial_omit is None and mate not in (reference, net)), "invalid return mate")
     snapshot = json.loads(reopened)
     data, _, order, pours, proof = native.geometry.extract(saved.decode(), snapshot)
     require(not proof["drcCategories"] and not proof["ratlines"] and net != reference
@@ -276,15 +318,38 @@ def review(saved, reopened, net, reference, max_mm, *, trial_omit=None):
     except ValueError as exc:
         return dict(result, status="rejected", reason=str(exc))
     reuse = previous is not None and previous <= max_mm
+    peer = None
+    if mate is not None:
+        require(mate in data, "unknown return mate")
+        other = native.route(data[mate])
+        for port, (layer, plane) in zip(other["ports"], planes.items(), strict=True):
+            island, _ = _project(other, port, layer, plane, spacing)
+            require(island.equals(islands[layer]), "different reference islands")
+        peer = other["via"]
+        prior, nearest, _, _ = _select_return(peer, ground, islands, sizes)
+        if prior is not None and prior <= max_mm and not reuse:
+            return dict(result, status="rejected", reason="mate already has a nearby return")
+        result["mate"] = dict(net=mate, signalVia=peer["PrimitiveId"], previousDistanceMm=prior, nearestVia=nearest)
+    rebuild = not reuse and repour_size is not None
+    if rebuild:
+        via = _pending_pours(snapshot, layers, repour_size)
     if not reuse:
         require(all(sizes["via"+k+"diameterMin"] <= via[field]*MIL <= sizes["via"+k+"diameterMax"]
                     for k, field in (("Inner", "diskDrillMil"), ("Outer", "Diameter"))), "invalid via template")
     edge = max(_spacing_to(via, i, "Board Outline", spacing) for i in layers) + original["width"] / 2
     obstacles = _obstacles(data, state, pours, reference, via, spacing, hole_gap, reuse)
-    candidate, failed = _search(signal, via, islands, board, edge, obstacles, max_mm / MIL, reuse)
+    if rebuild:
+        obstacles, fills = _repour_search(obstacles, set(pours))
+    candidate, failed = _search(signal, via, islands, board, edge, obstacles, max_mm / MIL, reuse, peer=peer)
     result.update(groundPadContact=anchor, previousDistanceMm=previous, nearestVia=key, rejectedSites=failed)
     if candidate is None:
         return dict(result, status="rejected", reason="no verified site in bounded search")
+    if peer is not None:
+        result["mate"]["distanceMm"] = _center(peer).distance(Point(candidate["xMil"], candidate["yMil"])) * MIL
+    if rebuild:
+        point = Point(candidate["xMil"], candidate["yMil"])
+        touched = sorted({key for shape, clearance, _, key in fills if shape.distance(point) < clearance})
+        result.update(scope="repour-required", affectedPours=touched)
     return dict(result, status="reuse" if reuse else "suggestion",
                 candidate=dict(candidate, diameterMil=via["Diameter"], drillMil=via["diskDrillMil"],
                                unusedInnerLayers=via["unused"], layers=[1, 2]))
@@ -295,13 +360,16 @@ def main():
     parser.add_argument("--saved", type=Path, required=True)
     parser.add_argument("--reopened", type=Path, required=True)
     parser.add_argument("--net", required=True)
+    parser.add_argument("--mate", help="require a shared return within the same limit of both transitions")
     parser.add_argument("--reference", required=True)
     parser.add_argument("--trial-max-mm", type=float, required=True)
     parser.add_argument("--trial-omit", help="exclude one unlocked reference via in a hypothetical in-memory fixture")
+    parser.add_argument("--repour-via-mil", type=float, nargs=2, metavar=("DIAMETER", "DRILL"),
+                        help="propose an all-ring through via conditional on full editor repour and recheck")
     parser.add_argument("--verify", type=Path)
     args = parser.parse_args()
     result = review(args.saved.read_bytes(), args.reopened.read_bytes(), args.net, args.reference, args.trial_max_mm,
-                    trial_omit=args.trial_omit)
+                    trial_omit=args.trial_omit, repour_size=args.repour_via_mil, mate=args.mate)
     encoded = json.dumps(result, allow_nan=False, sort_keys=True)
     if args.verify:
         require(encoded == json.dumps(json.loads(args.verify.read_bytes()), allow_nan=False, sort_keys=True), "review mismatch")
