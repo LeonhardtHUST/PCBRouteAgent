@@ -2,6 +2,8 @@
 
 [RFSoC DFE](https://github.com/jamead/rfsocdfe-hw/tree/1d2a388383ef09bb33cfe1f51446806f710e2d8b) 的嘉立创原生 PCB 副本 `rf16` 完成全板重铺、保存和独立重开。三次检查全板均为 **0 飞线、0 条 DRC 违规**。重铺改善了四条射频线的参考面覆盖，DAC_N 仍有累计 0.8602 mm 的缺口。工程未导入原理图。器件动态模型、制造参数和同版测量不足，三个仿真报告的 `productAcceptance` 均为 `null`。
 
+后续实验在新副本上完成[DAC_N 缺口修复、回流孔规划和重新铺铜](lceda-reference-repair.md)。本页保留修复前的基线。
+
 ## 四仓接口
 
 | 本地工作树与版本 | 职责 |

@@ -8,6 +8,8 @@
 
 ## 四仓联调
 
+- 责任分配、接口变更和整合建议见[四仓工程边界](docs/lceda-boundaries.md)。处理参考面或换层时读[参考面修复与回流孔规划](docs/lceda-reference-repair.md)，区分绕行提案、可复用的孔、建议新增的孔和独立重开后实际存在的铜。
+
 - 20 层接口、样板、求解方法与验收边界见 [docs/lceda-20l.md](docs/lceda-20l.md)。四仓共用 [.agents/skills/pcb-layout/SKILL.md](.agents/skills/pcb-layout/SKILL.md)，只在本地保留原书、OCR、板文件和运行工件。
 - 可将离线实现交给 `pcb_offline`，将只读证据复核交给 `pcb_evidence`。派发零上下文任务时写明工作树、分支、文件归属、输入、检查和交付方式。由主负责人串行操作已授权的宿主副本，核对回执。
 - 核对各仓实际路径和提交。主工作树与集成分支可以不同。写入状态未知时只查询、回读或等待。电气评审分开报告布线代理评分、公开基准复算、独立求解器偏差与样板指标。

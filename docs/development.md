@@ -139,6 +139,8 @@ python -I -B -m route_agent.integrations.lceda.chain_entry \
 
 [20 层与电气仿真记录](lceda-20l.md)给出了当前四仓基线、手动内层和 HDI 约束、测试板准备、SI/PDN 复算与输出解释。早期补丁供历史对照，联调应使用已包含配套改动的工作树。
 
+[四仓工程边界](lceda-boundaries.md)列出单项变更的责任仓及交接次序。原生副本的离线修复、回流孔、器件模型及差量验证见[自动规划与实板结果](lceda-reference-repair.md)。
+
 [阻抗标定与重铺复核](lceda-repour.md)说明如何启用实铺参考面和回流约束，如何用同一次独立重开的板复算逐网曲线、三维回流和器件负载。
 
 
