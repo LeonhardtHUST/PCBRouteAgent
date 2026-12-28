@@ -118,9 +118,10 @@ def pad(row):
     return rotate(geometry, row["Rotation"], origin=(x, y)), radius, .15
 
 
-def zones(state):
+def zones(state, *, expected=89):
     pours = {p["PrimitiveId"]: p for p in state["Pour"]}
-    require(len(pours) == len(state["Poured"]) == 89 and pours.keys() == {p["PrimitiveId"] for p in state["Poured"]},
+    require((expected is None or len(pours) == expected) and len(pours) == len(state["Poured"])
+            and pours.keys() == {p["PrimitiveId"] for p in state["Poured"]},
             "incomplete pours")
     for p in state["Poured"]:
         key, layer = p["PrimitiveId"], p["Layer"]
