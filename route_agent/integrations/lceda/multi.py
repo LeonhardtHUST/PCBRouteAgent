@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .chain import check_chain, check_pad_order
+from .constraints import hard_reference, impedance_error
 from .electrical import layout_score
 
 # Limit attempts as well as successful commits for a finite, reproducible run.
@@ -203,7 +204,36 @@ def _landing_options(a, b, path, rules):
     return tuple(dict.fromkeys(candidates))
 
 
-def _route_edge(engine, code, a, path, landings, destination=None):
+def _width_choices(choices, geometry, spec):
+    """Try exact, in-tolerance process widths, with closest matches first."""
+    if "impedanceCalibration" not in spec:
+        for choice in choices:
+            yield *choice, None
+        return
+    ids = _layer_ids(geometry)
+    widths = []
+    rules = geometry["rules"]
+    for row in spec["impedanceCalibration"]:
+        error = impedance_error(spec, row)
+        if (error <= spec["impedanceToleranceOhm"]
+                and rules.get("min_track_width_mm", 0) <= row["widthMm"] <= rules.get("max_track_width_mm", math.inf)):
+            widths.append((error, ids.index(row["layer"]) + 1, row["widthMm"]))
+    widths.sort()
+    for choice in choices:
+        available = {layer: [] for layer in choice[2]}
+        # Every tuple appears once, when its last (worst-error) width enters
+        # the pool. Do not materialize the product ahead of the attempt limit.
+        for _, layer, width in widths:
+            if layer not in available:
+                continue
+            available[layer].append(width)
+            if all(available.values()):
+                pools = [(width,) if k == layer else values for k, values in available.items()]
+                for selected in product(*pools):
+                    yield *choice, dict(zip(available, selected, strict=True))
+
+
+def _route_edge(engine, code, a, path, landings, destination=None, *, widths=None):
     from pcb_world.core import action
 
     x, y = a["x"], a["y"]
@@ -212,6 +242,8 @@ def _route_edge(engine, code, a, path, landings, destination=None):
         if (not engine.start_route(x, y, layer) or engine.get_current_layer() != layer
                 or engine.get_current_net_code() != code):
             raise RouteRejected("could not start on the exact target anchor")
+        if widths is not None:
+            engine.set_track_width(widths[layer])
         if index == len(path) - 1:
             if destination is None:
                 ok, _ = action.finish(engine, routing_mode=2)
@@ -466,11 +498,14 @@ def _ordinary(board, project, geometry, route, stage, *, paired=None):
     target = route["net"]
     manual = route.get("manualLayer")
     specs = geometry.get("electricalIntent", {}).get("nets", {})
-    mate = specs.get(target, {}).get("mate")
+    spec = specs.get(target, {})
+    mate = spec.get("mate")
 
     def accept(best):
         if mate and paired is not None:
             paired[target] = best[2]["lines"]
+            if hard_reference(spec):
+                paired[target, "vias"] = best[2]["vias"]
         return best[1]
 
     baseline = read_board(board, project, geometry, [target], baseline=False)
@@ -500,7 +535,7 @@ def _ordinary(board, project, geometry, route, stage, *, paired=None):
                                      budget=_MAX_ATTEMPTS - attempts - len(choices))
         best = None
         stop = _MAX_ATTEMPTS
-        for a, b, path, landings, destination in chain(choices, fallback):
+        for a, b, path, landings, destination, widths in _width_choices(chain(choices, fallback), geometry, spec):
             if best and attempts >= stop:
                 return accept(best)
             attempts += 1
@@ -520,7 +555,7 @@ def _ordinary(board, project, geometry, route, stage, *, paired=None):
                 copper = _payload(engine, geometry)
                 existing_tracks = list(engine.get_tracks())
                 try:
-                    transitions = _route_edge(engine, code, a, path, landings, destination)
+                    transitions = _route_edge(engine, code, a, path, landings, destination, widths=widths)
                     _remove_unwritable_lines(engine, existing_tracks, code)
                     after, _ = _connectivity(engine)
                     _safe_progress(before, after, target)
@@ -556,12 +591,17 @@ def _ordinary(board, project, geometry, route, stage, *, paired=None):
                     candidate_plan = plan
                     if paired and mate in paired:
                         candidate_plan = dict(plan, lines=plan["lines"] + paired[mate])
+                        if hard_reference(spec):
+                            candidate_plan["vias"] = plan["vias"] + paired[mate, "vias"]
                     cost = layout_score(candidate_plan, geometry)["cost"]
                     if best is None:
                         stop = min(stop, attempts + 3)
                     if best is None or cost < best[0]:
                         best = cost, candidate, plan
                     continue
+                if hard_reference(spec):
+                    partial = _additive_delta(baseline["copper"], observed["copper"], target, geometry)
+                    layout_score(partial["plan"], geometry)
             except ValueError:
                 continue
             if best:
@@ -611,7 +651,8 @@ def route_multi(prepared: dict, board: Path, project: Path, routes: list[dict]) 
         for index, route in enumerate(routes):
             target = route["net"]
             view = routing_geometry(geometry, target)
-            differential = "mate" in geometry.get("electricalIntent", {}).get("nets", {}).get(target, {})
+            spec = geometry.get("electricalIntent", {}).get("nets", {}).get(target, {})
+            differential = "mate" in spec
             stage = Path(directory) / str(index)
             stage.mkdir(mode=0o700)
             if route.get("viaChain") is not None:
@@ -620,8 +661,12 @@ def route_multi(prepared: dict, board: Path, project: Path, routes: list[dict]) 
                                        via_chain=route["viaChain"], out=stage / "chain.kicad_pcb")
                 after = read_board(Path(next_board), project, view, [target], baseline=False)
                 reviewed = _review_stage(before, after, view, route)
+                if hard_reference(spec):
+                    layout_score(reviewed, view)
                 if differential:
                     paired[target] = reviewed["lines"]
+                    if hard_reference(spec):
+                        paired[target, "vias"] = reviewed["vias"]
             else:
                 # _ordinary independently reopens and reviews each final
                 # candidate before returning it, including original copper,

@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from route_agent.engines.kicad.paths import require_pcbworld
 
 from .chain import ViaChain, check_chain, check_options, check_pad_order
+from .constraints import hard_reference
 from .electrical import layout_score, routing_options
 from .request import RoutingRequest, load_request, parse_object, task_file
 from .runner import run_workboard, source_spacing_errors
@@ -134,8 +135,8 @@ def _extract(task: RoutingRequest, files: dict, run: Path, via_layer: int | None
     _check_audit(task, offline, delta)
     if task.net_routes:
         geometry = parse_object(Path(files["geometry"]).read_bytes())
-        _check_score(task, geometry, offline, delta)
         _check_net_routes(task, delta, geometry)
+        _check_score(task, geometry, offline, delta)
     else:
         _check_layer(delta, via_layer, blind_rule, via_chain)
     if via_chain is not None:
@@ -243,6 +244,11 @@ def verify_plan(request: Path, run: Path, *, via_layer: int | None = None,
     stored = parse_object(task_file(run, "delta.json", ".json").read_bytes())
     with TemporaryDirectory() as tmp:
         fresh = _prepare(task, Path(tmp))
+        if task.electrical_intent and any(map(hard_reference, task.electrical_intent["nets"].values())):
+            archived = task_file(run, "conversion/baseline/board.geometry.json", ".json")
+            expected = _digest(Path(fresh["geometry"]))
+            if mapping["digests"].get(archived.name) != expected or _digest(archived) != expected:
+                raise ValueError("archived electrical geometry changed")
         delta = _extract(task, fresh, run, via_layer, blind_rule, via_chain)
     if _encode(stored) != _encode(delta) or load_request(request) != task:
         raise ValueError("recorded delta or request changed")
