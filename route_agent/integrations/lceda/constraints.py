@@ -63,7 +63,9 @@ def _conductors(name, ids, geometry, *, mil=False):
         if via["net"] != name:
             continue
         pair = via.get("layers", None if mil or "blindRule" in via else [1, 2])
-        if (type(pair) is not list or len(pair) != 2 or via.get("unusedInnerLayers")
+        if via.get("unusedInnerLayers") or via.get("plated", True) is not True:
+            raise ValueError("unproven via span with unused inner layers or unplated barrel")
+        if (type(pair) is not list or len(pair) != 2
                 or any(type(i) is not int or i not in ids for i in pair)
                 or ids.index(pair[0]) >= ids.index(pair[1])):
             raise ValueError("unproven via span")
@@ -119,6 +121,28 @@ def _signal_clearances(signals, planes, rules):
     return limits
 
 
+def _return_clearances(signals, returns, rules):
+    """Check existing copper before allowing reuse, sharing or any additional drilling."""
+    if not signals or not returns:
+        return
+    copper = rules.get("safe_clearance_mm")
+    drill = rules.get("hole_clearance_mm", 0)
+    holes = rules.get("hole_to_hole_mm", 0)
+    if (type(copper) not in (float, int) or not 0 < copper < math.inf
+            or any(type(v) not in (float, int) or not 0 <= v < math.inf for v in (drill, holes))):
+        raise ValueError("invalid return conductor clearance rule")
+    for signal in signals:
+        for via in returns:
+            if set(signal.layers).isdisjoint(via.layers):
+                continue
+            required = max(signal.radius + via.radius + copper * 1e6,
+                           signal.radius + via.hole + drill * 1e6,
+                           signal.hole + via.radius + drill * 1e6,
+                           signal.hole + via.hole + holes * 1e6)
+            if math.dist(signal.site, via.site) < required:
+                raise ValueError("signal and return conductors violate copper or hole clearance")
+
+
 def _project(axis, radius, islands, ends, limits):
     from shapely import Point, get_coordinates, get_parts
 
@@ -168,7 +192,7 @@ def _reference(layer, width, spec, ids, calibration):
     return refs[0], dict(layer=layer, widthMm=width / 1e6, referenceLayer=refs[0])
 
 
-def _transitions(signals, attached, islands, returns, limit, ids):
+def _transitions(signals, attached, islands, returns, limit, ids, *, suggest=None):
     evidence = []
     for signal in signals:
         layers = attached[signal.site]
@@ -184,9 +208,15 @@ def _transitions(signals, attached, islands, returns, limit, ids):
                    if set(refs) <= set(via.layers)
                    and math.dist(signal.site, via.site) > signal.radius + via.radius
                    and all(_contacts(islands[ref], via) for ref in refs)]
-        if not choices:
+        nearest = min(choices, default=None)
+        if suggest and (not nearest or nearest[0] / 1e6 > limit):
+            via = suggest(signal, [islands[ref] for ref in refs])
+            distance = math.dist(signal.site, via.site)
+            row["previousDistanceMm"] = nearest[0] / 1e6 if nearest else None
+        elif not nearest:
             raise ValueError("no return conductor connecting the projected copper islands")
-        distance, via = min(choices)
+        else:
+            distance, via = nearest
         mm = distance / 1e6
         if limit is not None and mm > limit:
             raise ValueError("nearest reachable return exceeds distance limit")
@@ -232,7 +262,7 @@ def _grounded(name, islands, returns, geometry):
             raise ValueError("reference island cannot reach a reference net pad")
 
 
-def check_reference(name, spec, ids, zones, geometry, plan):
+def project_reference(name, spec, ids, zones, geometry, plan):
     """Rebuild projection and return paths from frozen copper and the actual added lines."""
     from shapely import LineString
 
@@ -292,8 +322,14 @@ def check_reference(name, spec, ids, zones, geometry, plan):
         if index < added:
             sections.append(dict(section, lengthMm=axis.length / 1e6, viaClearanceMm=excluded))
 
-    limit = spec.get("maxReturnViaDistanceMm")
     returns = list(_conductors(spec["referenceNet"], ids, geometry))
+    _return_clearances(signals, returns, geometry.get("rules", {}))
+    return signals, attached, islands, returns, sections
+
+
+def check_reference(name, spec, ids, zones, geometry, plan):
+    signals, attached, islands, returns, sections = project_reference(name, spec, ids, zones, geometry, plan)
+    limit = spec.get("maxReturnViaDistanceMm")
     changes = _transitions(signals, attached, islands, returns, limit, ids)
     if islands:
         _grounded(spec["referenceNet"], islands, returns, geometry)
@@ -301,7 +337,7 @@ def check_reference(name, spec, ids, zones, geometry, plan):
     result = dict(referenceNet=spec["referenceNet"], sections=sections, returnTransitions=changes,
                   worstReturnDistanceMm=peak, maxReturnViaDistanceMm=limit)
     penalty = (peak or 0.) / (limit or 1.)
-    if calibration:
+    if spec.get("impedanceCalibration"):
         error = max((r["errorOhm"] for r in sections), default=None)
         result.update(worstImpedanceErrorOhm=error, impedanceToleranceOhm=spec["impedanceToleranceOhm"])
         penalty += (error or 0.) / spec["impedanceToleranceOhm"]
