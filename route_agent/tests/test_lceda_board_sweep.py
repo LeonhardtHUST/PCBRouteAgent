@@ -57,6 +57,36 @@ def fixture():
 
 
 class BoardGeometry(unittest.TestCase):
+    def test_export_precision_joins_only_overlapping_caps(self):
+        def contact(*, dx=.0000472, tip=20., width=3., layer=1, extra=False):
+            old = dict(id="old", layer=1, xyMil=((0., 0.), (20.+dx, 0.)), widthMil=width, enclosed=False)
+            new = dict(id="new", layer=layer, xyMil=((20., 0.), (40., 0.)), widthMil=width, enclosed=False)
+            lines = [old, new]
+            if extra:
+                lines.append(dict(new, id="third", xyMil=((20., 0.), (20., 10.))))
+            export = {("LINE", r["id"]): dict(startX=r["xyMil"][0][0], startY=0.,
+                       endX=r["xyMil"][1][0], endY=r["xyMil"][1][1]) for r in lines}
+            export["LINE", "old"]["endX"] = tip
+            geometry.bind_nodes(lines, export)
+            return old, geometry.graph(dict(lines=lines, vias=[], pads=[]))[0]
+
+        old, graph = contact()
+        self.assertEqual(old["xyMil"][1][0], 20.0000472)
+        self.assertEqual(len(graph[1, 20., 0.]), 2)
+        for change in (dict(dx=.00006), dict(width=.00007), dict(tip=20.0001), dict(layer=15), dict(extra=True)):
+            with self.subTest(change=change):
+                self.assertNotIn("nodesMil", contact(**change)[0])
+
+    def test_only_identical_copper_is_counted_once_in_circuit(self):
+        line = dict(id="p", layer=1, xyMil=((0., 0.), (4., 0.)), widthMil=3., enclosed=True)
+        lines = [line, dict(line, id="q", xyMil=line["xyMil"][::-1]),
+                 dict(line, id="r", widthMil=4.), dict(line, id="s", layer=15)]
+        geometry.bind_nodes(lines, {})
+        self.assertEqual([l.get("coincidentWith") for l in lines], [None, "p", None, None])
+        links, _ = geometry.graph(dict(lines=lines, vias=[], pads=[]))
+        self.assertEqual(len(links[1, 0., 0.]), 2)
+        self.assertIsNone(geometry.route(links, (1, 0., 0.), (1, 4., 0.)))
+
     def test_revisions_resolve_before_inventory_and_single_pcb_is_required(self):
         saved, reopened = fixture()
         deleted = json.dumps(dict(type="LINE", id="line")) + "|||"

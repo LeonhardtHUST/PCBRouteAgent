@@ -62,6 +62,8 @@ def inspect_net(name, net, grids):
     role = "reference" if name == "GND" else "supply" if POWER.match(name.split("/")[-1]) else "signal"
     summary = dict(role=role, pads=len(net["pads"]), vias=len(net["vias"]), pours=len(net["pours"]), ratlines=net["ratlines"],
                    lines=len(lines), lengthMm=sum(l["lengthMm"] for l in lines), sectionMm=0., layers={}, models=[])
+    summary["duplicateMm"] = sum(l["lengthMm"] for l in lines if "coincidentWith" in l)
+    summary["joinedEnds"] = sum(a != b for l in lines if "nodesMil" in l for a, b in zip(l["xyMil"], l["nodesMil"]))
     for line in lines:
         layer, width = line["layer"], line["widthMil"]
         group = summary["layers"].setdefault(layer, dict(lengthMm=0., references={}, widthsMil=[]))
@@ -129,7 +131,7 @@ def analyze(data, profiles, grids, out):
             summary["models"].append(result)
             results.append(result)
         summary["circuitMm"] = sum(m["mainMm"] + m["openMm"] for m in summary["models"])
-        summary["unmodeledCircuitMm"] = max(0., summary["lengthMm"] - summary["circuitMm"])
+        summary["unmodeledCircuitMm"] = max(0., summary["lengthMm"] - summary["duplicateMm"] - summary["circuitMm"])
     stats = dict(namedNets=len(nets), layersAndWidths=len(grids), lines=sum(n["lines"] for n in nets.values()),
                  roles=Counter(n["role"] for n in nets.values()), excluded=Counter(n["excluded"] for n in nets.values() if "excluded" in n),
                  signalNets=sum(bool(n["models"]) for n in nets.values() if n["role"] == "signal"),
@@ -138,7 +140,7 @@ def analyze(data, profiles, grids, out):
                  ngspicePoints=sum(len(m.get("ngspiceMaxAbsByIndex", {})) for m in results),
                  disagreements=[m["curve"] for m in results if not m["numericalAgreement"]])
     stats["lengths"] = {key: sum(net[key] for net in nets.values()) for key in
-                        ("lengthMm", "sectionMm", "circuitMm", "unmodeledCircuitMm")}
+                        ("lengthMm", "sectionMm", "duplicateMm", "circuitMm", "unmodeledCircuitMm")}
     stats["worst"] = {}
     for key in ("maxAbsComplexS", "nrmse", "relativeDc", "refinement"):
         worst = max(((m[key], name, m["curve"]) for name, net in nets.items() for m in net["models"] if key in m), default=None)
@@ -174,6 +176,7 @@ def simulate(saved, reopened, out):
             "Reference lengths use each actual side separately. Different sides can overlap. Gaps are in filled copper only.",
             "SMD polygon drills follow disk footprint definitions. Conflicting getter values are recorded separately.",
             "No 3D return, coupling, via barrel, package, connector, bend, etch or thermal model.",
+            "Exact overlapping records count once in circuits. Only coincident export endpoints with overlapping copper caps may join.",
             "Via centres and pad contacts are ideal nodes. Pad polygons set port locations, with no planar length inside the land added.",
             "Smooth copper at 20 C, rho 1.724e-8 ohm m. Approximate spreading return strip on one side for conductor loss.",
             "Missing mask Dk and Df assumed 3.5 and 0.02. Inner dielectric interface at trace bottom.",

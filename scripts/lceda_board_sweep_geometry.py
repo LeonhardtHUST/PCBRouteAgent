@@ -222,7 +222,38 @@ def extract(saved, reopened):
         require(points[0] != points[1] and a["width"] > 0, "degenerate line")
         data[net]["lines"].append(dict(id=key, layer=layer, enclosed=key in proof["lines"], widthMil=a["width"], xyMil=points,
                                       lengthMm=math.dist(*points)*MIL))
+    for net in data.values():
+        bind_nodes(net["lines"], export)
     return data, stack, order, pours, proof
+
+
+def bind_nodes(lines, export):
+    """Keep disk lengths and IDs. Only simplify the electrical graph after readback."""
+    copper = {}
+    ends = defaultdict(list)
+    for line in lines:
+        key = line["layer"], line["widthMil"], tuple(sorted(line["xyMil"]))
+        if key in copper:
+            line["coincidentWith"] = copper[key]
+            continue
+        copper[key] = line["id"]
+        if not line["enclosed"]:
+            observed = export["LINE", line["id"]]
+            for i, side in enumerate(("start", "end")):
+                point = observed[side+"X"], observed[side+"Y"]
+                ends[line["layer"], point].append((line, i))
+    for (_, point), members in ends.items():
+        if len(members) != 2:
+            continue
+        (a, i), (b, j) = members
+        x, y = a["xyMil"][i], b["xyMil"][j]
+        if a is b or x == y or point not in (x, y):
+            continue
+        # A new editor endpoint can meet an older high-precision one. The ends
+        # must coincide in the export and each centre must lie inside both caps.
+        if max(abs(u-v) for u, v in zip(x, y)) <= .000050001 and math.dist(x, y) < min(a["widthMil"], b["widthMil"])/2:
+            line, index = (b, j) if x == point else (a, i)
+            line.setdefault("nodesMil", list(line["xyMil"]))[index] = point
 
 
 def references(data, order, pours, reference="GND"):
@@ -271,19 +302,20 @@ def graph(net):
     """Join exact track endpoints and via centres. Pin centres are rounded by the editor."""
     links = defaultdict(list)
     pins, vias = {}, {}
-    degree = Counter((line["layer"], *xy) for line in net["lines"] for xy in line["xyMil"])
+    lines = [line for line in net["lines"] if "coincidentWith" not in line]
+    degree = Counter((line["layer"], *xy) for line in lines for xy in line.get("nodesMil", line["xyMil"]))
     for via in net["vias"]:
-        for line in net["lines"]:
+        for line in lines:
             layer = line["layer"]
             if layer in via["unused"]:
                 continue
-            for point in line["xyMil"]:
+            for point in line.get("nodesMil", line["xyMil"]):
                 radius = via["Diameter"]/2 if degree[layer, *point] == 1 else .01
                 if math.dist(point, (via["X"], via["Y"])) < radius:
                     require((layer, *point) not in vias or vias[layer, *point] == via["PrimitiveId"], "ambiguous via contact")
                     vias[layer, *point] = via["PrimitiveId"]
-    for line in net["lines"]:
-        start, end = [(line["layer"], *xy) for xy in line["xyMil"]]
+    for line in lines:
+        start, end = [(line["layer"], *xy) for xy in line.get("nodesMil", line["xyMil"])]
         a, b = vias.get(start, start), vias.get(end, end)
         links[a].append((b, line))
         links[b].append((a, line))
