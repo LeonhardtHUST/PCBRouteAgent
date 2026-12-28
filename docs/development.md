@@ -139,6 +139,8 @@ python -I -B -m route_agent.integrations.lceda.chain_entry \
 
 [20 层与电气仿真记录](lceda-20l.md)给出了当前四仓基线、手动内层和 HDI 约束、测试板准备、SI/PDN 复算与输出解释。早期补丁供历史对照，联调应使用已包含配套改动的工作树。
 
+[阻抗标定与重铺复核](lceda-repour.md)说明如何启用实铺参考面和回流约束，如何用同一次独立重开的板复算逐网曲线、三维回流和器件负载。
+
 
 复杂工程的可控目标切线与离线容量试验使用 `scripts/prepare_lceda_scale_copy.py` 、`scripts/prepare_lceda_stack_scale.py` 和 `scripts/lceda_capacity_probe.py`。切线脚本根据实际源文件摘要及逐项确认的目标铜记录创建独立工程副本，复核其它活动记录及文件完整性。叠层脚本检查 4–20 层信号栈、总物理厚度、授权切线及具名孔路径。容量脚本为规则及容量探针。若真实原厂独立开板对同网同层 T 形连接执行几何等价拆线，可使用 `scripts/normalize_lceda_t_node.py` 对两份真实冻结采样和新派生源进行严格覆盖证明，得到新源文件清单及新的预览授权。原生导入、精确源规则及真实规模化回执见[复杂工程联调记录](lceda-scale-acceptance.md)。
 

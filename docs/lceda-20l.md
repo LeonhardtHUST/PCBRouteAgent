@@ -1,6 +1,6 @@
 # 嘉立创专业版二十层布线和电气验证
 
-原生二十层 RFSoC DFE 工程另见[铺铜和布线基线](lceda-native-20l.md)与[局部修复、独立重开及逐网仿真对比](lceda-native-repair.md)。
+原生二十层 RFSoC DFE 工程另见[铺铜和布线基线](lceda-native-20l.md)、[局部修复与独立重开](lceda-native-repair.md)和[全板重铺与带负载复算](lceda-repour.md)。可选的单端阻抗标定和实铺回流约束见最后一篇。
 
 本轮通过了三项实验。Smart Home 衍生副本用于检验多网布线、既有铜和落盘。一阶 HDI 样板用于检验两盲一埋。带指定参考层的测试板用于检验从宿主重开数据到 SI 和 PDN 求解的过程。三块板的证据各自独立，不能把测试端口的指标套用到 Smart Home。
 
