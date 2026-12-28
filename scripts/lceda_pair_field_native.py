@@ -71,7 +71,7 @@ def repoured(before, after, origin, final, review, evidence):
     return dict(**binding, viaId=via["id"], rebuilt=receipt["rebuilt"])
 
 
-def load(root, request, nets, domains, baseline):
+def load(root, request, nets, domains, baseline, *, covered_pair=False):
     board, = (root/"project/pcb").glob("*.epcb2")
     saved = board.read_bytes()
     raw = (root/"evidence/reopened.json").read_bytes()
@@ -121,10 +121,11 @@ def load(root, request, nets, domains, baseline):
     models = []
     for domain in domains:
         local = [p.intersection(domain) for p in paths]
-        require(all(isinstance(p, LineString) and not p.is_empty and p.bounds[1::2] == domain.bounds[1::2]
-                    for p in local), "pair does not cross the full window")
+        axes = (0, 1) if covered_pair else (1,)
+        require(any(all(isinstance(p, LineString) and not p.is_empty and p.bounds[i::2] == domain.bounds[i::2]
+                        for p in local) for i in axes), "pair does not cross the full window")
         margins = [(plane.boundary.distance(p)-width/2)*MIL for p in local]
-        require(min(margins) < 0 if baseline else min(margins) >= 0, "unexpected reference coverage")
+        require(min(margins) < 0 if baseline and not covered_pair else min(margins) >= 0, "unexpected reference coverage")
         vias = []
         for via in ground:
             x, y, d = via["centerX"], via["centerY"], via["viaDiameter"]

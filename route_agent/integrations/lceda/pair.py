@@ -91,7 +91,8 @@ def plan_pair(legs, plane, *, obstacles, spacing, step, max_offset, margin, max_
     @cache
     def prepare(i, j):
         row, axis = legs[i][j], axes[i][j]
-        if limit > _ticks(row["widthMil"]):
+        # Off-grid imported tracks still count toward lengths and spacing.
+        if row["locked"] is not False or limit > _ticks(row["widthMil"]):
             return None
         bend = _bends(row, plane, margin, bool(gaps[i]))
         if bend is None:

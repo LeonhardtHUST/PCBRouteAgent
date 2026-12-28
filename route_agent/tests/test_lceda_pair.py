@@ -54,6 +54,15 @@ class PairTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no safe pair"):
             plan_pair(**(self.options | dict(legs=legs, plane=plane, spacing=4)))
 
+    def test_retained_off_grid_copper_contributes_to_length(self):
+        a, b = track("N", 0), track("P", 12)
+        a.append(dict(id="fixed", locked=True, widthMil=4, xyMil=[(100, 0), (100.38001, 0)]))
+        b[0]["xyMil"][1] = (101, 12)
+        result = plan_pair(**(self.options | dict(plane=self.plane, legs=[a, b])))
+        self.assertAlmostEqual(result["skewBeforeMm"], .61999*.0254)
+        self.assertEqual(result["changes"][0]["id"], "N")
+        self.assertIsNone(result["changes"][1])
+
     def test_clean_pair_only_lengthens_shorter_track_to_the_nearest_tick(self):
         for order in (0, 1):
             legs = [track("N", 0), track("P", 12)]

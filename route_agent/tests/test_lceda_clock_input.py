@@ -3,10 +3,17 @@ import unittest
 
 import numpy as np
 
-from scripts.lceda_clock_input import aperture, differential
+from scripts.lceda_clock_input import INPUTS, aperture, differential
 
 
 class DifferentialClock(unittest.TestCase):
+    def test_adc_port_identity_and_bypass_limits(self):
+        ports, lo, hi = INPUTS["adc-dual"]
+        self.assertEqual([r[2] for r in ports], ["U9.AD5", "U9.AD4"])
+        self.assertEqual((lo, hi), (1e9, 5e9))
+        self.assertNotIn("adc-quad", INPUTS)
+        self.assertNotEqual(ports, INPUTS["dac"][0])
+
     def test_symmetric_pair_and_sine_bounds(self):
         line = [0, .8j, .8j, -.2]
         self.assertAlmostEqual(differential(line, line), .8j)
