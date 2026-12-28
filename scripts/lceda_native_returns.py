@@ -199,7 +199,7 @@ def _pair_sites(a, b, limit):
                                         max(math.dist(a, p), math.dist(b, p)), p))
 
 
-def _search(signal, via, islands, board, edge, obstacles, limit, reuse, *, peer=None):
+def _search(signal, via, islands, board, edge, obstacles, limit, reuse, *, peer=None, collect=None):
     origin = _center(signal)
     local = []
     for shape, clearance, kind, key in obstacles:
@@ -243,7 +243,10 @@ def _search(signal, via, islands, board, edge, obstacles, limit, reuse, *, peer=
                 failed[kind] += 1
                 break
         else:
-            return dict(xMil=x, yMil=y, distanceMm=distance*MIL), failed
+            site = dict(xMil=x, yMil=y, distanceMm=distance*MIL)
+            if collect is None:
+                return site, failed
+            collect[x, y] = site
     return None, failed
 
 
@@ -270,7 +273,8 @@ def _repour_search(obstacles, owners):
     return fixed, fills
 
 
-def review(saved, reopened, net, reference, max_mm, *, trial_omit=None, repour_size=None, mate=None):
+def review(saved, reopened, net, reference, max_mm, *, trial_omit=None, repour_size=None, mate=None, select=None):
+    """Optionally select multiple grid points from the verified shared return sites."""
     require(type(max_mm) in (float, int) and 0 < max_mm < math.inf, "invalid review distance")
     require(repour_size is None or trial_omit is None, "cannot drill on an omission trial")
     require(mate is None or (trial_omit is None and mate not in (reference, net)), "invalid return mate")
@@ -340,19 +344,31 @@ def review(saved, reopened, net, reference, max_mm, *, trial_omit=None, repour_s
     obstacles = _obstacles(data, state, pours, reference, via, spacing, hole_gap, reuse)
     if rebuild:
         obstacles, fills = _repour_search(obstacles, set(pours))
-    candidate, failed = _search(signal, via, islands, board, edge, obstacles, max_mm / MIL, reuse, peer=peer)
+    sites = {} if select is not None else None
+    candidate, failed = _search(signal, via, islands, board, edge, obstacles, max_mm / MIL, reuse,
+                                peer=peer, collect=sites)
     result.update(groundPadContact=anchor, previousDistanceMm=previous, nearestVia=key, rejectedSites=failed)
+
+    def proposal(candidate):
+        point = Point(candidate["xMil"], candidate["yMil"])
+        row = dict(result, status="reuse" if reuse else "suggestion",
+                   candidate=dict(candidate, diameterMil=via["Diameter"], drillMil=via["diskDrillMil"],
+                                  unusedInnerLayers=via["unused"], layers=[1, 2]))
+        if peer is not None:
+            row["mate"] = dict(result["mate"], distanceMm=_center(peer).distance(point) * MIL)
+        if rebuild:
+            touched = sorted({key for shape, clearance, _, key in fills if shape.distance(point) < clearance})
+            row.update(scope="repour-required", affectedPours=touched)
+        return row
+
+    if select is not None:
+        require(rebuild and peer is not None and sites, "no verified new shared return sites")
+        chosen = select(tuple(sites))
+        require(chosen and len(set(chosen)) == len(chosen) and set(chosen) <= sites.keys(), "unverified site selection")
+        return [proposal(sites[p]) for p in chosen]
     if candidate is None:
         return dict(result, status="rejected", reason="no verified site in bounded search")
-    if peer is not None:
-        result["mate"]["distanceMm"] = _center(peer).distance(Point(candidate["xMil"], candidate["yMil"])) * MIL
-    if rebuild:
-        point = Point(candidate["xMil"], candidate["yMil"])
-        touched = sorted({key for shape, clearance, _, key in fills if shape.distance(point) < clearance})
-        result.update(scope="repour-required", affectedPours=touched)
-    return dict(result, status="reuse" if reuse else "suggestion",
-                candidate=dict(candidate, diameterMil=via["Diameter"], drillMil=via["diskDrillMil"],
-                               unusedInnerLayers=via["unused"], layers=[1, 2]))
+    return proposal(candidate)
 
 
 def main():

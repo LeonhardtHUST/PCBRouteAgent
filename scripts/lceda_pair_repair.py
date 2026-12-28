@@ -19,6 +19,11 @@ from .lceda_reference_repair import obstacles, pad_library, reference_island, tr
 
 
 def propose(saved, snapshot, net, mate, reference, **options):
+    return _propose(plan_pair, saved, snapshot, net, mate, reference, **options)
+
+
+def _propose(planner, saved, snapshot, net, mate, reference, **options):
+    """Bind a joint planner to the same native source checks and final request."""
     root = json.loads(snapshot)
     state = root["state"]
     data, _, order, pours, proof = geometry.extract(saved.decode(), root)
@@ -83,7 +88,7 @@ def propose(saved, snapshot, net, mate, reference, **options):
         view = data | {other: dict(data[other], lines=[])}
         return obstacles(view, state, layer, board, spacing, names[i], row)
 
-    result = plan_pair(legs, local, spacing=spacing["Track"], obstacles=surrounding, **options)
+    result = planner(legs, local, spacing=spacing["Track"], obstacles=surrounding, **options)
     lines, keys, details, margins = [], [], [], []
     boundary = island.boundary
     for i, change in enumerate(result.pop("changes")):

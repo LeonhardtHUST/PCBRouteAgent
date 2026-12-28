@@ -26,4 +26,6 @@
 - 对几何接口的变动，先在提供方补正反例和版本信息，再更新消费方的固定摘要与复算测试。IPC 变更按引擎协议和双方的 `wire.py` 一起验证。当前新增的 ORP 元数据不改 IPC 协议。
 - 仓库间共享规则、样例请求和测试规范。板文件、运行回执、器件厂商文件和书籍索引留在本地。集成分支可以先行发布，业务主线各自决定合入时间。
 
-实板案例见[差分对与共用回流孔](lceda-pair.md)及[单线修复](lceda-reference-repair.md)。环境与常用检查见[开发指南](development.md)。
+恒间距接口的交接点为 PCBWorld `e792fa9`、Engine `99c70e8` 和 Connect `689cc07`。Agent 排序并冻结决策，World 的 `validate_coupled` 校验法向间距和最小距离，Engine 的 `measure_coupled` 量取原生投影，Connect 绑定决策摘要并独占写入。若迁移到模块目录，应一起迁移采集器的构建路径、固定版本和摘要检查，保留独立运行的 Agent。
+
+实板案例见[电气反馈重规划](lceda-optimization.md)、[差分对与共用回流孔](lceda-pair.md)及[单线修复](lceda-reference-repair.md)。环境与常用检查见[开发指南](development.md)。
