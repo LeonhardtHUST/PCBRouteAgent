@@ -85,7 +85,8 @@ def compare(before, after):
     for key in ("stack", "layerOrder", "profiles", "supplyPattern", "curveRows", "tolerances", "assumptions"):
         require(a[key] == b[key], "changed " + key)
     for filename in ("lceda_board_sweep_fields.py", "lceda_board_sweep_circuits.py", "lceda_coupon_sim.py",
-                     "lceda_microstrip.py", "lceda_native_sim.py"):
+                     "lceda_microstrip.py", "lceda_native_sim.py", "lceda_shared_geometry.py",
+                     "lceda_board_sweep_geometry.py", "lceda_board_sweep.py"):
         require(a["programs"][filename] == b["programs"][filename] == digest(Path(__file__).with_name(filename)),
                 "changed solver " + filename)
     common = left.keys() & right.keys()

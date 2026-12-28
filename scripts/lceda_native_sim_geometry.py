@@ -1,16 +1,31 @@
 """Read RFSoC DFE terminals and copper from a saved PCB and a second editor export."""
 
-import cmath
 import json
 import math
+import os
 from collections import Counter, defaultdict
+from pathlib import Path
 
 if __package__:
-    from .lceda_coupon_sim import require
+    from . import lceda_shared_geometry as native
+    from .lceda_coupon_sim import digest, require
     from .lceda_ladder import _check_graph
 else:
-    from lceda_coupon_sim import require
+    import lceda_shared_geometry as native
+    from lceda_coupon_sim import digest, require
     from lceda_ladder import _check_graph
+
+
+def verify_native_geometry(world):
+    """A configured PCBWorld checkout must supply the exact reviewed geometry revision."""
+    upstream = Path(world) / "pcb_world/lceda/native_geometry.py"
+    require(upstream.is_file() and digest(upstream) == digest(Path(native.__file__)),
+            "missing or different PCBWorld native geometry")
+
+
+require(native.API_VERSION == 1, "unsupported PCBWorld native geometry API")
+if "PCBWORLD_ROOT" in os.environ:
+    verify_native_geometry(os.environ["PCBWORLD_ROOT"])
 
 
 # bpm_dfe.kicad_pcb at 1d2a388. Pad centres are in KiCad mm (+Y down).
@@ -23,33 +38,20 @@ PINS = {
     XA: {"U4.8": (-59.821948, 26.42), "X1.1": (-62.399948, 25.82)},
     VIN: {"J12.2": (-95.076974, 134.929118), "R234.2": (-91.820948, 128.9558), "R2.1": (-94.995948, 129.032)},
 }
-MIL = 0.0254
+MIL = native.MIL
+path_points = native.path_points
 
 
 def records(text):
     """Keep active PCB rows only. Footprint definitions also contain LINEs."""
-    rows = defaultdict(dict)
-    active = False
-    for raw in text.splitlines():
-        head, body = raw.removesuffix("|").split("||", 1)
-        header = json.loads(head)
-        kind = header["type"]
-        if kind == "DOCHEAD":
-            doc = json.loads(body)
-            active = doc["docType"] == "PCB"
-            if active:
-                require(not rows["PCB"], "multiple PCBs")
-                rows["PCB"]["uuid"] = doc["uuid"]
-        elif active and kind in {"LAYER_PHYS", "ATTR", "PAD_NET", "LINE", "ARC", "VIA", "POUR", "POURED", "COMPONENT"}:
-            key = header["id"]
-            if kind in {"LAYER_PHYS", "POURED"}:
-                tag, key = json.loads(key)
-                require(tag == kind, "wrong keyed record")
-            if body:
-                rows[kind][key] = json.loads(body)
-            else:
-                rows[kind].pop(key, None)
-    require(rows["PCB"], "no active PCB")
+    pcb, docs = native.documents(text, pcb_only=True)
+    rows = defaultdict(dict, PCB={"uuid": pcb})
+    for (kind, key), body in docs[pcb].items():
+        if kind in {"ATTR", "PAD_NET", "LINE", "ARC", "VIA", "POUR", "COMPONENT"}:
+            rows[kind][key] = body
+    for kind in ("LAYER_PHYS", "POURED"):
+        if items := native.keyed(docs[pcb], kind):
+            rows[kind] = items
     return rows
 
 
@@ -57,13 +59,7 @@ def stackup(saved, live):
     """Check layer order, dielectric data and disk-to-export serialization precision."""
     copper = [1, *range(15, 33), 2]
     ids = [i for pair in zip(copper[:-1], range(361, 380), strict=True) for i in pair] + [2]
-    order = [live[i]["zIndex"] for i in ids]
-    require(order == sorted(set(order)), "wrong layer order")
-    for i in [5, *ids]:
-        a, b = saved[i], live[i]
-        require(a["zIndex"] == b["zIndex"] and abs(a["thickness"] - b["thickness"]) <= .000500001
-                and b["thickness"] > 0 and all((a.get(k) or 0) == (b.get(k) or 0) for k in ("permittivity", "lossTangent")),
-                "disk and editor stack differ")
+    require(native.stackup(saved, live) == ids, "wrong layer order")
     for i, mm in ((5, .010), (1, .042672), (361, .09652), (15, .017272)):
         require(abs(saved[i]["thickness"] * MIL - mm) <= .000013, "not the RFSoC DFE L1/L2 stack")
     sub, mask = live[361], live[5]
@@ -138,54 +134,12 @@ def network(net, traces, pads=None):
                 lengthMm=sum(e[2] for e in edges) * 1000, widthMm=widths.pop() * MIL)
 
 
-def path_points(path):
-    """POURED stores coordinates in 10 mil units and signed arc angles in degrees."""
-    start = complex(*path[:2])
-    points = [start]
-    i = 2
-    while i < len(path):
-        if path[i] in ("ARC", "CARC"):
-            angle = math.radians(path[i + 1])
-            end = complex(*path[i+2:i+4])
-            require(start != end and 0 < abs(angle) < 2 * math.pi, "invalid pour arc")
-            center = (start + end) / 2 + .5j * (end - start) / math.tan(angle / 2)
-            # Bound sagitta to 0.02 mil, and use at least two chords per arc.
-            step = 2 * math.acos(1 - min(1, .002 / abs(start - center)))
-            count = max(2, math.ceil(abs(angle) / step))
-            points.extend(center + (start - center) * cmath.exp(1j * angle * j / count) for j in range(1, count))
-            i += 4
-        else:
-            i += int(path[i] == "L")
-            require(i + 1 < len(path), "incomplete pour edge")
-            end = complex(*path[i:i+2])
-            i += 2
-        points.append(end)
-        start = end
-    return [(p.real * 10, p.imag * 10) for p in points]
-
-
 def ground(rows):
-    """Use actual L2 GND fills, including cutouts and thermal spokes, never their outlines."""
-    from shapely import LineString, Polygon, union_all
-
-    shapes = []
-    for key, pour in rows["POUR"].items():
-        if pour["netName"] != "GND" or pour["layerId"] != 15:
-            continue
-        require(key in rows["POURED"], "missing reopened GND fill")
-        for fill in rows["POURED"][key]["pourFill"]:
-            rings = [path_points(path) for path in fill["path"]]
-            if fill["fill"]:
-                for ring in rings:
-                    require(math.dist(ring[0], ring[-1]) < 1e-9, "open GND ring")
-                    ring[-1] = ring[0]
-                polygon = Polygon(rings[0], rings[1:])
-                require(polygon.is_valid, "invalid GND fill")
-                shapes.append(polygon)
-            if fill["strokeWidth"] > 0:
-                shapes.extend(LineString(r).buffer(5 * fill["strokeWidth"]) for r in rings)
-    require(shapes, "no reopened GND reference")
-    return union_all(shapes)
+    """Use actual L2 GND fills, including cutouts and thermal spokes."""
+    keys = [k for k, pour in rows["POUR"].items() if pour["netName"] == "GND" and pour["layerId"] == 15]
+    require(keys, "no reopened GND reference")
+    require(all(k in rows["POURED"] for k in keys), "missing reopened GND fill")
+    return native.filled_copper(rows["POURED"][k] for k in keys)
 
 
 def projection(route, plane):

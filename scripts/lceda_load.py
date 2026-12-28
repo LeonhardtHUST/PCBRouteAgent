@@ -119,7 +119,7 @@ def sections(path, stack, order, expected, inputs):
     require(digest(path) == expected, "unverified section archive")
     info = read(path)
     require(info.get("evidence") == {k: inputs[k] for k in ("saved", "reopened")}, "wrong section board")
-    for module in (sweep, geometry, field, circuit, field.native, field.native.model, field.native.lceda_microstrip):
+    for module in (sweep, geometry, geometry.native, field, circuit, field.native, field.native.model, field.native.lceda_microstrip):
         code = Path(module.__file__)
         require(info["programs"][code.name] == digest(code), "changed section solver")
     require(info["summary"]["numericalAgreement"] and info["layerOrder"] == order
@@ -227,7 +227,7 @@ def simulate(saved, reopened, sections_path, sections_sha256, out):
 
     def programs():
         return {p.name: digest(p) for p in [Path(__file__), *(Path(m.__file__) for m in
-                (source, geometry, geometry.readback, field, circuit, pdn, sweep, field.native,
+                (source, geometry, geometry.native, geometry.readback, field, circuit, pdn, sweep, field.native,
                  field.native.model, field.native.lceda_microstrip))]}
 
     code, inputs = programs(), hashes()

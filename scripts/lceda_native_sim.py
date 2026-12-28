@@ -160,7 +160,7 @@ def simulate(args):
         ],
         ngspice=subprocess.check_output(["ngspice", "-v"], text=True).splitlines()[1],
         programs={p.name: model.digest(p) for p in [Path(__file__), *(Path(m.__file__) for m in
-                  (model, geometry, lceda_ladder, lceda_microstrip, lceda_native_si, lceda_native_si.fem))]},
+                  (model, geometry, geometry.native, lceda_ladder, lceda_microstrip, lceda_native_si, lceda_native_si.fem))]},
         outputs={str(p.relative_to(out)): model.digest(p) for p in out.rglob("*") if p.is_file()})
     (out / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     return 0 if report["numericalAgreement"] else 1

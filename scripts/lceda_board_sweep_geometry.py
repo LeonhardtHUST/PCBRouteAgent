@@ -14,93 +14,22 @@ if __package__:
     from .lceda_coupon_sim import require
     from .lceda_native_short_routes import pad as pad_geometry
     from .lceda_native_short_routes import polygon
-    from .lceda_native_sim_geometry import MIL, ground
+    from .lceda_native_sim_geometry import MIL, native
+    from .lceda_native_sim_geometry import ground as ground
 else:
     import lceda_rfsoc_readback as readback
     from lceda_coupon_sim import require
     from lceda_native_short_routes import pad as pad_geometry
     from lceda_native_short_routes import polygon
-    from lceda_native_sim_geometry import MIL, ground
+    from lceda_native_sim_geometry import MIL, native
+    from lceda_native_sim_geometry import ground as ground
 
 
-def documents(text):
-    """Resolve appended revisions in document order, including tombstones."""
-    pcb, docs = None, {}
-    for row in text.splitlines():
-        head, data = row.removesuffix("|").split("||", 1)
-        header = json.loads(head)
-        kind, key = header["type"], header.get("id")
-        if kind == "DOCHEAD":
-            doc = json.loads(data)
-            current = doc["uuid"]
-            require(current and current not in docs, "duplicate document")
-            docs[current] = {}
-            if doc["docType"] == "PCB":
-                require(not pcb, "multiple PCB documents")
-                pcb = current
-        elif data:
-            docs[current][kind, key] = json.loads(data)
-        else:
-            docs[current].pop((kind, key), None)
-    require(pcb, "missing PCB document")
-    return pcb, docs
-
-
-def keyed(rows, tag):
-    items = {}
-    for (kind, key), body in rows.items():
-        if kind == tag:
-            name, i = json.loads(key)
-            require(name == tag and i not in items, "ambiguous " + tag)
-            items[i] = body
-    return items
-
-
-def stackup(saved, export):
-    """Recover physical layer IDs from the alternating copper/dielectric stack."""
-    mask = {5, 6}
-    ids = sorted((i for i in saved if saved[i]["thickness"] and i not in mask), key=lambda i: saved[i]["zIndex"])
-    require(set(saved) == set(export) and len(ids) >= 3 and ids[0] == 1 and ids[-1] == 2
-            and len(ids) % 2 == 1 and all(15 <= i <= 46 for i in ids[2:-1:2])
-            and all(i >= 361 for i in ids[1::2]), "invalid stack order")
-    order = [saved[k]["zIndex"] for k in ids]
-    require(order == sorted(set(order)), "ambiguous layer order")
-    for i, a in saved.items():
-        b = export[i]
-        require(a["zIndex"] == b["zIndex"] and abs(a["thickness"] - b["thickness"]) <= .000500001
-                and all((a.get(k) or 0) == (b.get(k) or 0) for k in ("permittivity", "lossTangent", "material")),
-                "changed stack")
-        require(not a["thickness"] or 0 < a["thickness"] < math.inf, "bad layer thickness")
-    return ids
-
-
-def index(state, name):
-    rows = {x["PrimitiveId"]: x for x in state[name]}
-    require(len(rows) == len(state[name]), "duplicate getter for " + name)
-    return rows
-
-
-def verify_pours(disk, export, state):
-    fills = keyed(disk, "POURED")
-    source = keyed(export, "POURED")
-    getters, owners = index(state, "Poured"), index(state, "Pour")
-    require(fills.keys() == source.keys() == getters.keys() == owners.keys() == {i for k, i in disk if k == "POUR"},
-            "incomplete pours")
-    for i, row in fills.items():
-        owner, layer = disk["POUR", i], owners[i]["Layer"]
-        require(owner["layerId"] == layer == getters[i]["Layer"] and owner["netName"] == owners[i]["Net"]
-                and owner["locked"] == owners[i]["PrimitiveLock"] and getters[i]["PourPrimitiveId"] == i and row["pourFill"]
-                and len(row["pourFill"]) == len({a["id"] for a in row["pourFill"]}), "different pour binding or missing fill")
-        for a, b, c in zip(row["pourFill"], source[i]["pourFill"], getters[i]["PourFills"], strict=True):
-            require(a["id"] == b["id"] == c["id"] and a["fill"] == b["fill"] == c["fill"]
-                    and a["strokeWidth"] == b["strokeWidth"] == c["lineWidth"]
-                    and b["path"] == c["path"]["complexPolygon"], "changed poured copper")
-            for x, y in zip(a["path"], b["path"], strict=True):
-                if x != y:
-                    require(all(u == v or (isinstance(u, (float, int)) and isinstance(v, (float, int))
-                                           and abs(u-v) <= 1e-10) for u, v in zip(x, y, strict=True)),
-                            "different fill path")
-    return fills
+documents = native.documents
+keyed = native.keyed
+stackup = native.stackup
+index = native.index
+verify_pours = native.verify_pours
 
 
 def pins(disk, export, docs, state):
@@ -262,10 +191,7 @@ def references(data, order, pours, reference="GND"):
     layers = defaultdict(dict)
     for key, layer in data.get(reference, {}).get("pours", []):
         layers[layer][key] = pours[key]
-    planes = {}
-    for layer, rows in layers.items():
-        # ground() reconstructs every closed ring, cutout and thermal stroke.
-        planes[layer] = ground(dict(POUR={k: dict(netName="GND", layerId=15) for k in rows}, POURED=rows))
+    planes = {layer: native.filled_copper(rows.values()) for layer, rows in layers.items()}
 
     @lru_cache(maxsize=256)
     def tile(layer, i, j, a, b):

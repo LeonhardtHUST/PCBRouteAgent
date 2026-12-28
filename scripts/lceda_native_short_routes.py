@@ -19,10 +19,10 @@ from shapely.affinity import rotate
 
 if __package__:
     from .lceda_coupon_sim import require
-    from .lceda_native_sim_geometry import MIL, XA, N, P, path_points, records, stackup
+    from .lceda_native_sim_geometry import MIL, XA, N, P, native, records, stackup
 else:
     from lceda_coupon_sim import require
-    from lceda_native_sim_geometry import MIL, XA, N, P, path_points, records, stackup
+    from lceda_native_sim_geometry import MIL, XA, N, P, native, records, stackup
 
 
 def repairs():
@@ -119,7 +119,7 @@ def pad(row):
 
 
 def zones(state, *, expected=89):
-    pours = {p["PrimitiveId"]: p for p in state["Pour"]}
+    pours = native.index(state, "Pour")
     require((expected is None or len(pours) == expected) and len(pours) == len(state["Poured"])
             and pours.keys() == {p["PrimitiveId"] for p in state["Poured"]},
             "incomplete pours")
@@ -129,17 +129,8 @@ def zones(state, *, expected=89):
         if layer not in (1, 2):
             continue
         for fill in p["PourFills"]:
-            rings = [path_points(a) for a in fill["path"]["complexPolygon"]]
-            if fill["fill"]:
-                for r in rings:
-                    require(math.dist(r[0], r[-1]) < 1e-8, "open pour")
-                    r[-1] = r[0]
-                geom = Polygon(rings[0], rings[1:])
-                require(geom.is_valid, "invalid pour")
-                yield Copper(key, pours[key]["Net"], layer, "Copper/Plane Zone", geom, 0, .03)
-            if fill["lineWidth"] > 0:
-                for ring in rings:
-                    yield Copper(key, pours[key]["Net"], layer, "Copper/Plane Zone", LineString(ring), 5*fill["lineWidth"], .03)
+            for shape, radius in native.fill_parts(fill["path"]["complexPolygon"], fill["fill"], fill["lineWidth"]):
+                yield Copper(key, pours[key]["Net"], layer, "Copper/Plane Zone", shape, radius, .03)
 
 
 def obstacles(state):

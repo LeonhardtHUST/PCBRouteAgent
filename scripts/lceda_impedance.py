@@ -43,7 +43,7 @@ def main():
     import orp_layers
     import pcbnew
     from pcb_world.lceda.serialized import validate_serialized
-    from pcb_world.lceda.stack import verify_dielectrics, verify_via_spans
+    from pcb_world.lceda.stack import verify_dielectrics, verify_tracks, verify_via_spans
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True)
@@ -61,9 +61,12 @@ def main():
     copper, gaps = orp_layers.copper_section(native, pcbnew, board.read_text(encoding="utf8"))
     verify_dielectrics(geometry, copper, gaps)
     verify_via_spans(geometry, orp_layers.via_spans(native, pcbnew))
+    tracks = orp_layers.source_tracks(native, pcbnew)
+    lengths = verify_tracks(geometry, tracks, board=board)
     result = calibrate(geometry, args.layer, args.width_mm, *(args.mask or (0., 1.)))
     with args.out.open("x") as stream:
-        json.dump(dict(result, copper=copper, gaps=gaps), stream, allow_nan=False, indent=2)
+        json.dump(dict(result, copper=copper, gaps=gaps, sourceTracks=tracks, trackRecordLengthMm=lengths),
+                  stream, allow_nan=False, indent=2)
 
 
 if __name__ == "__main__":

@@ -160,7 +160,7 @@ def simulate(saved, reopened, out):
     source = hashes()
     programs = {p.name: digest(p) for p in [Path(__file__), Path(__file__).with_name("lceda_native_sim_geometry.py"),
                 Path(__file__).with_name("lceda_native_short_routes.py"), *(Path(m.__file__) for m in
-                (geometry, geometry.readback, circuit, field, field.native, field.native.model, field.native.lceda_microstrip))]}
+                (geometry, geometry.native, geometry.readback, circuit, field, field.native, field.native.model, field.native.lceda_microstrip))]}
     data, stack, order, pours, proof = geometry.extract(saved.read_text(), read(reopened))
     out.mkdir(parents=True, mode=0o700, exist_ok=False)
     print("Matched saved and reopened copper", flush=True)

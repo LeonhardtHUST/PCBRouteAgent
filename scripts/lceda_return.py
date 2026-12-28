@@ -256,7 +256,7 @@ def simulate(saved, reopened, out, pair, wall_um, reference="GND", margin_mm=1.6
 
     def programs():
         return {p.name: digest(p) for p in [Path(__file__), Path(peec.__file__), Path(geometry.__file__),
-                Path(geometry.readback.__file__), Path(__file__).with_name("lceda_native_sim_geometry.py"),
+                Path(geometry.native.__file__), Path(geometry.readback.__file__), Path(__file__).with_name("lceda_native_sim_geometry.py"),
                 Path(__file__).with_name("lceda_native_short_routes.py"), Path(__file__).with_name("lceda_coupon_sim.py")]}
 
     require(pair or cross, "missing pair")
