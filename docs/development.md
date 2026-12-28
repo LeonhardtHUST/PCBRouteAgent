@@ -141,6 +141,8 @@ python -I -B -m route_agent.integrations.lceda.chain_entry \
 
 [四仓工程边界](lceda-boundaries.md)列出单项变更的责任仓及交接次序。原生副本的离线修复、回流孔、器件模型及差量验证见[自动规划与实板结果](lceda-reference-repair.md)。
 
+[差分对联合修复与回流孔写入](lceda-pair.md)给出双线补偿、共用回流孔、有限参考面三维求解与局部电源铜评估的复算命令。更新 PCBWorld 原生几何读取器时同步 `scripts/lceda_shared_geometry.py`，在设置和未设置 `PCBWORLD_ROOT` 的环境分别运行 `python -m unittest route_agent.tests.test_lceda_shared_geometry`。射频与电源求解使用基准环境，先核对当前程序和输入文件摘要。
+
 [阻抗标定与重铺复核](lceda-repour.md)说明如何启用实铺参考面和回流约束，如何用同一次独立重开的板复算逐网曲线、三维回流和器件负载。
 
 

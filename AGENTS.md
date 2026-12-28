@@ -8,6 +8,8 @@
 
 ## 四仓联调
 
+- 原生差分对、回流孔和电气复核见 [docs/lceda-pair.md](docs/lceda-pair.md)。按[四仓边界](docs/lceda-boundaries.md)同步几何读取器。先在落盘板上复核，分开报告几何、宿主、电磁模型和实测结果。
+
 - 责任分配、接口变更和整合建议见[四仓工程边界](docs/lceda-boundaries.md)。处理参考面或换层时读[参考面修复与回流孔规划](docs/lceda-reference-repair.md)，区分绕行提案、可复用的孔、建议新增的孔和独立重开后实际存在的铜。
 
 - 20 层接口、样板、求解方法与验收边界见 [docs/lceda-20l.md](docs/lceda-20l.md)。四仓共用 [.agents/skills/pcb-layout/SKILL.md](.agents/skills/pcb-layout/SKILL.md)，只在本地保留原书、OCR、板文件和运行工件。
