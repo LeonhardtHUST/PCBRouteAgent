@@ -4,9 +4,9 @@ The KiCad engine of this project is PCBWorld's headless KiCad build. From a PCBW
 it needs the Python packages (``pcb_world``, ``eval``), the built engine (``build_rl/``) and,
 for benchmark runs, the prepared datasets.
 
-The checkout is resolved in this order: ``$PCBWORLD_ROOT``; ``third_party/PCBWorld`` next to
-the repository root; the repository root itself (this project placed inside a
-PCBWorld tree). Datasets come from ``$PCBWORLD_DATA_ROOT`` or
+Check the explicit checkout first, then the World module in lceda-connect,
+then the vendored checkout and finally the repository root itself.
+Datasets come from ``$PCBWORLD_DATA_ROOT`` or
 ``<checkout>/var/datasets`` (PCBWorld's default local dataset directory).
 """
 from __future__ import annotations
@@ -20,10 +20,18 @@ from pathlib import Path
 PACKAGE_ROOT = Path(__file__).resolve().parents[3]     # repository root
 
 
+def connect_root() -> Path:
+    env = os.environ.get("LCEDA_CONNECT_ROOT")
+    return Path(env).expanduser().resolve() if env else PACKAGE_ROOT.parent / "lceda-connect"
+
+
 def pcbworld_root() -> Path:
     env = os.environ.get("PCBWORLD_ROOT")
     if env:
         return Path(env).expanduser().resolve()
+    module = connect_root() / "modules" / "pcbworld"
+    if (module / "pcb_world").is_dir():
+        return module.resolve()
     sub = PACKAGE_ROOT / "third_party" / "PCBWorld"
     if (sub / "pcb_world").is_dir():
         return sub

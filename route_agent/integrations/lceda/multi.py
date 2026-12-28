@@ -78,7 +78,7 @@ def _safe_progress(before, after, target):
 
 
 def _additive_delta(before, after, net, geometry):
-    from pcb_world.lceda.delta import compare_copper
+    from .world_api import compare_copper
 
     delta = compare_copper(before, after, [net], copper_layers=_layer_ids(geometry),
                            blind_vias=geometry["rules"].get("blind_vias"))
@@ -112,7 +112,7 @@ def _check_native_line_joins(before, after):
 
 
 def _check_delta(delta, geometry, *, manual=None, chain=None, complete=False):
-    from pcb_world.lceda.effective_rules import verify_plan_rules
+    from .world_api import verify_plan_rules
 
     if delta["report"]["empty"]:
         raise RouteRejected("empty routing delta")
@@ -173,11 +173,11 @@ def _near_cross_layer(a, b):
 
 
 def _landing_options(a, b, path, rules):
-    from pcb_world.lceda.route_signal import _landings
+    from .world_api import landing_options
 
     if len(path) == 1:
         return ((),)
-    first = tuple(_landings(a, b, path, rules))
+    first = tuple(landing_options(a, b, path, rules))
     candidates = [first]
     dx, dy = b["x"] - a["x"], b["y"] - a["y"]
     distance = math.hypot(dx, dy)
@@ -493,7 +493,8 @@ def _fallback_choices(board, project, geometry, code, names, connectivity, edges
 def _ordinary(board, project, geometry, route, stage, *, paired=None):
     """Complete a multi-pad or previously routed net by bounded walkaround steps."""
     from pcb_world.engine.kicad_engine import KiCadEngine
-    from pcb_world.lceda.readback import read_board
+
+    from .world_api import read_board
 
     target = route["net"]
     manual = route.get("manualLayer")
@@ -630,9 +631,7 @@ def _review_stage(before, after, geometry, route):
 
 def route_multi(prepared: dict, board: Path, project: Path, routes: list[dict]) -> Path:
     """Build a fresh cumulative workboard. Publish only when every net completes."""
-    from pcb_world.lceda.agent import routing_geometry
-    from pcb_world.lceda.readback import read_board
-    from pcb_world.lceda.route_signal import route_one
+    from .world_api import read_board, route_one, routing_geometry
 
     board, project = Path(board), Path(project)
     geometry = json.loads(Path(prepared["geometry"]).read_bytes())

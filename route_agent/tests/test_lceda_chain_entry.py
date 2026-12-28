@@ -39,7 +39,7 @@ class ChainEntryTests(unittest.TestCase):
             "agent_solver": SimpleNamespace(engine_identity=self.identity),
             "agent_entry": SimpleNamespace(solve=self.solve, publish=self.publish, encode=json.dumps),
             "agent_evidence": SimpleNamespace(workboards=self.workboards),
-            "pcb_world.lceda.agent": SimpleNamespace(prepare_board=Mock(), extract_delta=Mock()),
+            "pcb_world.lceda": SimpleNamespace(prepare_board=Mock(), extract_delta=Mock()),
         }
         self.enterContext(patch.dict(sys.modules, modules))
         self.enterContext(patch.object(chain_entry, "require_pcbworld"))

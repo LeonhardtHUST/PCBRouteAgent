@@ -26,6 +26,22 @@ class KiCadPathsTests(unittest.TestCase):
         self.packages["pcb_world"].engine = self.engine
         self.enterContext(patch.dict(sys.modules, {**self.packages, "pcb_world.engine": self.engine}))
 
+    def test_connect_module_and_explicit_external_checkout(self):
+        with patch.object(paths, "PACKAGE_ROOT", self.root / "agent"):
+            module = self.root / "lceda-connect/modules/pcbworld"
+            (module / "pcb_world").mkdir(parents=True)
+            self.assertEqual(paths.pcbworld_root(), self.root)
+            del os.environ["PCBWORLD_ROOT"]
+            self.assertEqual(paths.pcbworld_root(), module)
+            os.environ["LCEDA_CONNECT_ROOT"] = str(self.root / "other")
+            self.assertEqual(paths.pcbworld_root(), paths.PACKAGE_ROOT)
+            vendor = paths.PACKAGE_ROOT / "third_party/PCBWorld"
+            (vendor / "pcb_world").mkdir(parents=True)
+            self.assertEqual(paths.pcbworld_root(), vendor)
+            alternate = self.root / "other/modules/pcbworld"
+            (alternate / "pcb_world").mkdir(parents=True)
+            self.assertEqual(paths.pcbworld_root(), alternate)
+
     def test_external_build_and_module_override(self):
         (self.lib / "ENGINE_VERSION").write_text("external")
         (self.lib / ("kicad_rl_router" + paths.EXTENSION_SUFFIXES[0])).touch()

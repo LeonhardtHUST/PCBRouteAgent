@@ -199,8 +199,10 @@ class MultiProgressTests(unittest.TestCase):
     def test_delta_rejects_unwritable_new_line(self):
         delta = {"report": {"empty": False},
                  "plan": {"lines": [{"x1": 0, "x2": .05, "y1": 0, "y2": 0}], "vias": []}}
-        with patch.dict(sys.modules, {"pcb_world.lceda.effective_rules":
-                                       SimpleNamespace(verify_plan_rules=lambda rules, plan: None)}):
+        with patch.dict(sys.modules, {
+            "pcb_world.lceda": SimpleNamespace(),
+            "pcb_world.lceda.effective_rules": SimpleNamespace(verify_plan_rules=lambda rules, plan: None),
+        }):
             with self.assertRaisesRegex(multi.RouteRejected, "writeability floor"):
                 multi._check_delta(delta, {"rules": {}})
 
@@ -269,6 +271,7 @@ class CumulativeRoutingTests(unittest.TestCase):
             return out
 
         self.enterContext(patch.dict(sys.modules, {
+            "pcb_world.lceda": SimpleNamespace(),
             "pcb_world.lceda.agent": SimpleNamespace(routing_geometry=routing_geometry),
             "pcb_world.lceda.readback": SimpleNamespace(read_board=read_board),
             "pcb_world.lceda.route_signal": SimpleNamespace(route_one=route_one),
@@ -365,6 +368,7 @@ class OrdinaryReadbackTests(unittest.TestCase):
                 step = dict(report=dict(empty=False), plan=dict(lines=[]))
                 with (
                     patch.dict(sys.modules, {
+                        "pcb_world.lceda": SimpleNamespace(),
                         "pcb_world.lceda.readback": SimpleNamespace(read_board=read_board),
                         "pcb_world.engine.kicad_engine": SimpleNamespace(
                             KiCadEngine=SimpleNamespace(for_board_file=open_engine)),

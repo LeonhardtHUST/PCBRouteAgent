@@ -27,18 +27,33 @@ git config --get core.hooksPath
 
 退出码 0 表示所选检查完成，跳过项由 unittest 单列。CI 运行 core 和 full。新增不依赖 PCBWorld 的 `test_lceda*.py` 会自动加入 core，其他核心测试模块在脚本 CORE 清单登记。针对单个失败用例可以直接使用 `python -m unittest -v route_agent.tests.test_lceda_runner`。
 
-## 选择外置引擎
+## 配对 World 和 Engine
 
 ```bash
-export PCBWORLD_ROOT="$(realpath ../PCBWorld-LCEDA)"
-export PCBWORLD_ENGINE_HOME="$(realpath ../PCBWorld-Engine-LCEDA)"
-export PCBWORLD_KICAD_RL_BUILD_DIR="$PCBWORLD_ROOT/build_rl/cache19"
+export LCEDA_CONNECT_ROOT="$(realpath ../lceda-connect)"
+export PCBWORLD_ROOT="$LCEDA_CONNECT_ROOT/modules/pcbworld"
+export PCBWORLD_ENGINE_HOME="$LCEDA_CONNECT_ROOT/modules/pcbworld-engine"
+export PCBWORLD_KICAD_RL_BUILD_DIR="$PCBWORLD_ROOT/build_rl"
+export KICAD_ENGINE_IPC=1
 unset PCBWORLD_KICAD_RL_MODULE_DIR PCBWORLD_ENGINE_ALLOW_MISMATCH
 python scripts/verify.py full
 python scripts/verify.py live
 ```
 
-cache19 是本次联调的已有构建示例。实际填写包含 pcbnew/python/rl 的构建根目录。按 PCBWorld-LCEDA 的 docs/LCEDA_ENGINE_INTEGRATION.md 准备配对构建。无 gitlink 的分支需自行指定 PCBWORLD_ROOT，避免加载其他环境的同名包。出现模块来源或摘要错误时检查路径、构建和服务端版本。若构建链接 Conda 的 libssl 而系统 libcrypto 版本较旧，可在激活对应构建环境后单次使用 `LD_LIBRARY_PATH="$CONDA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" python scripts/verify.py live`。IPC 需要可用的本机 Unix 套接字。
+默认使用相邻 lceda-connect 的两个模块。选择其他工作树时设置 `LCEDA_CONNECT_ROOT`，显式设置的 `PCBWORLD_ROOT` 和 `PCBWORLD_ENGINE_HOME` 优先。构建目录须含 `pcbnew/python/rl`。已有配对构建可独立指定位置，仍需校验来源和 IPC 模块身份。Connect 端可用同一解释器运行 `python "$LCEDA_CONNECT_ROOT/scripts/verify-pcbworld.py" --agent "$PWD"`。
+
+保留旧的分仓部署时，显式指定两份配套工作树和已核实的构建。下面的 `cache19` 是 RF24 联调使用的构建示例。控制器另用 `LCEDA_CONNECT_ROOT` 指向含配套入口的版本。
+
+```bash
+export PCBWORLD_ROOT="$(realpath ../PCBWorld-LCEDA)"
+export PCBWORLD_ENGINE_HOME="$(realpath ../PCBWorld-Engine-LCEDA)"
+export PCBWORLD_KICAD_RL_BUILD_DIR="$PCBWORLD_ROOT/build_rl/cache19"
+python scripts/verify.py full
+python scripts/verify.py live
+python scripts/verify.py exchange
+```
+
+出现模块来源或摘要错误时检查路径、构建和服务端版本。若构建链接 Conda 的 libssl 而系统 libcrypto 版本较旧，可在激活对应构建环境后单次使用 `LD_LIBRARY_PATH="$CONDA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" python scripts/verify.py live`。IPC 需要可用的本机 Unix 套接字。
 
 ## 分步诊断
 
@@ -71,7 +86,6 @@ routeagent-lceda verify-plan "$sample/request.json" --run runs/sda-1
 ## 与 lceda-connect 联调
 
 ```bash
-export LCEDA_CONNECT_ROOT="$(realpath ../lceda-connect)"
 export LCEDA_ROUTING_AGENT_PYTHON="$PWD/.venv/bin/python"
 export LCEDA_ROUTING_AGENT_ENTRY="$LCEDA_CONNECT_ROOT/integrations/pcbworld-m1/agent_entry.py"
 python scripts/verify.py exchange
@@ -80,6 +94,8 @@ python scripts/verify.py exchange
 `exchange` 先核对样本的期望计划和独立复算，再运行控制器的 `test_agent_integration.Integration.test_offline`。该测试使用模拟编辑器采样和真实 IPC 求解，包含篡改工作板后拒绝恢复。它使用当前解释器并检查隔离模式加载的是本仓可编辑安装。控制器实际部署时保留虚拟环境解释器路径，避免将符号链接展开成系统 Python。
 
 控制器使用随包的 `agent_entry.py`，以 `python -I` 导入本仓 `load_request` 和 `run_workboard`。控制器冻结 config，由适配器生成证据及 result.json 交接数据。独立 `plan` 命令只输出离线计划，无权代替控制器的预检与授权。对同结构的控制器 agent 目录可用 `verify-plan` 复算 delta，控制器回执和实际宿主恢复仍由 lceda-connect 核验。
+
+`route_agent/integrations/lceda/world_api.py` 延迟加载 `pcb_world.lceda`。声明 `LCEDA_API_VERSION=1` 的部署必须提供九个公开函数，包括 `landing_options`。只对未声明版本的旧部署采用原有导入路径。版本未知、缺少接口或依赖加载失败会终止本次调用。
 
 外部依赖按接口确认。PCBWorld-LCEDA 需含 `prepare_board`、`extract_delta`、`KiCadEngine.ipc_module_identity()` 与 agent-v1 样本。PCBWorld-Engine-LCEDA 需提供带模块身份和铜弧查询的协议 2 引擎。lceda-connect 需含 agent_entry、agent_evidence 和上述联调测试。仅完成离线检查时不能报告嘉立创宿主已验收。
 
