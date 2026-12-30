@@ -33,6 +33,10 @@ The paper's experiments run on the KiCad engine and reproduce with the same comm
 | `kicad` | `.kicad_pcb` | KiCad's push-and-shove router, through [PCBWorld](https://github.com/LGAI-Research/PCBWorld)'s headless build | complete; the engine of the paper | [kicad.md](docs/engines/kicad.md) |
 | `allegro` | `.brd` | Cadence Allegro PCB Editor through a SKILL bridge: hop-level routing, plus Allegro PCB Router when you have its license | **experimental**: tested against a protocol-level fake; the SKILL bridge commands were checked by hand on OrCAD X 26.1 | [allegro.md](docs/engines/allegro.md) |
 | `sim` | `.simboard.json` | pure-Python in-memory board | complete; for tests, demos and engine development | [sim.md](docs/engines/sim.md) |
+| `gpuroute` | explicit, KiCad copy | additive single-net/layer candidates, guarded PNS replay | experimental; CPU candidate tested, GPU/native host not certified | [guide](docs/gpuroute.md) |
+| `orthoroute` | explicit, blank regular ORP | whole-board proposals; via-bearing results are proposal-only | specialist evaluation only; not a production recommendation | [guide](docs/orthoroute.md) |
+
+[Choose an engine](docs/solver-selection.md): `routeagent engines --guide` is read-only. An installed solver is not an accepted board.
 
 The engine is chosen from the board's file suffix; `--engine NAME` or `ROUTEAGENT_ENGINE` override it.
 

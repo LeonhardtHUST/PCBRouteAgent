@@ -664,8 +664,20 @@ def cmd_status(a) -> int:
     return 0
 
 
+def _guide_requested(a) -> bool:
+    return a.cmd == "engines" and (a.guide or a.scope is not None or a.engine is not None or a.state is not None or a.detail)
+
+
 def cmd_engines(a) -> int:
     """List the routing engines and what each one can do."""
+    if _guide_requested(a):
+        from route_agent.solver_guide import guide
+        try:
+            result = guide(a.scope or "list", a.engine or "auto", a.state or "unbound", a.detail)
+        except ValueError as ex:
+            raise UsageError(str(ex)) from ex
+        print(json.dumps(result, separators=(",", ":")))
+        return {"HOLD": 1, "EVALUATION_ONLY": 3}.get(result["result"], 0)
     for name in available_engines():
         try:
             p = get_engine(name)
@@ -794,7 +806,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--nets", nargs="*", type=int); s.add_argument("--out", required=True); s.add_argument("--mode", type=int, default=2)
     s.add_argument("--engine", help=engine_help)
     s.add_argument("--reward-config", default="drc_dense_errors_only_eval"); s.set_defaults(fn=cmd_repair_angles)
-    s = sub.add_parser("engines", help="list the routing engines"); s.set_defaults(fn=cmd_engines)
+    s = sub.add_parser("engines", help="list installed/registered engines; --guide gives an offline selection guide")
+    s.add_argument("--guide", action="store_true", help="return compact JSON without probing plugins or hardware")
+    s.add_argument("--scope", help="see --guide for scopes; backplane-benchmark requires explicit opt-in")
+    s.add_argument("--engine", help="inspect or explicitly pin gpuroute | orthoroute | kicad (PNS), never silently substitute")
+    s.add_argument("--state", choices=("unbound", "clean", "unknown-write"))
+    s.add_argument("--detail", action="store_true", help="expand only the selected card, or all cards when listing")
+    s.set_defaults(fn=cmd_engines)
     s = sub.add_parser("status"); s.add_argument("--engine", help="only this engine's status")
     s.add_argument("--probe", action="store_true", help="also verify OPENAI/ANTHROPIC keys with one free list call")
     s.set_defaults(fn=cmd_status)
@@ -807,8 +825,9 @@ ENV_INFO: dict = {"path": "", "loaded": False, "keys": []}
 def main(argv=None) -> int:
     global ENV_INFO
     from route_agent.env import load_env_file
-    ENV_INFO = load_env_file()                 # ~/.config/routeagent/env (or $ROUTEAGENT_ENV) wins over the shell
     a = build_parser().parse_args(argv)
+    if not _guide_requested(a):
+        ENV_INFO = load_env_file()  # guide needs neither credentials nor local configuration
     try:
         return a.fn(a)
     except UsageError as ex:
