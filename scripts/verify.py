@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "route_agent/tests"
-CORE = ["conformance", "registry", "allegro", "netstage", "packaging", "kit", "kicad_paths", "observations"]
+CORE = ["conformance", "registry", "allegro", "netstage", "packaging", "kit", "kicad_paths", "observations", "gpuroute"]
 LINT = ["route_agent/" + name for name in ("core", "engines", "loop/netstage.py", "testing", "global_planner", "integrations")]
 
 
