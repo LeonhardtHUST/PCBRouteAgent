@@ -28,7 +28,12 @@ class GuideTests(unittest.TestCase):
         r = guide("backplane-benchmark", "orthoroute")
         self.assertEqual((r["result"], r["production"]), ("EVALUATION_ONLY", "HOLD"))
         self.assertEqual(guide("backplane-benchmark", "orthoroute", "unknown-write")["result"], "HOLD")
-        self.assertIn("17 new native DRC", guide("list","orthoroute",detail=True)["evidence"])
+        detail = guide("list", "orthoroute", detail=True)
+        self.assertIn("17 new native DRC", detail["evidence"])
+        self.assertIn("523 errors", detail["measurements"])
+        self.assertIn("timed out", detail["measurements"])
+        self.assertEqual(detail["evidenceRef"], "PCBRouteAgent/docs/orthoroute-cpu-evidence-2026-12-31.md")
+        self.assertNotIn("measurements", guide("backplane-benchmark", "orthoroute"))
         for values in [("invented",), ("list", "../bin"), ("list", "auto", "confirmed"), ("list", "auto", "clean", 1)]:
             with self.assertRaises(ValueError):
                 guide(*values)
@@ -42,6 +47,7 @@ class GuideTests(unittest.TestCase):
 
     def test_prompt_constraint_only_on_opt_in_engine(self):
         from types import SimpleNamespace
+
         from route_agent.prompts.bundle import _bound_engine
         for value in ["kicad", None, "untrusted-board-string", ["gpuroute"]]:
             self.assertEqual(_bound_engine("system", SimpleNamespace(board=SimpleNamespace(extra={"engine": value}))), "system")
