@@ -70,6 +70,16 @@ group. Reply with tool calls; when done or blocked, reply with a JSON
 FeedbackPacket {outcome, last_head, native_reason, region_ref, request}."""
 
 
+def _bound_engine(system: str, snap: Snapshot) -> str:
+    # Never put an arbitrary board-supplied string into system instructions.
+    engine = snap.board.extra.get("engine")
+    if engine in ("gpuroute", "orthoroute"):
+        if engine == "orthoroute":
+            return system + "\nOrthoRoute: specialist evaluation only. No production choice from layer count, size or solver exit. Preserve hard constraints; do not switch engines."
+        return system + "\nBound candidate engine: " + engine + ". Keep required stages and transitions. Never switch engines or weaken scope inside this snapshot."
+    return system
+
+
 def _sidecar(snap: Snapshot, max_other_nets: int = 40) -> dict:
     g = snap.geometry
     work = set(snap.work_set)
@@ -153,7 +163,7 @@ def build_global_bundle(snap: Snapshot, feedback: dict | None = None, previous_p
                  "needs a via region covering the overlap of the two stages; the first stage contains an anchor of "
                  "source_cluster on its layer and the last stage an anchor of target_cluster on its layer."]
         schema = PATCH_JSON_SCHEMA
-    return {"role": "global", "system": GLOBAL_SYSTEM, "user": "\n".join(user),
+    return {"role": "global", "system": _bound_engine(GLOBAL_SYSTEM, snap), "user": "\n".join(user),
             "images": [{"view_id": v.view_id, "path": v.path} for v in snap.views],
             "response_schema": schema}
 
@@ -163,4 +173,4 @@ def build_detailed_bundle(task: DetailedSubtask, snap: Snapshot, tools: list[dic
             "", "# Local state", json.dumps(local_state or {}),
             "", "# Allowed profiles", json.dumps(snap.rules.profiles),
             "", "# Layer names", json.dumps(snap.geometry.layer_names)]
-    return {"role": "detailed", "system": DETAILED_SYSTEM, "user": "\n".join(user), "images": [], "tools": tools}
+    return {"role": "detailed", "system": _bound_engine(DETAILED_SYSTEM, snap), "user": "\n".join(user), "images": [], "tools": tools}

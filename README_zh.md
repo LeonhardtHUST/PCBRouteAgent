@@ -29,6 +29,10 @@ Allegro 的板子，或者你自己接入的工具里的板子布线。
 | `kicad` | `.kicad_pcb` | KiCad 的推挤布线器，通过 [PCBWorld](https://github.com/LGAI-Research/PCBWorld) 的无界面构建驱动 | 完整；论文使用的引擎 | [kicad.md](docs/engines/kicad.md) |
 | `allegro` | `.brd` | 通过 SKILL 桥驱动 Cadence Allegro PCB Editor：逐跳布线；有 license 时还可使用 Allegro PCB Router | **实验性**：已对协议级假桥测试；SKILL 桥的命令在 OrCAD X 26.1 上手工核对过 | [allegro_zh.md](docs/engines/allegro_zh.md) |
 | `sim` | `.simboard.json` | 纯 Python 的内存板子 | 完整；用于测试、演示和引擎开发 | [sim.md](docs/engines/sim.md) |
+| `gpuroute` | 显式选择，KiCad 副本 | 逐网、单层、只增铜线的候选；受限 PNS 重放 | 实验性；CPU 候选已测，GPU 和原厂宿主未验收 | [接入说明](docs/gpuroute.md) |
+| `orthoroute` | 显式选择，规则空板 ORP | 整板候选，含过孔的结果仅供复核 | 仅限背板专项评测；不按板层数推荐用于生产 | [接入说明](docs/orthoroute.md) |
+
+需要选型时先运行 `routeagent engines --guide`。详见[按工作范围选择与切换](docs/solver-selection.md)。
 
 引擎按板子文件的后缀选择；`--engine 名字` 或环境变量 `ROUTEAGENT_ENGINE` 可以覆盖。
 

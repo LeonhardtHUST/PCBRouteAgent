@@ -47,7 +47,7 @@ license-files = ["LICENSE", "LICENSE-BSD-3-Clause.txt", "NOTICE.md"]
 include = ["route_agent*"]
 
 [tool.setuptools.package-data]
-route_agent = ["engines/allegro/skill/*.il"]
+route_agent = ["engines/allegro/skill/*.il", "solver_guide.json"]
 
 [tool.ruff]
 line-length = 160
