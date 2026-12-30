@@ -3,7 +3,9 @@
 # PCBRouteAgent: an LLM agent for PCB routing, on pluggable routing engines
 
 [![arXiv](https://img.shields.io/badge/arXiv-2611.08175-b31b1b.svg)](https://arxiv.org/abs/2611.08175)
-[![License: BSD 3-Clause](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg)](LICENSE)
+[![License: LyPL-NA v1](https://img.shields.io/badge/License-LyPL--NA%20v1-165e65)](LICENSE) [![Upstream license: BSD 3-Clause](https://img.shields.io/badge/Upstream-BSD_3--Clause-blue.svg)](LICENSE-BSD-3-Clause.txt)
+
+Licence scope: LyPL-NA v1 applies only to the fork maintainer's original contributions that can be relicensed; inherited BSD-3-Clause material and prior grants remain unchanged. See [NOTICE.md](NOTICE.md).
 
 Yue Zhang, Jilei Sun, Liqiang Jing, Yijie Wei, Ruohan Yang
 
