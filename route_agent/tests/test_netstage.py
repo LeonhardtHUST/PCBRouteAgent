@@ -6,11 +6,12 @@ import json
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 from route_agent.core.session import BoardSession
-from route_agent.core.types import AutorouteRequest, AutorouteResult, NetRequest
+from route_agent.core.types import AutorouteRequest, AutorouteResult, NetRequest, ViaRec
 from route_agent.engines.sim.driver import SimDriver
 from route_agent.loop.netstage import FENCE_MARGIN_MM, NetStage, RoutingUnavailable, net_requests, resolve_routing
 from route_agent.schema.tasks import DetailedSubtask, StageSpec
@@ -139,6 +140,61 @@ class TestSessionAutoroute(unittest.TestCase):
         self.assertIn("protected nets changed", res.reason)
         self.assertEqual(s._copper_signature(code.values()), before)
         self.assertEqual(res.nets[0].status, "failed")
+
+    def test_exact_protected_track_width_and_submicron_motion(self):
+        for change in (dict(width_mm=.19),dict(x1_mm=2.0000002),dict(layer="BOTTOM")):
+            with self.subTest(change=change):
+                def bad(drv,request):
+                    drv.model.tracks[0]=replace(drv.model.tracks[0],**change)
+                    drv._changed()
+                    return AutorouteResult(ok=True)
+                session,code=self._session_with(bad)
+                before=session._copper_signature([code["N1"]])
+                result=session.autoroute(AutorouteRequest([NetRequest(code["N3"])],protected=[code["N1"]]))
+                self.assertFalse(result.ok)
+                self.assertTrue(result.rolled_back,result.reason)
+                self.assertIn("protected nets changed",result.reason)
+                self.assertEqual(before,session._copper_signature([code["N1"]]))
+
+    def test_protected_via_dimensions_and_physical_span(self):
+        for change in (dict(diameter_mm=.61),dict(drill_mm=.31),dict(x_mm=2.0000002),dict(layers=["TOP","I1"])):
+            with self.subTest(change=change):
+                def bad(drv,request):
+                    drv.model.vias[0]=replace(drv.model.vias[0],**change)
+                    drv._changed()
+                    return AutorouteResult(ok=True)
+                session,code=self._session_with(bad)
+                drv=session.driver
+                drv.model.layer_names.insert(1,"I1")
+                v=drv._adopt(ViaRec(2,2,.6,.3,["TOP","BOTTOM"],code["N1"],"test-via"))
+                drv.model.vias.append(v)
+                before=session._copper_signature([code["N1"]])
+                result=session.autoroute(AutorouteRequest([NetRequest(code["N3"])],protected=[code["N1"]]))
+                self.assertFalse(result.ok)
+                self.assertTrue(result.rolled_back,result.reason)
+                self.assertIn("protected nets changed",result.reason)
+                self.assertEqual(before,session._copper_signature([code["N1"]]))
+
+    def test_unobserved_protected_projection_refused_before_backend(self):
+        session,code=self._session_with(lambda drv,request: AutorouteResult(ok=True))
+        drv=session.driver
+        drv.model.tracks[0]=replace(drv.model.tracks[0],width_mm=0)
+        with patch.object(drv,"autoroute") as backend:
+            result=session.autoroute(AutorouteRequest([NetRequest(code["N3"])],protected=[code["N1"]]))
+            backend.assert_not_called()
+        self.assertFalse(result.ok)
+        self.assertIn("unobserved track",result.reason)
+
+    def test_endpoint_and_span_orientation_not_a_change(self):
+        session,code=self._session_with(lambda drv,request: AutorouteResult(ok=True))
+        drv=session.driver
+        drv.model.layer_names.insert(1,"I1")
+        drv.model.vias.append(drv._adopt(ViaRec(2,2,.6,.3,["TOP","BOTTOM"],code["N1"],"v")))
+        before=session._copper_signature([code["N1"]])
+        t=drv.model.tracks[0]
+        drv.model.tracks[0]=replace(t,x1_mm=t.x2_mm,y1_mm=t.y2_mm,x2_mm=t.x1_mm,y2_mm=t.y1_mm)
+        drv.model.vias[0]=replace(drv.model.vias[0],layers=["BOTTOM","I1","TOP"])
+        self.assertEqual(before,session._copper_signature([code["N1"]]))
 
     def test_worse_connectivity_rolls_back(self):
         def autoroute(drv, request):

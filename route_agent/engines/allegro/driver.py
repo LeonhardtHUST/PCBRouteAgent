@@ -101,8 +101,11 @@ class AllegroDriver(CopperDbDriver):
             tracks.append(TrackRec(a[0], a[1], b[0], b[1], float(width) * s, str(layer), code.get(net, 0), str(handle)))
             self._geom[str(handle)] = ("cline", str(net or ""), str(layer), x1, y1, x2, y2)
         vias, used = [], Counter()
+        self._unobserved_via_nets: set[int] = set()
         for handle, net, x, y, padstack, dia, drill, top, bottom in t.request("vias"):
             p = self._mm(x, y)
+            if not dia or not drill or not top or not bottom or str(top) not in layers or str(bottom) not in layers:
+                self._unobserved_via_nets.add(code.get(net, 0))
             used[str(padstack)] += 1
             self._via_stack[self._via_key(str(net or ""), x, y)] = str(padstack)
             self._geom[str(handle)] = ("via", str(net or ""), x, y)
@@ -144,6 +147,15 @@ class AllegroDriver(CopperDbDriver):
             caps.add("autoroute")
         return frozenset(caps)
 
+    def prepare_autoroute_evidence(self, net_codes: set[int]) -> None:
+        # Re-read the actual bridge before taking/accepting a transaction.
+        # The current real SKILL bridge reports drill=0; the ordinary
+        # view fills that from a default profile. Refuse to protect/restore
+        # such a via from fabricated dimensional evidence.
+        self.reload()
+        if self._unobserved_via_nets & net_codes:
+            raise ValueError("Allegro bridge did not observe via dimensions or span")
+
     # -- autorouter ----------------------------------------------------------
     def router_available(self) -> bool:
         """Whether Allegro PCB Router can be started (asked once; no license is checked out)."""
@@ -166,16 +178,20 @@ class AllegroDriver(CopperDbDriver):
         finally:
             # whatever happened, the etch in Allegro may differ from the mirror now: read it again,
             # so a rollback compares against what is really there (every handle is new after an import)
-            try:
-                self.reload()
-            except BridgeError:
-                pass                                  # the bridge is gone; the original error tells the story
+            self.reload()  # missing actual readback is not a successful autorouter call
         if int(code) == -1:
             self._router = False                      # e.g. no license seat: do not offer it again
             return AutorouteResult(ok=False, reason=f"unavailable: {message or 'PCB Router could not start'}", log_path=str(log_path or ""))
         if int(code) != 0:
             return AutorouteResult(ok=False, reason=f"PCB Router exited with {code}: {message}", log_path=str(log_path or ""))
         return AutorouteResult(ok=True, log_path=str(log_path or ""))
+
+    def _place_track(self, net, layer, a, b, width):
+        # The wire protocol transmits numeric arguments to six decimal
+        # places in board user units. Keep the same sent width in the
+        # provisional mirror; native autoroute checks refresh it from raw.
+        sent = float(f"{width / self._scale:.6f}") * self._scale
+        return super()._place_track(net, layer, a, b, sent)
 
     def _add_track(self, net_code, layer, x1, y1, x2, y2, width_mm) -> AddResult:
         a, b = self._user(x1, y1), self._user(x2, y2)
