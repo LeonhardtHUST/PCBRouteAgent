@@ -55,6 +55,7 @@ class EnginePlugin:
 
 _BUILTIN: dict[str, str] = {
     "kicad": "route_agent.engines.kicad:PLUGIN",
+    "gpuroute": "route_agent.engines.gpuroute:PLUGIN",
     "allegro": "route_agent.engines.allegro:PLUGIN",
     "sim": "route_agent.engines.sim:PLUGIN",
 }

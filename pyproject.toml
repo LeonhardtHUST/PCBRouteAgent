@@ -32,6 +32,7 @@ Repository = "https://github.com/chip-ai-agent/PCBRouteAgent/tree/multi-engine"
 
 [project.scripts]
 routeagent = "route_agent.cli.pipeline:main"
+routeagent-gpuroute-propose = "route_agent.engines.gpuroute.cli:main"
 routeagent-lceda = "route_agent.integrations.lceda.cli:main"
 
 # A third-party routing engine registers itself from its own package:
