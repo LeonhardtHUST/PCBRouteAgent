@@ -231,6 +231,14 @@ class KiCadDriver(EngineDriver):
         return [TrackRec(t.x1_mm, t.y1_mm, t.x2_mm, t.y2_mm, t.width_mm, lm.name_from_board(t.layer) or "?",
                          t.net_code, getattr(t, "uuid", "")) for t in self.e.get_tracks()]
 
+    def prepare_autoroute_evidence(self, net_codes: set[int]) -> None:
+        # Do not let the general-purpose via view's top/bottom fallbacks
+        # stand in for an unknown observed physical span.
+        lm = self.lm
+        for v in self.e.get_vias():
+            if v.net_code in net_codes and (lm.name_from_board(v.top_layer) is None or lm.name_from_board(v.bottom_layer) is None):
+                raise ValueError("unobserved native via span")
+
     def vias(self) -> list[ViaRec]:
         lm = self.lm
         return [ViaRec(v.x_mm, v.y_mm, v.diameter_mm, v.drill_mm,
