@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from route_agent.core.session import BoardSession
 from route_agent.core.types import AutorouteRequest, AutorouteResult, NetRequest
@@ -102,6 +103,30 @@ class TestSessionAutoroute(unittest.TestCase):
         for net, a, b in (("N1", (2, 2), (18, 2)), ("N2", (2, 10), (18, 10))):
             s.select_net(code[net]); s.start_route(*a, "TOP"); s.route_to(*b); s.end_net()
         return s, code
+
+    def test_final_readback_failure_keeps_checkpoint_and_recovers(self):
+        s, code = self._session_with(lambda drv, request: drv.kit_autoroute(request))
+        sig, calls = s._copper_signature, []
+        def read(nets):
+            calls.append(tuple(nets))
+            if len(calls) == 4:
+                raise ValueError("last read failed")
+            return sig(nets)
+        before = s.driver.recovery_evidence()
+        with patch.object(s, "_copper_signature", read):
+            result = s.autoroute(AutorouteRequest([NetRequest(code["N3"])]))
+        self.assertTrue(result.rolled_back, result.reason)
+        self.assertFalse(result.recovery_failed)
+        self.assertEqual(before, s.driver.recovery_evidence())
+
+    def test_lying_restore_detected_and_does_not_fall_through(self):
+        def bad(drv, request):
+            drv.delete_net_routing([request.protected[0]])
+            return AutorouteResult(ok=False, reason="reject")
+        s, code = self._session_with(bad)
+        stage = NetStage(s, frozen=[code["N1"]], work_set=[code["N3"]])
+        with patch.object(s.driver, "restore", return_value=True), self.assertRaisesRegex(RuntimeError, "restored geometry or connectivity differs"):
+            stage._call("first", [NetRequest(code["N3"])], [])
 
     def test_protected_net_change_rolls_back(self):
         def autoroute(drv, request):
