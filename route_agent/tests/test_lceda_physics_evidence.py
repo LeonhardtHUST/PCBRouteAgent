@@ -16,7 +16,7 @@ def dump(path, data):
     return digest(raw)
 
 
-def build_fixture(root):
+def build_fixture(root, *, third=False):
     """Synthetic evidence producer, not an external solver or a real review."""
     baseline={}
     for key, rel in BASE_FILES.items():
@@ -43,7 +43,7 @@ def build_fixture(root):
     },"candidates":{}}
     # Generate candidate-specific study/observation and separate reviewed
     # bounds; then freeze the final policy, which must be pinned separately.
-    for name in ("a","b"):
+    for name in (("a","b","c") if third else ("a","b")):
         p=root/"alternatives"/name
         p.mkdir(parents=True)
         board=p/"board.bin"
@@ -57,8 +57,8 @@ def build_fixture(root):
         row["studySha256"]=dump(p/"study.json",dict(schema="BoardPhysicsStudy@1",scope="bounded-board-model",binding=identity,
                                                    parameters={"synthetic":True},unknowns=[]))
         identity["studySha256"]=row["studySha256"]
-        values=(1,.09,.1,330) if name=="a" else (2,.04,.12,331)
-        errors=(.2,.02,.01,2) if name=="a" else (.2,.01,.01,2)
+        values={"a":(1,.09,.1,330),"b":(2,.04,.12,331),"c":(4,.075,.17,332)}[name]
+        errors={"a":(.2,.02,.01,2),"b":(.2,.01,.01,2),"c":(.2,.005,.01,2)}[name]
         metrics={k:dict(value=v,unit=m["unit"]) for (k,m),v in zip(policy["metrics"].items(),values,strict=True)}
         row["observationSha256"]=dump(p/"observation.json",dict(schema="BoardPhysicsObservation@1",identity=identity,scope="bounded-board-model",
                                                                metrics=metrics,unknowns=[]))
@@ -154,6 +154,8 @@ class PhysicsEvidenceTests(unittest.TestCase):
         result=rank(self.root,self.expected)
         self.assertEqual(result["selectionStatus"],"HOLD")
         self.assertIsNone(result["preferredCandidate"])
+        self.assertFalse(result["comparisonResolvedAmongFeasible"])
+        self.assertFalse(result["comparisonResolved"])
         self.rerender("a","receipt.json",lambda o:o["bounds"]["rippleVpp"].update(numericalAbs=0))
         p=self.root/"alternatives/a"
         obs=p/"observation.json"
@@ -175,6 +177,34 @@ class PhysicsEvidenceTests(unittest.TestCase):
         self.assertIsNotNone(r["preferredCandidate"])
         self.assertFalse(r["comparisonResolved"])
         self.assertEqual(r["productionDecision"],"HOLD")
+
+    def test_subset_dominance_does_not_resolve_complete_comparison(self):
+        self.root=self.root/"third-alternative"
+        self.policy,self.expected=build_fixture(self.root,third=True)
+        r=rank(self.root,self.expected)
+        self.assertEqual(r["preferredCandidate"],"b")
+        self.assertEqual(r["modelBudgets"]["a"]["modelBudget"],"unresolved")
+        self.assertEqual(r["independentlyBoundDominance"],["c"])
+        self.assertTrue(r["comparisonResolvedAmongFeasible"])
+        self.assertFalse(r["comparisonResolved"])
+        self.assertEqual(r["productionDecision"],"HOLD")
+
+        # Unlike an unknown-eligibility candidate, a definitely infeasible
+        # candidate can be excluded from the scope of the comparison.
+        self.rerender("a","observation.json",lambda o:o["metrics"]["rippleVpp"].update(value=.15))
+        r=rank(self.root,self.expected)
+        self.assertEqual(r["modelBudgets"]["a"]["modelBudget"],"violated")
+        self.assertTrue(r["comparisonResolvedAmongFeasible"])
+        self.assertTrue(r["comparisonResolved"])
+        self.assertEqual(r["productionDecision"],"HOLD")
+
+        # Conversely, if a is shown feasible, it must actually enter the
+        # objective comparison; dominance of b over just c no longer suffices.
+        self.rerender("a","observation.json",lambda o:o["metrics"]["rippleVpp"].update(value=.05))
+        r=rank(self.root,self.expected)
+        self.assertEqual(r["modelBudgets"]["a"]["modelBudget"],"within-bounds")
+        self.assertFalse(r["comparisonResolvedAmongFeasible"])
+        self.assertFalse(r["comparisonResolved"])
 
     def test_actual_cli_no_write(self):
         before={p.relative_to(self.root).as_posix():digest(p.read_bytes()) for p in self.root.rglob("*") if p.is_file()}
