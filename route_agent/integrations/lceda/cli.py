@@ -28,12 +28,22 @@ def main(argv=None) -> int:
         cmd.add_argument("--blind-rule", help="require this named blind via rule with --via-layer")
         cmd.add_argument("--via-chain", nargs=3, metavar=("ENTRY", "BURIED", "EXIT"),
                          help="require three named rule spans on enabled routing layers")
+    physics = actions.add_parser("rank-physics", help="rank independently bound board-model observations offline (not physical acceptance)")
+    physics.add_argument("directory", type=Path)
+    physics.add_argument("--expect-policy-sha256", required=True)
     args = parser.parse_args(argv)
     try:
         if args.action == "check-request":
             req = load_request(args.request)
             req.verify_inputs()
             result = {"status": "checked", **req.identity()}
+        elif args.action == "rank-physics":
+            from .physics_evidence import rank
+
+            result = rank(args.directory, args.expect_policy_sha256)
+            if result["selectionStatus"] == "HOLD":
+                print(json.dumps(result, allow_nan=False))
+                return 1
         elif args.action == "plan":
             from .planning import plan
 
