@@ -32,3 +32,10 @@ host write path is introduced. Neither this adapter nor OrthoRoute DRC is SI/PI 
 
 World/Engine owns exports; Agent owns candidate selection; Connect owns the one authorized host-write and
 native acceptance boundary. Keep MIT notices if redistributing any upstream implementation.
+
+Coordinate declarations are literal. The pinned upstream exporter's explicit
+“origin at board bounds minimum” form is accepted only with source bounds minimum
+(0,0) and matching grid bounds, where no translation can occur. For other
+origins use a verified native absolute frame; do not edit the frame label to
+force acceptance. Contradictory bounds, cutouts/extra board geometry, unknown
+project minima and any fractional nanometre are rejected.

@@ -11,12 +11,34 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 from pathlib import Path
 
-from route_agent.engines.gpuroute.candidate import nm
 from route_agent.engines.orthoroute import PIN
 
 _LIMIT = 128 * 1024 * 1024
 _EXTRA = {"source_tracks", "source_vias", "tracks", "vias", "zones", "keepouts", "holes", "source_zones", "source_keepouts"}
 _ORP = {"format_version", "metadata", "board", "pads", "nets", "layers", "drc_rules", "grid_parameters"}
+
+
+def nm(x):
+    if type(x) not in (int, float, Decimal):
+        raise ValueError("expected a number in millimetres")
+    d = Decimal(str(x))
+    # Convert from the coefficient and exponent, not Decimal arithmetic under
+    # the caller's finite precision. Reject before exponentiation for tiny values.
+    if not d.is_finite() or d.copy_abs() > 100000:
+        raise ValueError("coordinate/dimension out of bounds")
+    if not d:
+        return 0
+    sign, digits, exp = d.as_tuple()
+    scale = exp + 6
+    if scale < 0:
+        cut = -scale
+        if cut >= len(digits) or any(digits[-cut:]):
+            raise ValueError("coordinate not on nm grid")
+        digits, scale = digits[:-cut], 0
+    n = 0
+    for digit in digits:
+        n = n*10 + digit
+    return (-n if sign else n) * 10**scale
 
 
 def read(path):
@@ -64,13 +86,35 @@ def validate_input(data):
             or projection["source_tracks"] != [] or projection["source_vias"] != []
             or any(type(projection[k]) is not int or projection[k] != 0 for k in ("board_zone_count","footprint_zone_count"))):
             raise ValueError("native source projection contains copper or unknown obstacles")
+    if set(data["board"]) - {"bounds", "layer_count", "thickness"}:
+        raise ValueError("unsupported board geometry/obstacles")
     b = data["board"]["bounds"]
     box = tuple(nm(b[k]) for k in ("x_min", "y_min", "x_max", "y_max"))
     if box[2] <= box[0] or box[3] <= box[1]:
         raise ValueError("invalid board bounds")
     grid = data["grid_parameters"]
-    if nm(grid.get("grid_pitch")) != 400000 or not str(grid.get("coordinate_system","")).startswith("PCB coordinates in millimeters"):
-        raise ValueError("unsupported grid pitch or reference frame")
+    # These literal spellings belong to distinct exporters, not a common
+    # prefix. The origin-relative form is only admitted when there is no
+    # coordinate translation and the exporter's redundant bounds agree.
+    keys = ("x_min", "y_min", "x_max", "y_max")
+    if set(b) - {*keys, "width", "height"} or any(
+        axis in b and nm(b[axis]) != box[i+2]-box[i]
+        for i, axis in enumerate(("width", "height"))
+    ):
+        raise ValueError("unknown or contradictory board bounds")
+    if set(grid) - {"grid_pitch", "coordinate_system", "board_bounds_used", "expansion_margin"}:
+        raise ValueError("unsupported grid metadata")
+    frame = grid.get("coordinate_system")
+    native = "PCB coordinates in millimeters"
+    relative = native + ", origin at board bounds minimum"
+    if frame not in (native, relative) or nm(grid.get("grid_pitch")) != 400000:
+        raise ValueError("unknown reference frame or unsupported grid pitch")
+    if frame == relative and (box[:2] != (0,0) or "board_bounds_used" not in grid):
+        raise ValueError("relative frame origin or bounds not independently established")
+    if "board_bounds_used" in grid:
+        g = grid["board_bounds_used"]
+        if not isinstance(g,dict) or set(g) != set(keys) or tuple(nm(g[k]) for k in keys) != box:
+            raise ValueError("grid reference bounds disagree with board")
     layers = [x["name"] for x in data["layers"]]
     n = data["board"]["layer_count"]
     if type(n) is not int or len(layers) != n or not 2 <= n <= 32 or len(set(layers)) != n or layers[0] != "F.Cu" or layers[-1] != "B.Cu":
@@ -82,9 +126,12 @@ def validate_input(data):
     if rules.get("netclasses") != {} or set(rules)-{"default", "netclasses", "min_values"}:
         raise ValueError("nonuniform or ambiguous routing rules")
     d = rules["default"]
+    fields = {"track_width", "clearance", "via_diameter", "via_drill"}
+    if set(d) - fields - {"netclass"} or d.get("netclass","Default") != "Default":
+        raise ValueError("ambiguous default profile")
     dims = {k: positive(d[k]) for k in ("track_width", "clearance", "via_diameter", "via_drill")}
     minima = rules.get("min_values", {})
-    if any(k not in minima or positive(minima[k]) > v for k,v in dims.items()) or dims["via_drill"] >= dims["via_diameter"]:
+    if set(minima) != fields or any(k not in minima or positive(minima[k]) > v for k,v in dims.items()) or dims["via_drill"] >= dims["via_diameter"]:
         raise ValueError("invalid or missing dimension minimum")
     names = {}
     for net in data["nets"]:

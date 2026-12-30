@@ -3,11 +3,12 @@ import copy
 import gzip
 import json
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from route_agent.core.registry import get_engine, resolve_engine
-from route_agent.engines.orthoroute.contract import read, validate_input, validate_solution
+from route_agent.engines.orthoroute.contract import nm, read, validate_input, validate_solution
 
 
 def fixture():
@@ -32,6 +33,34 @@ def fixture():
 
 
 class TestOrthoroute(unittest.TestCase):
+    def test_frame_provenance(self):
+        raw = "PCB coordinates in millimeters, origin at board bounds minimum"
+        a = {"x_min":0,"y_min":0,"x_max":10,"y_max":10}
+        p,_ = fixture()
+        p["grid_parameters"].update(coordinate_system=raw,board_bounds_used=a.copy())
+        validate_input(p)
+        for edit in (
+            lambda p:p["grid_parameters"].update(coordinate_system=raw+"; mirrored"),
+            lambda p:p["grid_parameters"].pop("board_bounds_used"),
+            lambda p:p["grid_parameters"]["board_bounds_used"].update(x_max=11),
+            lambda p:p["board"]["bounds"].update(width=12),
+            lambda p:(p["grid_parameters"]["board_bounds_used"].update(x_min=-1),p["board"]["bounds"].update(x_min=-1)),
+            lambda p:p["board"].update(cutouts=[{}]),
+            lambda p:p["grid_parameters"].update(mirror=True),
+            lambda p:p["metadata"].update(copper_projection={"source_tracks":[],"source_vias":[],"board_zone_count":0,"footprint_zone_count":0,"source_keepouts":[{}]}),
+            lambda p:p["drc_rules"]["min_values"].update(track_width=.8),
+            lambda p:p["drc_rules"]["min_values"].update(require_rules=True),
+        ):
+            with self.subTest(case=edit), self.assertRaises(ValueError):
+                q=copy.deepcopy(p);edit(q);validate_input(q)
+
+    def test_exact_nm_independent_of_context(self):
+        for v in ("2.000000000000000000000000000000000001","1e-999999","0.0000004"):
+            with self.subTest(value=v),self.assertRaises(ValueError):
+                nm(Decimal(v))
+        self.assertEqual(nm(Decimal("-1.2345670000000000000000000000")),-1234567)
+        self.assertEqual(nm(Decimal("-0e-999999")),0)
+
     def test_registry_opt_in(self):
         self.assertEqual(get_engine("orthoroute").name,"orthoroute")
         self.assertEqual(resolve_engine("x.kicad_pcb"),"kicad")
