@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from route_agent.exec.gateway import openai_tools
+from route_agent.exec.observation import PROFILE_LIMIT, render_observation
 from route_agent.global_planner.serialization import parse_plan
 
 
@@ -75,28 +76,39 @@ class FileGlobalProvider:
 
 
 class OpenAIGlobalProvider:
-    def __init__(self, model: str = "gpt-4o", temperature: float = 0.0, max_tokens: int | None = None, base_url: str | None = None) -> None:
+    def __init__(self, model: str = "gpt-4o", temperature: float = 0.0, max_tokens: int | None = None,
+                 base_url: str | None = None, *, transport: str | None = None, client=None) -> None:
         self.model, self.temperature, self.base_url = model, temperature, base_url
+        self.transport = os.environ.get("ROUTEAGENT_GLOBAL_TRANSPORT", "vision-json") if transport is None else transport
+        if self.transport not in ("vision-json", "vision-text", "text-json", "text"):
+            raise ValueError(f"unknown OpenAI global transport {self.transport!r}")
+        self.client = client
         self.max_tokens = int(max_tokens or os.environ.get("ROUTEAGENT_MAX_TOKENS", 16000))
 
     def _call(self, bundle: dict) -> tuple[dict, dict]:
-        from openai import OpenAI
-        kw = {"base_url": self.base_url} if self.base_url else {}
-        client = OpenAI(**kw)
+        if bundle.get("images") and not self.transport.startswith("vision-"):
+            raise ValueError("global bundle requires image input; route this task to a vision-capable endpoint")
+        if self.client is None:
+            from openai import OpenAI
+            self.client = OpenAI(base_url=self.base_url) if self.base_url else OpenAI()
+        client = self.client
         content: list[dict[str, Any]] = [{"type": "text", "text": bundle["user"]}]
         for im in bundle.get("images", []):
             content.append({"type": "text", "text": f"[image {im['view_id']}]"})
             content.append({"type": "image_url", "image_url": {"url": "data:image/png;base64," + _image_base64(im), "detail": "high"}})
         reasoning = any(self.model.startswith(p) for p in ("o1", "o3", "o4", "gpt-5"))
         msgs = [{"role": "developer" if reasoning else "system", "content": bundle["system"]},
-                {"role": "user", "content": content}]
+                {"role": "user", "content": content if self.transport.startswith("vision-") else bundle["user"]}]
         extra = {} if reasoning else {"temperature": self.temperature}
         tok = {"max_completion_tokens": self.max_tokens} if reasoning else {"max_tokens": self.max_tokens}
         t0 = time.time()
-        resp = client.chat.completions.create(model=self.model, messages=msgs, response_format={"type": "json_object"}, **extra, **tok)
+        if self.transport.endswith("-json"):
+            extra["response_format"] = {"type": "json_object"}
+        resp = client.chat.completions.create(model=self.model, messages=msgs, **extra, **tok)
         text = resp.choices[0].message.content or ""
-        usage = {"provider": "openai", "model": self.model, "prompt_tokens": resp.usage.prompt_tokens,
-                 "completion_tokens": resp.usage.completion_tokens, "wall_s": round(time.time() - t0, 2), "raw": text}
+        reported = getattr(resp, "usage", None)
+        usage = {"provider": "openai", "model": self.model, "prompt_tokens": getattr(reported, "prompt_tokens", None),
+                 "completion_tokens": getattr(reported, "completion_tokens", None), "wall_s": round(time.time() - t0, 2), "raw": text}
         return _extract_json(text), usage
 
     plan = _call
@@ -173,7 +185,8 @@ def make_global_provider(name: str, **kw):
             raise ValueError("provider 'file' needs a guide to replay (--guide GUIDE) and/or a patch (--patch PATCH)")
         return FileGlobalProvider(guide, patch)
     if name == "openai":
-        return OpenAIGlobalProvider(model=kw.get("model") or os.environ.get("ROUTEAGENT_OPENAI_MODEL", "gpt-4o"))
+        return OpenAIGlobalProvider(model=kw.get("model") or os.environ.get("ROUTEAGENT_OPENAI_MODEL", "gpt-4o"),
+                                    transport=kw.get("transport"), base_url=kw.get("base_url"))
     if name == "anthropic":
         return AnthropicGlobalProvider(model=kw.get("model") or os.environ.get("ROUTEAGENT_ANTHROPIC_MODEL", "claude-opus-5-5"))
     raise ValueError(f"unknown provider {name!r} (expected file|openai|anthropic)")
@@ -192,10 +205,14 @@ class LLMDetailed:
     ROUTE_TOOLS = ("start_route", "route_to", "route_via", "finish")
 
     def __init__(self, gateway, bundle_fn, snapshot_id: str = "", guide_id: str = "", model: str = "gpt-4o",
-                 max_rounds: int = 40, client=None) -> None:
+                 max_rounds: int = 40, client=None, *, observation_profile: str | None = None) -> None:
         from route_agent.exec.executor import ScriptedDetailed
         self.gw, self.bundle_fn, self.model, self.max_rounds = gateway, bundle_fn, model, max_rounds
         self.client = client
+        self.observation_profile = (os.environ.get("ROUTEAGENT_OBSERVATION_PROFILE", "balanced")
+                                    if observation_profile is None else observation_profile)
+        if self.observation_profile not in PROFILE_LIMIT:
+            raise ValueError(f"unknown observation profile {self.observation_profile!r}; expected compact, balanced or full")
         self.transcripts: list[dict] = []
         self._helper = ScriptedDetailed(gateway, snapshot_id, guide_id)   # packet / deviation builders
 
@@ -255,7 +272,7 @@ class LLMDetailed:
                     attempts.append(Attempt(kind=name, target=[round(v, 4) for v in target], mode=int(args.get("mode", 2)),
                                             ok=ok, cost=gw.session.log.calls - c0, native_reason=reason or ("" if ok else "unknown"),
                                             region_ref=str(args.get("region_ref", ""))))
-                msgs.append({"role": "tool", "tool_call_id": tc.id, "content": json.dumps(out, default=str)[:4000]})
+                msgs.append({"role": "tool", "tool_call_id": tc.id, "content": render_observation(name, out, self.observation_profile)})
         else:
             cap_reason = f"round cap {self.max_rounds} reached"
         # leave the engine idle and the net deselected, whatever the model did last
