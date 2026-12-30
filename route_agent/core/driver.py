@@ -256,6 +256,13 @@ class EngineDriver(ABC):
         raise Unsupported("autoroute")
 
     # ------------------------------------------------------------------ transactions
+    def recovery_evidence(self):
+        """Layout evidence for restore readback. Native drivers may compare their full serialisation."""
+        tracks = sorted((t.net_code, t.layer, min((t.x1_mm, t.y1_mm), (t.x2_mm, t.y2_mm)),
+                         max((t.x1_mm, t.y1_mm), (t.x2_mm, t.y2_mm)), t.width_mm) for t in self.tracks())
+        vias = sorted((v.net_code, tuple(v.layers), v.x_mm, v.y_mm, v.diameter_mm, v.drill_mm) for v in self.vias())
+        return tracks, vias
+
     @abstractmethod
     def checkpoint(self) -> int:
         """Snapshot the committed copper; returns a handle. Only called while idle. Several
