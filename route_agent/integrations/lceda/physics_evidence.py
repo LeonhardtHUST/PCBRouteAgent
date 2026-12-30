@@ -267,7 +267,8 @@ def rank(root: Path, expected_policy_sha256: str):
             require(file_digest(task_file(root,f"alternatives/{label}/{name}",Path(name).suffix))==expected[k],"stale evidence after ranking inputs")
     result={"schema":"PhysicsRankResult@1","policySha256":policy_sha,"conditionSha256":scope,
             "baseline":p["baseline"],"scope":"bounded-board-model","productionDecision":"HOLD",
-            "modelBudgets":verdicts,"intervals":{label:{m:[downward(a),upward(b)] for m,(a,b) in values.items()}
+            "modelBudgets":verdicts,"comparisonResolvedAmongFeasible":False,"comparisonResolved":False,
+            "intervals":{label:{m:[downward(a),upward(b)] for m,(a,b) in values.items()}
                                                   for label,values in all_intervals.items()}}
     if not costs:
         return result|{"selectionStatus":"HOLD","preferredCandidate":None,"reason":"no candidate satisfies every upper-bound model budget"}
@@ -281,7 +282,13 @@ def rank(root: Path, expected_policy_sha256: str):
         alt=all_intervals[other]
         if all(selected[m][1] <= alt[m][0] for m in weights) and any(selected[m][1]<alt[m][0] for m in weights):
             robust.append(other)
+    comparison_feasible = len(costs)>1 and len(robust)==len(costs)-1
+    # A candidate definitely violating any hard budget cannot win; its
+    # other unresolved budgets are immaterial to its eligibility. But a
+    # candidate whose *eligibility* is unresolved may still be superior.
+    all_eligibility_resolved = all(v["modelBudget"]!="unresolved" for v in verdicts.values())
     return result|{"selectionStatus":"model-preference-only","preferredCandidate":preferred,
                    "independentlyBoundDominance":sorted(robust),
-                   "comparisonResolved":len(costs)>1 and len(robust)==len(costs)-1,
+                   "comparisonResolvedAmongFeasible":comparison_feasible,
+                   "comparisonResolved":comparison_feasible and all_eligibility_resolved,
                    "pessimisticRanking":decision}
