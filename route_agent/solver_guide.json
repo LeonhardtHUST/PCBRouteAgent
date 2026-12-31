@@ -1,0 +1,60 @@
+{
+  "schema": "routeagent.solver-guide.v1",
+  "profiles": {
+    "single-planar": [
+      "gpuroute",
+      "kicad"
+    ],
+    "blank-regular-orp": [],
+    "guided-hop": [
+      "kicad"
+    ],
+    "unclassified": [],
+    "ordinary-board": [],
+    "layer-count-only": [],
+    "backplane-benchmark": [
+      "orthoroute"
+    ]
+  },
+  "engines": {
+    "gpuroute": {
+      "role": "scoped planar proposals",
+      "next": "routeagent-gpuroute-propose --help",
+      "requires": [
+        "Frozen KiCad board and rule sidecars; one exact target, one layer per proposal, straight additions, full-width fence."
+      ],
+      "reject": [
+        "Hard corridor, mandatory transition, new via, arc, pin swap or destructive reroute."
+      ],
+      "review": "Recompute copper delta, connectivity and DRC; --region filters nets, not copper. A scoped CPU trial does not prove GPU or general-board performance."
+    },
+    "orthoroute": {
+      "role": "specialist benchmark only; no production recommendation",
+      "next": "routeagent-orthoroute-propose --help",
+      "requires": [
+        "Pinned upstream; verified blank, regular whole-board ORP and all nets; independently establish stack, units, via spans and rules."
+      ],
+      "reject": [
+        "Existing/protected copper or zones, partial board, unknown span or conflicting rule. Layer count alone is not eligibility."
+      ],
+      "review": "Replicate on representative large regular boards: fixed inputs, comparable rules/evaluator, baseline DRC and connectivity, time, memory and vias. Extrapolation from net/layer counts is forbidden.",
+      "evidence": "Local four-layer coupon: 17 new native DRC findings. Upstream describes thousands-net backplanes as its target, not demonstrated suitability on your board.",
+      "measurements": "CPU synthetic, 2026-12-31: 4-layer/1024 local pairs emitted in 22.739 s, 218.16 MiB sampled RSS; independent KiCad DRC: reported >=523 errors. 16-layer/1024 same extent timed out at 45 s. No cross-router comparison or production validation.",
+      "evidenceRef": "PCBRouteAgent/docs/orthoroute-cpu-evidence-2026-12-31.md"
+    },
+    "kicad": {
+      "role": "native PNS hops",
+      "next": "routeagent snapshot --help",
+      "requires": [
+        "Working PCBWorld/KiCad, fresh disposable session, frozen stages and original guide."
+      ],
+      "reject": [
+        "Unknown write state, changed snapshot, unavailable native binding or unsupported stage."
+      ],
+      "review": "Select --engine kicad on snapshot; execute from that snapshot with --routing hops. Recheck DRC and connectivity on saved copper."
+    }
+  },
+  "evaluationOnly": {
+    "backplane-benchmark": "orthoroute"
+  }
+}

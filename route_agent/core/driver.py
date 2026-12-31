@@ -256,6 +256,22 @@ class EngineDriver(ABC):
         raise Unsupported("autoroute")
 
     # ------------------------------------------------------------------ transactions
+    def prepare_autoroute_evidence(self, net_codes: set[int]) -> None:
+        """Refresh a native projection and refuse unobserved protected/requested fields.
+
+        Native adapters that use fallback dimensions or layers in ordinary
+        planning must override this hook. Default assumes the returned
+        TrackRec/ViaRec fields represent the actual supported projection.
+        This is not a guarantee about unrepresented native shape semantics.
+        """
+
+    def recovery_evidence(self):
+        """Layout evidence for restore readback. Native drivers may compare their full serialisation."""
+        tracks = sorted((t.net_code, t.layer, min((t.x1_mm, t.y1_mm), (t.x2_mm, t.y2_mm)),
+                         max((t.x1_mm, t.y1_mm), (t.x2_mm, t.y2_mm)), t.width_mm) for t in self.tracks())
+        vias = sorted((v.net_code, tuple(v.layers), v.x_mm, v.y_mm, v.diameter_mm, v.drill_mm) for v in self.vias())
+        return tracks, vias
+
     @abstractmethod
     def checkpoint(self) -> int:
         """Snapshot the committed copper; returns a handle. Only called while idle. Several

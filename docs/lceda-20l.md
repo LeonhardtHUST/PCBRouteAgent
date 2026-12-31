@@ -40,7 +40,7 @@ HDI 样板把 D2 移至底面，生成时去掉旧位置关联的三条 GND 引�
 
 ## 规划与评分
 
-有序 `nets` 与 `netRoutes` 仍是铜变更授权。多网可附带 `electricalIntent.nets`，仅指向已授权目标网。未声明的网沿用原布线策略。可选 `fabricationProfile` 目前只支持 `jlc-hdi-1`，要求显式三孔链。控制器预览、确认和重放使用同一组参数。具体 JSON 由下文测试板脚本写入 `stack-proof.json`。
+有序 `nets` 与 `netRoutes` 仍是铜变更授权。多网可附带 `electricalIntent.nets`，仅指向已授权目标网。未声明的网沿用原布线策略。可选 `fabricationProfile` 目前只支持 `jlc-hdi-1`，要求显式三孔链。控制器预览、确认和重放使用同一组参数。它不是板厂目录选择器；跨厂数据按[只读工艺回执](fabrication-evidence.md)交接。具体 JSON 由下文测试板脚本写入 `stack-proof.json`。
 
 - `signal` 按新增长度和过孔比较，`ground` 另计铜段方块数。两类可指定 `referenceNet` 与 `referenceLayers`。
 - `highSpeed`、`clock`、`differential` 需要参考面、`impedanceOhm`、`delayPsPerMm`、`maxDelayPs`。差分对需互指 `mate` 且 `maxSkewPs` 和其余目标一致。双方均有新增铜时才比较偏斜。目标阻抗交由场求解核验。

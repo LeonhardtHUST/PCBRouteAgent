@@ -3,7 +3,9 @@
 # PCBRouteAgent: an LLM agent for PCB routing, on pluggable routing engines
 
 [![arXiv](https://img.shields.io/badge/arXiv-2611.08175-b31b1b.svg)](https://arxiv.org/abs/2611.08175)
-[![License: BSD 3-Clause](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg)](LICENSE)
+[![License: LyPL-NA v1](https://img.shields.io/badge/License-LyPL--NA%20v1-165e65)](LICENSE) [![Upstream license: BSD 3-Clause](https://img.shields.io/badge/Upstream-BSD_3--Clause-blue.svg)](LICENSE-BSD-3-Clause.txt)
+
+Licence scope: LyPL-NA v1 applies only to the fork maintainer's original contributions that can be relicensed; inherited BSD-3-Clause material and prior grants remain unchanged. See [NOTICE.md](NOTICE.md).
 
 Yue Zhang, Jilei Sun, Liqiang Jing, Yijie Wei, Ruohan Yang
 
@@ -35,6 +37,10 @@ See the [integration boundaries](docs/lceda-boundaries.md), [offline studies](do
 | `kicad` | `.kicad_pcb` | KiCad's push-and-shove router, through [PCBWorld](https://github.com/LGAI-Research/PCBWorld)'s headless build | complete; the engine of the paper | [kicad.md](docs/engines/kicad.md) |
 | `allegro` | `.brd` | Cadence Allegro PCB Editor through a SKILL bridge: hop-level routing, plus Allegro PCB Router when you have its license | **experimental**: tested against a protocol-level fake; the SKILL bridge commands were checked by hand on OrCAD X 26.1 | [allegro.md](docs/engines/allegro.md) |
 | `sim` | `.simboard.json` | pure-Python in-memory board | complete; for tests, demos and engine development | [sim.md](docs/engines/sim.md) |
+| `gpuroute` | explicit, KiCad copy | additive single-net/layer candidates, guarded PNS replay | experimental; CPU candidate tested, GPU/native host not certified | [guide](docs/gpuroute.md) |
+| `orthoroute` | explicit, blank regular ORP | whole-board proposals; via-bearing results are proposal-only | specialist evaluation only; not a production recommendation | [guide](docs/orthoroute.md) |
+
+[Choose an engine](docs/solver-selection.md): `routeagent engines --guide` is read-only. An installed solver is not an accepted board.
 
 The engine is chosen from the board's file suffix; `--engine NAME` or `ROUTEAGENT_ENGINE` override it.
 

@@ -224,6 +224,40 @@ class TestAllegroRouter(unittest.TestCase):
         self.assertEqual([row[0] for _k, row in fake.items.values()], ["N2"])       # N2 is back, N1's new copper is gone
         self.assertEqual(s.inspect_net(code["N2"])["pad_groups"], 1)
 
+    def test_protected_native_width_change_is_removed_and_restored(self):
+        from route_agent.core.types import AutorouteRequest, NetRequest
+        fake,s=make(standard_allegro_board(router=dict(ROUTER)))
+        code=self._codes(s)
+        s.select_net(code["N2"]); s.start_route(2.0,10.0,"TOP"); s.route_to(18.0,10.0); s.end_net()
+        original=[list(row) for kind,row in fake.items.values() if row[0]=="N2"]
+        run=fake.cmd_router_run
+        def changed(*args):
+            result=run(*args)
+            for kind,row in fake.items.values():
+                if kind=="cline" and row[0]=="N2":
+                    row[-1]+=0.0001
+            return result
+        with patch.object(fake,"cmd_router_run",changed):
+            res=s.autoroute(AutorouteRequest([NetRequest(code["N1"])],protected=[code["N2"]]))
+        self.assertFalse(res.ok)
+        self.assertTrue(res.rolled_back,res.reason)
+        self.assertEqual([row for kind,row in fake.items.values() if row[0]=="N2"],original)
+
+    def test_protected_unknown_bridge_drill_is_hold(self):
+        from route_agent.core.types import AutorouteRequest, NetRequest
+        board=standard_allegro_board(router=dict(ROUTER))
+        board["vias"]=[["N2",6.0 / MIL,-10.0 / MIL,"VIA24",.6 / MIL,0.0,"TOP","BOTTOM"]]
+        fake,s=make(board)
+        code=self._codes(s)
+        # The planning view fills a positive default drill, which must not
+        # be mistaken for native observation during autorouter protection.
+        self.assertGreater(s.driver.vias()[0].drill_mm,0)
+        with patch.object(fake,"cmd_router_run") as run:
+            res=s.autoroute(AutorouteRequest([NetRequest(code["N1"])],protected=[code["N2"]]))
+            run.assert_not_called()
+        self.assertFalse(res.ok)
+        self.assertIn("did not observe via dimensions",res.reason)
+
     def _bench(self, board, *argv):
         import io
         from contextlib import redirect_stderr, redirect_stdout

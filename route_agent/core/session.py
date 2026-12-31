@@ -14,6 +14,7 @@ are the tool names of ``exec/gateway.py``.
 """
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 
@@ -374,16 +375,41 @@ class BoardSession:
 
     # -- net-level routing ----------------------------------------------------
     def _copper_signature(self, net_codes) -> dict:
-        """Copper of some nets as comparable values (rounded segments and vias, order-free)."""
+        """Exact *reported projection*, not proof of unrepresented native copper.
+
+        No rounding tolerance: a representable coordinate/size change in
+        the protected net must fail. Segment orientation and item order are
+        immaterial; a via's physical endpoints (or contiguous layer list)
+        normalize to its span in the actual stack.
+        """
         want = {int(c) for c in net_codes}
         sig: dict[int, list] = {c: [] for c in want}
+        layers = self.driver.layer_names()
+        if not layers or len(set(layers)) != len(layers):
+            raise ValueError("ambiguous copper layer stack")
+        def checked(*values):
+            if any(type(x) not in (int, float) or not math.isfinite(x) for x in values):
+                raise ValueError("unobserved/non-finite copper dimension")
+            return values
         for t in self.driver.tracks():
             if t.net_code in want:
-                a, b = (round(t.x1_mm, 3), round(t.y1_mm, 3)), (round(t.x2_mm, 3), round(t.y2_mm, 3))
-                sig[t.net_code].append(("t", t.layer, min(a, b), max(a, b)))
+                a, b = checked(t.x1_mm,t.y1_mm), checked(t.x2_mm,t.y2_mm)
+                checked(t.width_mm)
+                if t.layer not in layers or t.width_mm <= 0:
+                    raise ValueError("unobserved track layer or width")
+                sig[t.net_code].append(("t",t.layer,min(a,b),max(a,b),t.width_mm))
         for v in self.driver.vias():
             if v.net_code in want:
-                sig[v.net_code].append(("v", round(v.x_mm, 3), round(v.y_mm, 3)))
+                p = checked(v.x_mm,v.y_mm)
+                checked(v.diameter_mm,v.drill_mm)
+                if v.diameter_mm <= 0 or v.drill_mm <= 0 or v.drill_mm >= v.diameter_mm:
+                    raise ValueError("unobserved via diameter or drill")
+                if len(v.layers)<2 or len(set(v.layers))!=len(v.layers) or not set(v.layers)<=set(layers):
+                    raise ValueError("unobserved via layer span")
+                ix=sorted(layers.index(n) for n in v.layers)
+                if len(ix)!=2 and ix!=list(range(ix[0],ix[-1]+1)):
+                    raise ValueError("ambiguous via layer span")
+                sig[v.net_code].append(("v",p,v.diameter_mm,v.drill_mm,tuple(layers[ix[0]:ix[-1]+1])))
         return {c: sorted(items) for c, items in sig.items()}
 
     def autoroute(self, request: AutorouteRequest) -> AutorouteResult:
@@ -400,41 +426,65 @@ class BoardSession:
         if d.is_routing():
             return AutorouteResult(ok=False, reason="session open; cancel or finish first")
         nets = [int(n.net_code) for n in request.nets]
-        d.refresh_connectivity()
-        groups0 = d.pad_groups()
-        prot0 = self._copper_signature(request.protected)
-        own0 = self._copper_signature(nets)
-        handle = d.checkpoint()
-        t0 = time.time()
-        why, log_path, rollback_ok = "", "", True
+        scope = set(nets) | set(request.protected)
+        try:
+            d.prepare_autoroute_evidence(scope)
+            d.refresh_connectivity()
+            groups0 = d.pad_groups()
+            prot0 = self._copper_signature(request.protected)
+            own0 = self._copper_signature(nets)
+            evidence0 = d.recovery_evidence()
+            handle = d.checkpoint()
+        except Exception as ex:
+            return AutorouteResult(ok=False, reason=f"unavailable: copper evidence or checkpoint failed ({type(ex).__name__}: {ex})")
+        t0, log_path = time.monotonic(), ""
+
+        def outcome(groups1, own1, why=""):
+            out = []
+            for n in nets:
+                g0, g1 = int(groups0.get(n, 0)), int(groups1.get(n, 0))
+                added = lambda kind, n=n: sum(1 for it in own1[n] if it[0] == kind) - sum(1 for it in own0[n] if it[0] == kind)
+                out.append(NetResult(net_code=n, status="routed" if g1 <= 1 else ("partial" if g1 < g0 else "failed"),
+                                     groups_before=g0, groups_after=g1, tracks_added=added("t"), vias_added=added("v")))
+            return AutorouteResult(ok=not why, nets=out, wall_s=round(time.monotonic()-t0, 3), reason=why,
+                                   log_path=log_path, rolled_back=bool(why))
+
         try:
             try:
                 res = d.autoroute(request)
-            except Exception as ex:  # noqa: BLE001 - an engine failure is a failed transaction, not a crash
-                res = AutorouteResult(ok=False, reason=f"{type(ex).__name__}: {ex}")
-            log_path = res.log_path
-            if d.is_routing():
-                d.cancel_route()
-            d.refresh_connectivity()
-            groups1 = d.pad_groups()
-            if not res.ok:
-                why = res.reason or "the autorouter reported a failure"
-            else:
-                changed = sorted(c for c, sig in self._copper_signature(request.protected).items() if sig != prot0[c])
-                worse = sorted(n for n in nets if groups1.get(n, 0) > groups0.get(n, 0))
-                if changed:
-                    why = f"protected nets changed: {changed}"
-                elif worse:
-                    why = f"nets worse connected than before: {worse}"
-            if why:
-                try:
-                    rollback_ok = bool(d.restore(handle))
-                except Exception as ex:  # noqa: BLE001 - reported below, never swallowed
-                    rollback_ok = False
-                    why += f"; restoring the board failed ({type(ex).__name__}: {ex})"
-                if not rollback_ok and "restoring the board failed" not in why:
-                    why += "; restoring the board failed"
+                log_path = res.log_path
+                if d.is_routing():
+                    d.cancel_route()
+                if not res.ok:
+                    why = res.reason or "the autorouter reported a failure"
+                else:
+                    d.prepare_autoroute_evidence(set(request.protected))
+                    d.refresh_connectivity()
+                    groups1 = d.pad_groups()
+                    changed = sorted(c for c, sig in self._copper_signature(request.protected).items() if sig != prot0[c])
+                    worse = sorted(n for n in nets if n in groups0 and (n not in groups1 or groups1[n] > groups0[n]))
+                    if changed:
+                        why = f"protected nets changed: {changed}"
+                    elif worse:
+                        why = f"nets worse connected than before: {worse}"
+                    else:
+                        return outcome(groups1, self._copper_signature(nets))
+            except Exception as ex:  # backend, checks or final readback failed while checkpoint is still live
+                why = f"{type(ex).__name__}: {ex}"
+            try:
+                if d.is_routing():
+                    d.cancel_route()
+                if not d.restore(handle):
+                    raise RuntimeError("driver rejected checkpoint")
+                d.prepare_autoroute_evidence(scope)
                 d.refresh_connectivity()
+                if (d.pad_groups() != groups0 or d.recovery_evidence() != evidence0
+                    or self._copper_signature(request.protected) != prot0):
+                    raise RuntimeError("restored geometry or connectivity differs")
+                return outcome(groups0, own0, why)
+            except Exception as ex:
+                return AutorouteResult(ok=False, recovery_failed=True, log_path=log_path, wall_s=round(time.monotonic()-t0, 3),
+                                       reason=f"{why}; restoring the board failed ({type(ex).__name__}: {ex})")
         finally:
             try:
                 d.release_checkpoint(handle)
@@ -442,16 +492,6 @@ class BoardSession:
                 pass
             self.current_net = None
             self._mutated()
-        groups1 = d.pad_groups()
-        own1 = self._copper_signature(nets)
-        out = []
-        for n in nets:
-            g0, g1 = int(groups0.get(n, 0)), int(groups1.get(n, 0))
-            added = lambda kind, n=n: (sum(1 for it in own1[n] if it[0] == kind) - sum(1 for it in own0[n] if it[0] == kind))
-            out.append(NetResult(net_code=n, status="routed" if g1 <= 1 else ("partial" if g1 < g0 else "failed"),
-                                 groups_before=g0, groups_after=g1, tracks_added=added("t"), vias_added=added("v")))
-        return AutorouteResult(ok=not why, nets=out, wall_s=round(time.time() - t0, 3), reason=why,
-                               log_path=log_path, rolled_back=bool(why) and rollback_ok)
 
     # -- transaction ---------------------------------------------------------
     def checkpoint(self) -> dict:
