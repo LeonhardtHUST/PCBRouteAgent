@@ -10,6 +10,7 @@ description: 设计或评审 PCB 布局布线，比较叠层、控阻、回流�
 按问题只读相关资料。页码均从对应 PDF 的第 1 页起算。
 
 - 确定层对、介质、线宽和容差，比较换层及参考面覆盖，读[叠层和回流](references/stackup.md)。
+- 选板厂工艺时，用 `routeagent-lceda fab-evidence` 读取 Connect 的已固定回执；只引用唯一匹配的行，遇到 HOLD 则补条件，不换板厂兜底。公开能力不是订单验收。见[跨厂工艺交接](../../../docs/fabrication-evidence.md)。
 - 核对嘉立创中国站 FR-4 普通线路能力与订单的适用边界，读[工艺知识卡](references/jlc-process-card.md)。
 - 检查延时、反射、串扰、差分和过孔残桩，读[高速互连](references/signals.md)。
 - 排查电源窄颈、地弹、去耦摆放、阻抗峰，读[供电与去耦](references/pdn.md)。
