@@ -153,6 +153,41 @@ class PartialElements(unittest.TestCase):
         self.assertLess(max(result["scd21Abs"]), 1e-8)
         np.testing.assert_allclose(result["nearAbsS"], abs(arrays["s"][:, 2, 0]))
 
+    def test_all_pitches_preserves_default_early_stop_and_complex_waves(self):
+        args = fixture()
+        default, last = local.analyze(*args, 20, .7)
+        full, arrays = local.analyze(*args, 20, .7, all_pitches=True)
+        self.assertEqual(len(default["meshes"]), 3)
+        self.assertTrue(default["refinementAgreement"])
+        self.assertNotIn("meshS", last)
+        self.assertEqual([m["pitchMm"] for m in full["meshes"]], local.PITCH_MM)
+        self.assertEqual(arrays["meshS"].shape, (4, 3, 4, 4))
+        np.testing.assert_allclose(arrays["meshS"][2], last["s"], atol=1e-10, rtol=1e-10)
+        np.testing.assert_array_equal(arrays["meshS"][-1], arrays["s"])
+        for a, b, row in zip(arrays["meshS"], arrays["meshS"][1:], full["meshes"][1:]):
+            self.assertEqual(local.differences(b, a, False)["maxDeltaScd21"], row["maxDeltaScd21"])
+
+    def test_sheet_anchor_matches_via_grid_without_connecting_planes(self):
+        data, stack, order, pair, ground, planes = fixture()
+        paths, region, returns = local.window(data, pair, ground, planes, .8)
+        added = dict(returns[0], PrimitiveId="extra", X=0., Y=12.)
+        with patch.object(local, "PITCH_MM", [.48]):
+            report, mesh = local.analyze(data, stack, order, pair, ground, planes, 20, .8,
+                                         reference_anchors_mil=[(0., 12.)])
+        actual = local.discretize(paths, region, [*returns, added], stack, order, 20, .48)
+        self.assertEqual(report["returnVias"], returns)
+        self.assertNotIn("extra", mesh["viaIds"])
+        self.assertIn("extra", actual.vias)
+        self.assertEqual(mesh["ports"], actual.ports)
+        np.testing.assert_array_equal(mesh["xyzM"], actual.xyz)
+        self.assertEqual(mesh["edges"], [edge for i, edge in enumerate(actual.edges) if i not in actual.vias["extra"]])
+        for xy in [(0.,), (float("nan"), 0.), (60., 0.), (-15., 0.)]:
+            with self.subTest(xy=xy), self.assertRaisesRegex(ValueError, "reference anchor"):
+                local.discretize(paths, region, returns, stack, order, 20, .48, reference_anchors_mil=[xy])
+        data[ground]["vias"] = []
+        with self.assertRaisesRegex(ValueError, "no return via"):
+            local.analyze(data, stack, order, pair, ground, planes, 20, .8, reference_anchors_mil=[(0., 12.)])
+
     def test_complex_delta_and_cross_pair_semantics(self):
         s = np.zeros((1, 4, 4), complex)
         s[0, 2, 0], s[0, 3, 0] = .02j, -.01
@@ -176,6 +211,23 @@ class PartialElements(unittest.TestCase):
         model(args).topology()
         line["xyMil"] = ((-15., 20), (-15.+.05, 0))
         with self.assertRaisesRegex(ValueError, "off-centre"):
+            model(args)
+
+    def test_rounded_opposite_port_uses_one_reference_grid_axis(self):
+        args = fixture()
+        data, _, _, pair, ground, planes = args
+        end = data["a"]["lines"][1]
+        end["xyMil"] = ((-15.0000472, 20.), (-15., 0.))
+        paths, region, _ = local.window(data, pair, ground, planes, .8)
+        contacts = local.reference_contacts(paths, region)
+        self.assertEqual(contacts[:2], [(-15.0000472, -20.), (-15.0000472, 20.)])
+        self.assertEqual(paths[0]["ports"][0]["xyMil"], (-15., -20.))
+        model(args).topology()
+        region[15] -= box(-15.00003, -21, -15.00001, -19)
+        with self.assertRaisesRegex(ValueError, "shift crosses"):
+            local.reference_contacts(paths, region)
+        end["xyMil"] = ((-15.0001, 20.), (-15., 0.))
+        with self.assertRaisesRegex(ValueError, "degenerate"):
             model(args)
 
     def test_disconnected_or_misbound_reference(self):

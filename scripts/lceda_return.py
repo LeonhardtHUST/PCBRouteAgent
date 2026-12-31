@@ -61,13 +61,21 @@ def planes(data, order, pours, reference):
     return result
 
 
-def window(data, pair, reference, ground, margin_mm):
+def window(data, pair, reference, ground, margin_mm, *, envelope_mil=None):
     require(len(set(pair) | {reference}) == 3 and all(k in data for k in pair), "unknown or repeated net")
     paths = [route(data[k]) for k in pair]
     points = np.array([xy for p in paths for l in p["lines"] for xy in l["xyMil"]])
     margin = margin_mm / geometry.MIL
     require(0 < margin < math.inf, "invalid cutout")
-    bounds = box(*(points.min(axis=0)-margin), *(points.max(axis=0)+margin))
+    runs = box(*points.min(axis=0), *points.max(axis=0))
+    if envelope_mil is not None:
+        # Freeze the same electrodes and reference cutout as the traces move.
+        require(len(envelope_mil) == 4 and all(math.isfinite(x) for x in envelope_mil)
+                and envelope_mil[0] < envelope_mil[2] and envelope_mil[1] < envelope_mil[3]
+                and box(*envelope_mil).covers(runs), "PEEC envelope clips route")
+        runs = box(*envelope_mil)
+    x, y, u, v = runs.bounds
+    bounds = box(x-margin, y-margin, u+margin, v+margin)
     region = {}
     for layer, plane in ground.items():
         copper = clip_by_rect(plane, *bounds.bounds)
@@ -101,6 +109,24 @@ def axis(lo, hi, pitch, anchors):
     return grid, list(zip(faces, faces[1:]))
 
 
+def reference_contacts(paths, region):
+    """Avoid a nanometre-wide cell between a rounded LINE end and its opposite port.
+
+    Only the sheet electrode may use the more precise coordinate. Keep trace
+    endpoints and barrels fixed, and require copper under the entire shift.
+    """
+    result = []
+    for path in paths:
+        ports = path["ports"]
+        for port, other, copper in zip(ports, reversed(ports), region.values(), strict=True):
+            xy = port["xyMil"]
+            point = tuple(b if a == round(b, 4) else a for a, b in zip(xy, other["xyMil"], strict=True))
+            if point != tuple(xy):
+                require(copper.covers(LineString([xy, point])), "reference shift crosses a void")
+            result.append(point)
+    return result
+
+
 def strip_width(copper, start, end, sides):
     """Return the connected width that survives the entire axis-aligned edge."""
     horizontal = start[1] == end[1]
@@ -126,8 +152,8 @@ def strip_width(copper, start, end, sides):
     return hi-lo
 
 
-def discretize(paths, region, connections, stack, order, wall_um, pitch_mm):
-    """Cartesian sheet conductances with the port and via positions as grid anchors."""
+def discretize(paths, region, connections, stack, order, wall_um, pitch_mm, *, reference_anchors_mil=()):
+    """Extra sheet coordinates fix the grid without adding conducting barrels."""
     pitch, wall = pitch_mm*.001, wall_um*1e-6
     require(0 < wall < math.inf and 0 < pitch < math.inf, "missing plating or pitch")
     top, bottom = region
@@ -136,8 +162,12 @@ def discretize(paths, region, connections, stack, order, wall_um, pitch_mm):
         t[k] = stack[k]["thickness"]*MIL
         z[k] = depth + t[k]/2
         depth += t[k]
-    ports = [q for p in paths for q in p["ports"]]
-    contacts = [p["xyMil"] for p in ports] + [(v["X"], v["Y"]) for v in connections]
+    electrodes = reference_contacts(paths, region)
+    contacts = electrodes + [(v["X"], v["Y"]) for v in connections]
+    for xy in reference_anchors_mil:
+        require(len(xy) == 2 and all(math.isfinite(v) for v in xy)
+                and all(copper.contains(Point(xy)) for copper in region.values()), "invalid reference anchor")
+        contacts.append(xy)
     lo = np.min([p.bounds[:2] for p in region.values()], axis=0)
     hi = np.max([p.bounds[2:] for p in region.values()], axis=0)
     (x, cells_x), (y, cells_y) = [axis(lo[i], hi[i], pitch/MIL, xy) for i, xy in enumerate(zip(*contacts))]
@@ -183,6 +213,7 @@ def discretize(paths, region, connections, stack, order, wall_um, pitch_mm):
 
     for v in connections:
         barrel(v, top, bottom)
+    targets = iter(electrodes)
     for path in paths:
         for l in path["lines"]:
             k = l["layer"]
@@ -191,8 +222,9 @@ def discretize(paths, region, connections, stack, order, wall_um, pitch_mm):
         barrel(path["via"], 1, 2)
         for p, k in zip(path["ports"], region):
             xy = p["xyMil"]
-            require((k, *xy) in nodes, "port over reference void")
-            mesh.ports.append((nodes[p["layer"], *xy], nodes[k, *xy]))
+            ref = next(targets)
+            require((k, *ref) in nodes, "port over reference void")
+            mesh.ports.append((nodes[p["layer"], *xy], nodes[k, *ref]))
     return mesh
 
 
@@ -208,15 +240,19 @@ def differences(s, other, cross):
     return result
 
 
-def analyze(data, stack, order, pair, reference, ground, wall_um, margin_mm, cross=False):
-    paths, region, connections = window(data, pair, reference, ground, margin_mm)
+def analyze(data, stack, order, pair, reference, ground, wall_um, margin_mm, cross=False, *, envelope_mil=None,
+            reference_anchors_mil=(), all_pitches=False):
+    """With all_pitches, retain complex meshS[mesh, frequency, receiver, drive] through the finest pitch."""
+    paths, region, connections = window(data, pair, reference, ground, margin_mm, envelope_mil=envelope_mil)
     layers = [stack[k] for k in order[1::2]]
     require(all(1 <= (p.get("permittivity") or 0) < math.inf for p in layers), "missing dielectric data")
     dk = sum(p["thickness"] for p in layers) / sum(p["thickness"]/p["permittivity"] for p in layers)
-    history, previous, refined = [], None, False
+    reference_anchors_mil = tuple(reference_anchors_mil)
+    history, responses, previous, refined = [], [], None, False
     wire_length = max(sum(math.dist(*l["xyMil"]) for l in p["lines"]) for p in paths)*MIL
     for pitch in PITCH_MM:
-        mesh = discretize(paths, region, connections, stack, order, wall_um, pitch)
+        mesh = discretize(paths, region, connections, stack, order, wall_um, pitch,
+                          reference_anchors_mil=reference_anchors_mil)
         size = np.ptp(mesh.xyz, axis=0)
         extent = max(np.linalg.norm(size), wire_length+size[2])
         fraction = extent*max(FREQUENCIES)*np.sqrt(max(p["permittivity"] for p in layers))/c
@@ -234,15 +270,22 @@ def analyze(data, stack, order, pair, reference, ground, wall_um, margin_mm, cro
             refined = stats["nodes"] > history[-1]["nodes"] and all(stats[k] <= limit for k, limit in REFINEMENT.items())
         previous = s, via
         history.append(stats)
-        if len(history) >= 3 and refined:
+        if all_pitches:
+            responses.append(s)
+        elif len(history) >= 3 and refined:
             break
     passed = all(check[k] <= limit for h in history for check in h["checks"] for k, limit in LIMITS.items())
     result = dict(pair=pair, coupling="cross-pair single-ended" if cross else "within pair", paths=paths,
+                  referenceContactsMil=reference_contacts(paths, region),
                   returnVias=connections, referenceAreaMm2={k: p.area*geometry.MIL**2 for k, p in region.items()},
                   dk=dk, windowWavelengths=fraction, marginMm=margin_mm, meshes=history, algebraAgreement=passed,
                   refinementAgreement=refined, nearAbsS=abs(s[:, 2, 0]).tolist(), farAbsS=abs(s[:, 3, 0]).tolist())
     arrays = dict(s=s, xyzM=mesh.xyz, edges=mesh.edges, widthM=mesh.width, thicknessM=mesh.thickness,
                   currentA=current, ports=mesh.ports, viaRows=np.array([[e[0], e[-1]] for e in mesh.vias.values()]), viaIds=list(via))
+    if reference_anchors_mil:
+        result["referenceAnchorsMil"] = reference_anchors_mil
+    if all_pitches:
+        arrays["meshS"] = np.array(responses)
     if not cross:
         mixed = peec.MIXED @ s @ peec.MIXED.T
         result.update(sdd21Abs=abs(mixed[:, 1, 0]).tolist(), scd21Abs=abs(mixed[:, 3, 0]).tolist())

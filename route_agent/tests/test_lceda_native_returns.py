@@ -39,6 +39,22 @@ class NativeReturnTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "barrel"):
             self.project()
 
+    def test_bend_cap_may_cross_only_its_own_measured_antipad(self):
+        # The outside of this 90-degree bend is covered only by the round cap.
+        self.path["lines"] = [
+            dict(layer=1, widthMil=4, xyMil=[(-14, 30), (-14, 0)]),
+            dict(layer=1, widthMil=4, xyMil=[(-14, 0), (0, 0)])]
+        self.port["xyMil"] = (-14, 30)
+        self.assertAlmostEqual(self.project()["excludedCenterlineMm"], 13 * native.MIL)
+        self.plane -= box(-15.2, -1.2, -15.1, -1.1)
+        with self.assertRaisesRegex(ValueError, "outside"):
+            self.project()
+
+    def test_reject_slot_joined_to_signal_antipad(self):
+        self.plane -= box(-18, -.1, -12, .1)
+        with self.assertRaisesRegex(ValueError, "unverified circular"):
+            self.project()
+
     def test_both_annuli_and_same_ground_pad_required(self):
         trace = dict(layer=1, xyMil=((30, 0), (60, 0)), id="line", lengthMm=30 * native.MIL)
         pad = dict(Layer=1, Pad=["RECT", 15, 10], X=60, Y=0, diskHole=None, SpecialPad=[], pin="U.1", PrimitiveId="P")
