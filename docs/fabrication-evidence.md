@@ -13,6 +13,8 @@ routeagent-lceda fab-evidence --provider "$PROVIDER" --profile "$PROFILE" \
   --expect-catalog-sha256 "$CATALOG_SHA"
 ```
 
+For the JLC China snapshot collected on 2026-12-30, set `PROVIDER=jlc-cn-2026-12-30`. The date identifies collection, not an expiry date or a supplier guarantee. Source row IDs such as `JLC-CN-007` stay unchanged; a receipt pinned to `jlc-cn` does not select this snapshot.
+
 The result identifies at most one public rule row. Exit 0 (`PUBLIC_REFERENCE_ONLY`) means it is safe to **look up that row** for this query; never relax a project rule or commit copper from this result. Exit 2 is a CLI usage error. Exit 1 (`HOLD`) for a producer HOLD, non-unique result, stale/untrusted pair or malformed evidence. An optional `--detail` exposes identity pins and record IDs; free-form selector values and vendor text do not enter the agent prompt. A data-only local provider has the same interface: there is no “default” vendor, fallback catalog, discovery execution or unpinned manifest lookup in Agent.
 
 **Example of why the basis matters.** A quoted 0.50 mm pad and 0.30 mm finished hole have a nominal radial ring of 0.10 mm **on the finished-hole basis**. If the selected [Eurocircuits PTH process](https://www.eurocircuits.com/technical-guidelines/pcb-design-guidelines/drilled-holes/) uses a 0.40 mm nominal production drill for that finished hole, the drill-basis ring is 0.05 mm. Neither value establishes the required minimum; NPTH does not inherit a PTH allowance. Resolve the process and its basis in Connect; missing basis stays HOLD. Agent does not recalculate vendor conventions or infer them from a filename.
