@@ -77,6 +77,22 @@ class BoardGeometry(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertNotIn("nodesMil", contact(**change)[0])
 
+    def test_via_node_requires_exact_grid_export_and_unique_copper_contact(self):
+        def endpoint(*, via_x=20.0000472, observed=20., width=6., unused=(), copies=1):
+            line = dict(id="p", layer=1, xyMil=((0., 0.), (20., 0.)), widthMil=width, enclosed=False)
+            vias = [dict(PrimitiveId=str(i), Diameter=18., X=via_x, Y=0., unused=unused) for i in range(copies)]
+            export = {("VIA", str(i)): dict(centerX=observed, centerY=0.) for i in range(copies)}
+            export["LINE", "p"] = dict(startX=0., startY=0., endX=20., endY=0.)
+            geometry.bind_nodes([line], export, vias)
+            return line
+
+        self.assertEqual(endpoint()["nodesMil"][1], (20.0000472, 0.))
+        self.assertEqual(endpoint()["xyMil"][1], (20., 0.))
+        for change in (dict(via_x=20.00006), dict(observed=20.0001), dict(width=.00007),
+                       dict(unused=(1,)), dict(copies=2)):
+            with self.subTest(change=change):
+                self.assertNotIn("nodesMil", endpoint(**change))
+
     def test_only_identical_copper_is_counted_once_in_circuit(self):
         line = dict(id="p", layer=1, xyMil=((0., 0.), (4., 0.)), widthMil=3., enclosed=True)
         lines = [line, dict(line, id="q", xyMil=line["xyMil"][::-1]),

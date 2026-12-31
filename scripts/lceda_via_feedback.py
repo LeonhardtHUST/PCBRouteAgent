@@ -15,6 +15,7 @@ from . import lceda_native_returns as native
 from . import lceda_plane_resistance as dc
 from . import lceda_return as peec
 from .lceda_coupon_sim import digest, require
+from .lceda_return_peec import MIXED
 
 
 def _reviews(saved, reopened, pair, max_mm, size, select):
@@ -64,16 +65,27 @@ def _pdn(local, window, solve, *, cut=None, baseline=None):
     return rows
 
 
-def _si(data, stack, order, pair, planes, wall_um, margin_mm, via=None):
+def _si(data, stack, order, pair, planes, wall_um, margin_mm, via=None, *, envelope_mil=None, anchors=()):
     if via:
         proposal = dict(X=via["xMil"], Y=via["yMil"], Diameter=via["diameterMil"], diskDrillMil=via["drillMil"],
                         PrimitiveId="proposed", unused=[])
         ground = data["GND"]
         data = dict(data, GND=dict(ground, vias=[*ground["vias"], proposal]))
-    report, _ = peec.analyze(data, stack, order, pair, "GND", planes, wall_um, margin_mm)
+    report, arrays = peec.analyze(data, stack, order, pair, "GND", planes, wall_um, margin_mm,
+                                 envelope_mil=envelope_mil, reference_anchors_mil=anchors, all_pitches=bool(anchors))
     require(not via or proposal in report["returnVias"], "proposed return outside PEEC window")
     require(report["algebraAgreement"] and report["refinementAgreement"], "unresolved PEEC solve")
+    if anchors:
+        record_grid(report, arrays, data, pair, planes, margin_mm, envelope_mil)
     return report
+
+
+def record_grid(report, arrays, data, pair, planes, margin_mm, envelope_mil):
+    """Keep every refinement and a witness for the actual clipped GND polygons."""
+    _, region, _ = peec.window(data, pair, "GND", planes, margin_mm, envelope_mil=envelope_mil)
+    report["referenceCopper"] = {k: hashlib.sha256(normalize(v).wkb).hexdigest() for k, v in region.items()}
+    mixed = MIXED @ arrays["meshS"] @ MIXED.T
+    report["meshScd21Abs"] = abs(mixed[:, :, 3, 0]).tolist()
 
 
 def _window(bounds):

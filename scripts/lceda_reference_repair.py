@@ -28,13 +28,15 @@ def track_segments(signal):
             for row in signal["lines"] for (x, y), (u, v) in [row["xyMil"]]]
 
 
-def obstacles(data, state, layer, board, spacing, net_name, target):
+def obstacles(data, state, layer, board, spacing, net_name, target, *, transition=()):
     """Use the complete disk line list, including tracks hidden under other copper."""
     yield board.boundary, spacing["Board Outline"] + state["Polyline"][0]["LineWidth"]/2 + .002
     ends = set(map(tuple, target["xyMil"]))
     for name, net in data.items():
         for line in net["lines"]:
-            if line["layer"] != layer:
+            # The transition planner measures all retained and replacement
+            # pair segments together. Keep terminals as contact-only obstacles.
+            if name in transition or line["layer"] != layer:
                 continue
             if name == net_name:
                 if line["id"] == target["id"] or ends.intersection(map(tuple, line["xyMil"])):
@@ -44,13 +46,19 @@ def obstacles(data, state, layer, board, spacing, net_name, target):
             else:
                 yield LineString(line["xyMil"]), spacing["Track"] + line["widthMil"]/2
         for via in net["vias"]:
-            yield Point(via["X"], via["Y"]), max(spacing["Via"] + via["Diameter"]/2,
-                                                spacing["Hole"] + via["HoleDiameter"]/2)
+            centre = Point(via["X"], via["Y"])
+            if transition and name == net_name and any(centre.distance(Point(p)) < via["Diameter"]/2 for p in ends):
+                yield centre, via["Diameter"]/2, "terminal"
+                continue
+            drill = via["diskDrillMil"] if transition else via["HoleDiameter"]
+            yield centre, max(spacing["Via"] + via["Diameter"]/2, spacing["Hole"] + drill/2)
     for p in state["Pad"]:
         if p["Layer"] in (layer, 12):
             shape, radius, error = pad(p)
             if p["Net"] == net_name and p["Layer"] == layer:
                 if any(shape.buffer(radius-error).contains(Point(end)) for end in ends):
+                    if transition:
+                        yield shape, radius+error, "terminal"
                     continue
             yield shape, spacing["TH Pad" if p["Layer"] == 12 else "SMD Pad"] + radius + error
             if p["Layer"] == 12:

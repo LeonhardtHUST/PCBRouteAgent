@@ -152,11 +152,11 @@ def extract(saved, reopened):
         data[net]["lines"].append(dict(id=key, layer=layer, enclosed=key in proof["lines"], widthMil=a["width"], xyMil=points,
                                       lengthMm=math.dist(*points)*MIL))
     for net in data.values():
-        bind_nodes(net["lines"], export)
+        bind_nodes(net["lines"], export, net["vias"])
     return data, stack, order, pours, proof
 
 
-def bind_nodes(lines, export):
+def bind_nodes(lines, export, vias=()):
     """Keep disk lengths and IDs. Only simplify the electrical graph after readback."""
     copper = {}
     ends = defaultdict(list)
@@ -171,7 +171,21 @@ def bind_nodes(lines, export):
             for i, side in enumerate(("start", "end")):
                 point = observed[side+"X"], observed[side+"Y"]
                 ends[line["layer"], point].append((line, i))
-    for (_, point), members in ends.items():
+    centres = defaultdict(list)
+    for via in vias:
+        record = export["VIA", via["PrimitiveId"]]
+        centres[record["centerX"], record["centerY"]].append(via)
+    for (layer, point), members in ends.items():
+        if len(members) == len(centres.get(point, ())) == 1:
+            # A new LINE uses four decimals. Keep the real via as the electrical
+            # node only for an exact matching export and a unique land contact.
+            line, index = members[0]
+            via, = centres[point]
+            centre = via["X"], via["Y"]
+            if (point == line["xyMil"][index] and centre != point and layer not in via["unused"]
+                    and point == tuple(round(x, 4) for x in centre)
+                    and math.dist(point, centre) < min(line["widthMil"], via["Diameter"])/2):
+                line.setdefault("nodesMil", list(line["xyMil"]))[index] = centre
         if len(members) != 2:
             continue
         (a, i), (b, j) = members

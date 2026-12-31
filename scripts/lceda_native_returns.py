@@ -73,6 +73,9 @@ def _project(path, port, layer, plane, spacing):
     cut, = [ring for ring in island.interiors if ring.distance(centre) <= actual + FILL_ERROR and Polygon(ring).contains(centre)]
     outer = max(centre.distance(Point(q)) for q in cut.coords)
     require(outer - actual <= FILL_ERROR, "unverified circular signal antipad")
+    # A bend's round cap can straddle the measured rim. Fill just this hole
+    # for the coverage check, leaving every other void on the island intact.
+    supported = island.union(Polygon(cut))
     excluded = total = 0.
     for row in path["lines"]:
         if row["layer"] != port["layer"]:
@@ -80,15 +83,9 @@ def _project(path, port, layer, plane, spacing):
         axis = LineString(row["xyMil"])
         radius = row["widthMil"] / 2
         total += axis.length
-        for end in axis.coords:
-            point = Point(end)
-            require(point.distance(centre) + radius <= actual or
-                    (island.contains(point) and island.boundary.distance(point) >= radius + FILL_ERROR),
-                    "uncovered trace cap")
-        strip = axis.buffer(radius + FILL_ERROR, cap_style="flat")
-        for part in get_parts(strip.difference(island)):
-            require(all(centre.distance(Point(p)) <= outer + 1e-8 for p in part.exterior.coords),
-                    "missing reference outside measured antipad")
+        # Circumscribe each half-circle so its polygonal chords retain the clearance.
+        strip = axis.buffer((radius + FILL_ERROR) / math.cos(math.pi/64), quad_segs=16)
+        require(strip.difference(supported).is_empty, "missing reference outside measured antipad")
         excluded += axis.difference(island).length
     require(0 < excluded < total, "no measurable projection")
     return island, dict(layer=layer, hasRing=layer not in via["unused"], requiredCenterMm=minimum * MIL,

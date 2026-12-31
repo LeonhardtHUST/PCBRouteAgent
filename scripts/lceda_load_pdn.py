@@ -204,7 +204,14 @@ class Plane:
         return result, {p: node(self.contacts[p]) for p in pins}, offset+len(ids)
 
 
-def impedance(edges, ports, size):
+def frequency_grid(values):
+    grid = np.asarray(values)
+    require(grid.dtype.kind in "iuf" and grid.ndim == 1 and len(grid) and np.isfinite(grid).all()
+            and grid[0] > 0 and (grid[1:] > grid[:-1]).all(), "invalid frequency grid")
+    return grid
+
+
+def impedance(edges, ports, size, *, frequencies=FREQ):
     """One independent differential unit current per RHS. GND plane is node 0."""
     pin, ret = np.asarray(ports).T
     excitation = np.zeros((size, len(ports)), dtype=complex)
@@ -215,7 +222,7 @@ def impedance(edges, ports, size):
     g = np.asarray([0 if kind == "C" else 1/value for _, _, value, kind, _ in edges])
     c = np.asarray([value if kind == "C" else 0 for _, _, value, kind, _ in edges])
     result = []
-    for f in FREQ:
+    for f in frequency_grid(frequencies):
         y = g + 2j*np.pi*f*c
         k = coo_matrix((np.r_[y, y, -y, -y], (np.r_[a, b, a, b], np.r_[a, b, b, a])), shape=(size, size))
         voltages = splu(k.tocsc()[1:, 1:]).solve(rhs)
