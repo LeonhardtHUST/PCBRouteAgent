@@ -33,7 +33,8 @@ def net_requests(tasks: list, margin_mm: float = FENCE_MARGIN_MM) -> list[NetReq
     stages grown by the margin, the layers are the ones its stages use (first use first)."""
     by_net: dict[int, dict] = {}
     for t in tasks:
-        d = by_net.setdefault(int(t.net_code), {"boxes": [], "layers": []})
+        d = by_net.setdefault(int(t.net_code), {"boxes": [], "layers": [], "guided": False})
+        d["guided"] |= bool(t.transitions) or any(not s.soft for s in t.stages)
         for s in t.stages:
             x1, y1, x2, y2 = s.bbox
             d["boxes"].append([min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)])
@@ -42,11 +43,11 @@ def net_requests(tasks: list, margin_mm: float = FENCE_MARGIN_MM) -> list[NetReq
     out = []
     for net, d in by_net.items():
         if not d["boxes"]:
-            out.append(NetRequest(net))
+            out.append(NetRequest(net, requires_stage_guidance=d["guided"]))
             continue
         box = [min(b[0] for b in d["boxes"]), min(b[1] for b in d["boxes"]),
                max(b[2] for b in d["boxes"]), max(b[3] for b in d["boxes"])]
-        out.append(NetRequest(net, fence=expand(box, margin_mm), layers=list(d["layers"])))
+        out.append(NetRequest(net, fence=expand(box, margin_mm), layers=list(d["layers"]), requires_stage_guidance=d["guided"]))
     return out
 
 
@@ -99,6 +100,8 @@ class NetStage:
     def _call(self, kind: str, nets: list[NetRequest], tasks: list) -> dict:
         req = AutorouteRequest(nets=nets, protected=self._protected([n.net_code for n in nets]), timeout_s=self.timeout_s)
         res = self.session.autoroute(req)
+        if res.recovery_failed:
+            raise RuntimeError(f"autorouter rollback failed; discard working copy: {res.reason}")
         self.report["calls"] += 1
         self.report["wall_s"] = round(self.report["wall_s"] + res.wall_s, 3)
         if not res.ok and res.reason.startswith(UNAVAILABLE):

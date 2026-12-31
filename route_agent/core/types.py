@@ -151,6 +151,7 @@ class NetRequest:
     net_code: int
     fence: list[float] | None = None
     layers: list[str] | None = None
+    requires_stage_guidance: bool = False  # hard corridors/transitions cannot be reduced to one bounding box
 
 
 @dataclass
@@ -183,6 +184,7 @@ class AutorouteResult:
     reason: str = ""
     log_path: str = ""
     rolled_back: bool = False
+    recovery_failed: bool = False
 
 
 @dataclass

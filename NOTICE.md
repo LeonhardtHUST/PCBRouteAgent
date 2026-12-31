@@ -1,7 +1,41 @@
 # Third-party notices
 
-PCBRouteAgent is distributed under the BSD 3-Clause License (see `LICENSE`). It depends on, and in
-one file derives from, the following work.
+## Project licence scope
+
+The inherited PCBRouteAgent project retains its BSD 3-Clause licence in full
+(see [LICENSE-BSD-3-Clause.txt](LICENSE-BSD-3-Clause.txt)). The root
+[LICENSE](LICENSE) contains Luoyu Public Licence (NoANT), Version 1.0
+(LyPL-NA v1), solely for the fork maintainer's original additions and
+protectable modifications that LeonhardtHUST is entitled to license.
+Upstream files, contributions by other rightsholders, third-party material,
+and material with uncertain ownership remain subject to their prior terms.
+This does not revoke any earlier valid BSD grants.
+
+```text
+LyPL-NA-1.0-NOTICE:START
+Project: PCBRouteAgent (LeonhardtHUST fork)
+Copyright: 2026 LeonhardtHUST, original contributions only
+Covered material: original additions and protectable modifications whose
+relicensing rights are held by LeonhardtHUST, including the newly authored
+compact observation implementation, its tests and project policy/CI
+configuration to the extent independently authored. This notice does not
+relicense inherited PCBRouteAgent or PCBWorld code, existing third-party
+copyright, separately licensed materials or material of uncertain ownership.
+Licence: Luoyu Public Licence (NoANT), Version 1.0
+SPDX-License-Identifier: LicenseRef-LyPL-NA-1.0
+Licence text: LICENSE
+LyPL-NA-1.0-NOTICE:END
+```
+
+Where file-level provenance is uncertain, retain the existing BSD grant;
+do not infer ownership from the fork or apply additional restrictions to
+third-party BSD material. New distributions must include both applicable
+licence texts and all required notices. The third-party Claude PR Detector is
+referenced as an independent Action, not vendored or relicensed.
+
+## Third-party notices retained
+
+PCBRouteAgent depends on, and in one file derives from, the following work.
 
 ## PCBWorld
 

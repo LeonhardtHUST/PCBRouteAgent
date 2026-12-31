@@ -158,10 +158,14 @@ class ToolGateway:
         if missing:
             return self._rec(tool, args, {"ok": False, "reason": f"missing args {missing}"})
         # freshness
-        sref = args.pop("state_ref", None)
-        if sref is not None and int(sref) != self.session.state.revision:
-            return self._rec(tool, args, {"ok": False, "reason": "stale state_ref",
-                                          "expected": self.session.state.revision, "got": int(sref)})
+        if "state_ref" in args:
+            sref = args.pop("state_ref")
+            if type(sref) is not int:
+                return self._rec(tool, args, {"ok": False, "reason": "invalid state_ref: expected integer",
+                                              "expected": self.session.state.revision})
+            if sref != self.session.state.revision:
+                return self._rec(tool, args, {"ok": False, "reason": "stale state_ref",
+                                              "expected": self.session.state.revision, "got": sref})
         # phase
         if spec.needs_session is not None or spec.needs_net:
             st = self.session.is_routing()

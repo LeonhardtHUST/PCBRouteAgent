@@ -8,7 +8,7 @@ version = "0.2.0"
 description = "Closed-loop LLM agent for PCB routing on pluggable routing engines (KiCad, Allegro, ...)"
 readme = "README.md"
 requires-python = ">=3.12"
-license = { file = "LICENSE" }
+license = { text = "LyPL-NA v1 for eligible original fork additions; BSD-3-Clause for inherited material. See LICENSE, LICENSE-BSD-3-Clause.txt and NOTICE.md." }
 keywords = ["pcb", "routing", "llm", "eda"]
 # Routing engines are not Python dependencies: KiCad runs through a PCBWorld checkout, Allegro
 # through your own installation. See README, Engines.
@@ -33,11 +33,16 @@ Repository = "https://github.com/chip-ai-agent/PCBRouteAgent/tree/multi-engine"
 
 [project.scripts]
 routeagent = "route_agent.cli.pipeline:main"
+routeagent-gpuroute-propose = "route_agent.engines.gpuroute.cli:main"
+routeagent-orthoroute-propose = "route_agent.engines.orthoroute.cli:main"
 routeagent-lceda = "route_agent.integrations.lceda.cli:main"
 
 # A third-party routing engine registers itself from its own package:
 # [project.entry-points."route_agent.engines"]
 # mytool = "my_package.plugin:PLUGIN"
+
+[tool.setuptools]
+license-files = ["LICENSE", "LICENSE-BSD-3-Clause.txt", "NOTICE.md"]
 
 [tool.setuptools.packages.find]
 include = ["route_agent*"]
@@ -45,6 +50,7 @@ include = ["route_agent*"]
 [tool.setuptools.package-data]
 route_agent = [
     "engines/allegro/skill/*.il",
+    "solver_guide.json",
     "knowledge/manifest.json",
     "knowledge/cards/*.json",
     "knowledge/schema/*.json",

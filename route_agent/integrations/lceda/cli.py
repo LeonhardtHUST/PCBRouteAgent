@@ -36,9 +36,30 @@ def main(argv=None) -> int:
         cmd.add_argument("--blind-rule", help="require this named blind via rule with --via-layer")
         cmd.add_argument("--via-chain", nargs=3, metavar=("ENTRY", "BURIED", "EXIT"),
                          help="require three named rule spans on enabled routing layers")
+    physics = actions.add_parser("rank-physics", help="rank independently bound board-model observations offline (not physical acceptance)")
+    physics.add_argument("directory", type=Path)
+    physics.add_argument("--expect-policy-sha256", required=True)
+    fab = actions.add_parser("fab-evidence", help="inspect one pinned Connect fabrication receipt; no routing or DFM approval")
+    fab.add_argument("--query", type=Path, required=True, help="exact query bytes passed to Connect")
+    fab.add_argument("--receipt", type=Path, required=True, help="exact Connect receipt bytes")
+    for name in ("provider", "profile", "expect-query-sha256", "expect-receipt-sha256", "expect-catalog-sha256"):
+        fab.add_argument("--" + name, required=True)
+    fab.add_argument("--detail", action="store_true", help="show pins, record IDs and untested evidence classes")
     args = parser.parse_args(argv)
     try:
-        if args.action == "check-request":
+        if args.action == "fab-evidence":
+            from .fab_evidence import inspect
+
+            try:
+                result = inspect(args.query, args.receipt, provider=args.provider, profile=args.profile,
+                                 query_sha=args.expect_query_sha256, receipt_sha=args.expect_receipt_sha256,
+                                 catalog_sha=args.expect_catalog_sha256, detail=args.detail)
+            except (ValueError, OSError) as exc:
+                result = {"schema": "RouteAgentFabGuidance@1", "status": "HOLD", "productionDecision": "HOLD",
+                          "reason": str(exc) if isinstance(exc, ValueError) else "unreadable evidence file"}
+            print(json.dumps(result, allow_nan=False))
+            return int(result["status"] == "HOLD")
+        elif args.action == "check-request":
             req = load_request(args.request)
             req.verify_inputs()
             result = {"status": "checked", **req.identity()}
@@ -46,6 +67,13 @@ def main(argv=None) -> int:
             from .study_cli import run_study_cli
 
             result = run_study_cli(args)
+        elif args.action == "rank-physics":
+            from .physics_evidence import rank
+
+            result = rank(args.directory, args.expect_policy_sha256)
+            if result["selectionStatus"] == "HOLD":
+                print(json.dumps(result, allow_nan=False))
+                return 1
         elif args.action == "plan":
             from .planning import plan
 

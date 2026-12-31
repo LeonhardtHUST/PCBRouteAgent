@@ -10,6 +10,8 @@ description: 设计或评审 PCB 布局布线，比较叠层、控阻、回流�
 按问题只读相关资料。物理页从对应文件的第 1 页起算。使用知识卡时先核对[知识版本](../../../route_agent/knowledge/manifest.json)，记录本次任务的 `release`。卡片仅供提示，适用条件、排除项与实板证据的处理见[证据要求](references/evidence-policy.md)。
 
 - 确定层对、介质、线宽和容差，比较换层及参考面覆盖，读[叠层和回流](references/stackup.md)。
+- 选板厂工艺时，用 `routeagent-lceda fab-evidence` 读取 Connect 的已固定回执；只引用唯一匹配的行，遇到 HOLD 则补条件，不换板厂兜底。公开能力不是订单验收。见[跨厂工艺交接](../../../docs/fabrication-evidence.md)。
+- 核对嘉立创中国站 FR-4 普通线路能力与订单的适用边界，读[工艺知识卡](references/jlc-process-card.md)。
 - 检查延时、反射、串扰、差分和过孔残桩，读[高速互连](references/signals.md)。
 - 排查电源窄颈、地弹、去耦摆放、阻抗峰，读[供电与去耦](references/pdn.md)。
 - 比较电压降、局部发热与测温结果，读[导电与温升](references/power-electrothermal.md)。
@@ -17,6 +19,10 @@ description: 设计或评审 PCB 布局布线，比较叠层、控阻、回流�
 - 核对隔离边界的覆盖范围，读[绝缘复核](references/insulation.md)。本批绝缘卡保留人工复核。
 - 核对阻抗、损耗、时域噪声和测试夹具，读[测量](references/measurement.md)。
 - 需定位原图、核对版本、重建私有索引时读[资料范围](references/sources.md)。直接做设计评审无需原书。
+
+## 选择自动布线引擎
+
+需要在 gpuroute、OrthoRoute 与 KiCad PNS 间选择时，先查 `routeagent engines --guide`，按工作范围而非层数选型；只展开所选卡片。OrthoRoute 须手选并限定于背板专项评测，普通板与仅凭高层数均不得推荐。切换引擎须使用原快照或已核实回滚的副本。写入结果不明时先恢复或回读，不换引擎重试。见[选择与切换示例](../../../docs/solver-selection.md)。
 
 ## 比较候选
 

@@ -152,9 +152,9 @@ class CopperDbDriver(EngineDriver):
     @staticmethod
     def _geometry_key(item) -> tuple:
         if isinstance(item, TrackRec):
-            a, b = (round(item.x1_mm, 3), round(item.y1_mm, 3)), (round(item.x2_mm, 3), round(item.y2_mm, 3))
-            return ("t", item.net_code, item.layer, min(a, b), max(a, b))
-        return ("v", item.net_code, round(item.x_mm, 3), round(item.y_mm, 3))
+            a, b = (item.x1_mm, item.y1_mm), (item.x2_mm, item.y2_mm)
+            return ("t", item.net_code, item.layer, min(a, b), max(a, b), item.width_mm)
+        return ("v", item.net_code, item.x_mm, item.y_mm, item.diameter_mm, item.drill_mm, tuple(sorted(item.layers)))
 
     def reload(self) -> None:
         """Re-read the copper from the engine after something outside the kit changed it (an
@@ -165,6 +165,8 @@ class CopperDbDriver(EngineDriver):
         for it in old.tracks + old.vias:
             ids.setdefault(self._geometry_key(it), []).append(it.uuid)
         new = self._load()
+        if new.layer_names != old.layer_names or new.nets != old.nets:
+            raise ValueError("native physical stack or net identity changed; reopen session")
         handles: dict[str, str] = {}
 
         def keep(item):
