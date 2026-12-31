@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "K2-20261230-B",
+  "role": "B",
+  "reviewer": "k2_pages_b",
+  "scope": "按原图独立核读四篇共 39 页，再查 A 的卡、39 条记录与四项算例。17 页提取方法，19 页查阅，3 页无新增方法。",
+  "notes": [
+    "Yee 第 2–5 页、Liebig 第 3–4 页支持测点、时窗和错时比较。移动边界不能单独判定峰的来源。",
+    "Vector Fitting 第 8 页附录 A.1 的响应因子存疑。补点在粗扫范围外，未验证带内相邻点之间的漏检。",
+    "Ruehli 第 2–5 页的回路简化限于两支路电流等大反向、时延可忽略和参数近似恒定。"
+  ],
+  "claims": {
+    "NUM.ECFDTD.SAMPLING.001": {
+      "sha256": "fbe7056f35ef5f09a240c22c0695aea442327b09726826f6f00a7d40fe0d9365",
+      "decision": "advisory_only"
+    },
+    "NUM.FDTD.WINDOW.001": {
+      "sha256": "0d444fda2c5c10a7344a5cee256313d098f924922316109bbad4158868dc62da",
+      "decision": "advisory_only"
+    },
+    "NUM.VECTORFIT.PHASE.001": {
+      "sha256": "bf281775f142f6a9c0b0de5fdf777ca4a6909be17d8714c70bf462d399bee5fc",
+      "decision": "advisory_only"
+    },
+    "SI.PEEC.LOOP.001": {
+      "sha256": "fb95f700f6615b57ba5d5ba03c3521a4a23c0b0d1d7f0a7439c24573d743a67b",
+      "decision": "advisory_only"
+    }
+  }
+}

@@ -1,0 +1,119 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.DIERESISTANCE.001",
+  "version": 1,
+  "author": "K9-pdn10-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "comparative_method",
+  "statement": "从芯片外端测得的电容支路等效串联电阻，不能直接用来计算负载的直流压降。先分出电源到负载的共用电阻和只流过电容电流的电阻，再核对负载节点电压。",
+  "scope": {
+    "model": "die_resistance_partition",
+    "quantity": "dcOutputVoltage",
+    "unit": "V",
+    "conditions": [
+      "在简化模型中，外端到负载节点串联 Rp，节点经 Rc 与 C 串联接回流端。已扣除封装和夹具，回流参考固定。电阻和电容在两次检查时不变。",
+      "先令负载的小信号导纳为零，从外端看去，在同一频带内测得的阻抗实部为 Rp+Rc，虚部仅由 C 和频率决定。再从外端施加恒定 Vs，负载汲取恒定 I。稳态下电容支路开路，Vload=Vs−I×Rp。",
+      "若能读取负载节点电压，利用两档已知电流的直流压降变化另求 Rp。只有外端阻抗时，保留可能的分配范围。"
+    ],
+    "exclusions": [
+      "该不可辨识性结论针对所述单支路及特定测量边界。并联漏电、活动负载、分布参数或电压相关元件存在时，应重建测量模型。",
+      "电压取样位置、温度或负载状态改变时需另验。不得把外端拟合的全部电阻同时计入供电路径和电容支路。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Rp",
+      "unit": "ohm",
+      "meaning": "外端至负载节点的共用电阻"
+    },
+    {
+      "name": "Rc",
+      "unit": "ohm",
+      "meaning": "电容支路独有的串联电阻"
+    },
+    {
+      "name": "C",
+      "unit": "F",
+      "meaning": "理想片上电容"
+    },
+    {
+      "name": "Vs",
+      "unit": "V",
+      "meaning": "外端供电电压"
+    },
+    {
+      "name": "I",
+      "unit": "A",
+      "meaning": "从负载节点取出的直流电流"
+    },
+    {
+      "name": "Vload",
+      "unit": "V",
+      "meaning": "负载节点相对回流端的稳态供电电压"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§10.4，式10-12前，未补偿直流压降与负载路径。",
+      "physicalPages": [
+        388
+      ],
+      "printedPages": [
+        372
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§10.5，第20、21行说明，外部观测对两段电阻的分辨限制。",
+      "physicalPages": [
+        389
+      ],
+      "printedPages": [
+        373
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§10.10，图10-9，片上供电路径和电容支路的电阻位置。下例省略其他损耗，分别构造两种分配。",
+      "physicalPages": [
+        402
+      ],
+      "printedPages": [
+        386
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "externalPort",
+    "loadNode",
+    "returnReference",
+    "fixtureRemoval",
+    "smallSignalTermination",
+    "impedanceSpectrum",
+    "dcLoadSweep",
+    "loadVoltage"
+  ],
+  "tags": [
+    "task:impedance",
+    "phase:model",
+    "operation:extract_resistance",
+    "risk:dc_drop"
+  ],
+  "example": "自制模型取 C=50 nF，Rp=1 mΩ，Rc=5 mΩ。外端扫频的电阻分量为 6 mΩ。Vs 为 1 V，I 为 4 A 时，Vload 为 0.996 V，高于样例下限 0.990 V。",
+  "counterexample": "交换两段电阻的位置，外端复阻抗在模型内的任一正频率都不变。此时 Vload 为 0.980 V，已经低于下限。两档负载电压能分出两种模型，增加同一端口的扫频点数仍无法区分。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_pdn_die_resistance_partition"
+  ]
+}

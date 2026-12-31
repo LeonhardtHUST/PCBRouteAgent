@@ -1,0 +1,42 @@
+{
+  "elmer:dc_ir": [
+    "coarse/mesh/field_t0001.vtu",
+    "coarse/stats.dat",
+    "fine/mesh/field_t0001.vtu",
+    "fine/stats.dat"
+  ],
+  "elmer:electrothermal": [
+    "coarse/mesh/field_t0001.vtu",
+    "coarse/stats.dat",
+    "fine/mesh/field_t0001.vtu",
+    "fine/stats.dat"
+  ],
+  "ngspice:load_step": [
+    "coarse/buck.cir",
+    "coarse/wave.raw",
+    "fine/buck.cir",
+    "fine/wave.raw"
+  ],
+  "ngspice:power_ripple": [
+    "coarse/buck.cir",
+    "coarse/wave.raw",
+    "fine/buck.cir",
+    "fine/wave.raw"
+  ],
+  "openems:si": [
+    "projection.json",
+    "base/scattering.csv",
+    "coarse/scattering.csv",
+    "fine/scattering.csv",
+    "network-audit.csv"
+  ],
+  "palace:capacitance": [
+    "coarse/results/terminal-C.csv",
+    "fine/results/terminal-C.csv"
+  ],
+  "palace:si": [
+    "base/results/port-S.csv",
+    "coarse/results/port-S.csv",
+    "fine/results/port-S.csv"
+  ]
+}

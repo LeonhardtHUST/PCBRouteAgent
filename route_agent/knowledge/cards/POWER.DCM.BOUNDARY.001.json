@@ -1,0 +1,153 @@
+{
+  "schemaVersion": 1,
+  "id": "POWER.DCM.BOUNDARY.001",
+  "version": 1,
+  "author": "K10-dcm-extraction",
+  "status": "candidate",
+  "domain": "power",
+  "kind": "derivation",
+  "statement": "用临界负载电阻区分连续导通、临界和断续导通。升压级的临界电阻在占空比 1/3 处最小，只检查允许占空比的两个端点，可能漏掉中间的断续区间。",
+  "scope": {
+    "model": "diode_converter_conduction_boundary",
+    "quantity": "criticalLoadResistance",
+    "unit": "ohm",
+    "conditions": [
+      "理想单电感降压或升压级，单向二极管整流，输入电压为正，输出电压纹波很小。固定周期 Ts 和正电感量 L，每个占空比 D 满足 0 < D < 1。各点均按周期稳态分析。",
+      "取有限正电阻负载 R。R 小于 Rcrit 时为连续导通，大于时为断续导通。相等时电感电流只在周期末触零。实测或估算区间跨越临界值时，将导通模式记为未定。",
+      "固定 R 扫描连续的占空比范围时，除端点外，升压级还应核对范围内的 1/3。若频率或负载随控制状态变化，用各工作点对应的参数重算。"
+    ],
+    "exclusions": [
+      "跳脉冲、允许反向电流的同步整流、显著器件压降或电感饱和可能改变模式边界。实际状态需用开关时序、器件方向与电流波形验证。",
+      "非线性负载的直流电压与电流之比只描述该工作点。不能沿用同一个阻值判断整个扫描范围。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "D",
+      "unit": "1",
+      "meaning": "主开关导通比例"
+    },
+    {
+      "name": "Ts",
+      "unit": "s",
+      "meaning": "开关周期"
+    },
+    {
+      "name": "L",
+      "unit": "H",
+      "meaning": "电感量"
+    },
+    {
+      "name": "R",
+      "unit": "ohm",
+      "meaning": "负载电阻"
+    },
+    {
+      "name": "K",
+      "unit": "1",
+      "meaning": "负载参数 2L/(R Ts)"
+    },
+    {
+      "name": "Kcrit",
+      "unit": "1",
+      "meaning": "在该占空比下电感电流谷值刚好为零的 K"
+    },
+    {
+      "name": "Rcrit",
+      "unit": "ohm",
+      "meaning": "同一工作点的临界负载电阻"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "第 5 章导言（§5.1 标题之前），开关器件的单向限制与模式变化。",
+      "physicalPages": [
+        149
+      ],
+      "printedPages": [
+        135
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§5.1，图5.1至5.6、式5.1至5.7，降压级连续、临界与断续波形及负载分界。",
+      "physicalPages": [
+        150,
+        151,
+        152,
+        153
+      ],
+      "printedPages": [
+        136,
+        137,
+        138,
+        139
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§5.1，表5.1、式5.8，各拓扑临界电阻和有效负载的适用工况。",
+      "physicalPages": [
+        154
+      ],
+      "printedPages": [
+        140
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§5.3，式5.30至5.33、图5.13至5.14，升压级临界系数和中间断续区间。",
+      "physicalPages": [
+        160,
+        161
+      ],
+      "printedPages": [
+        146,
+        147
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "power"
+  ],
+  "expectedEvidence": [
+    "converterTopology",
+    "diodePolarity",
+    "effectiveInductance",
+    "switchingPeriod",
+    "loadAtOperatingPoint",
+    "dutyRange",
+    "boundaryUncertainty",
+    "inductorCurrentTrace"
+  ],
+  "tags": [
+    "task:power_conversion",
+    "phase:model",
+    "operation:check_conduction",
+    "risk:missed_mode_boundary"
+  ],
+  "example": "合成 2 V 输入级取 L=10 μH、Ts=10 μs、R=16 Ω、D=0.5。升压级的 Rcrit 为 16 Ω，恰在边界。换成降压级，Rcrit 为 4 Ω，已进入断续导通。",
+  "counterexample": "同一升压级从 D=1/8 扫到 5/8。两端的 Rcrit 分别约为 20.90 Ω 和 22.76 Ω，均为连续导通。中间 D=1/3 处的 Rcrit 只有 13.5 Ω，16 Ω 负载使其进入断续导通。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_dcm_critical_load_interior_minimum"
+  ],
+  "derivation": {
+    "start": "令连续导通假设下的电感电流谷值为零，比较负载参数 K = 2L/(R Ts) 与临界系数 Kcrit。",
+    "steps": [
+      "降压级 Kcrit = 1−D。升压级 Kcrit = D(1−D)²，对 D 求导得到 (1−D)(1−3D)。",
+      "临界处 K = Kcrit。升压级在 D=1/3 时 Kcrit 最大，等于 4/27。"
+    ],
+    "result": "Rcrit = 2L/(Ts Kcrit)。理想升压级在 0 < D < 1 范围内的最小临界电阻为 27L/(2Ts)。",
+    "errorKind": "approximation_without_bound"
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "K2-20261230-C",
+  "role": "C",
+  "reviewer": "k2_claims_c",
+  "scope": "从四卡逐项反查全部 17 个引用页和 6 个上下文页，共 23 页。核对四项自制算例，未验收求解器。",
+  "notes": [
+    "Yee 图 5 的时间步标识与正文有出入。算例首波第 2 步，回波第 10 和 16 步，未引用论文中的步数。",
+    "每周期 8 步时，同一时间标签误配产生 −22.5° 偏差，平均两半步得到约 8.65914 Ω。",
+    "单端口反例的补点 u=0.5 处阻抗实部为 −1.2 Ω，幅值仍为 2 Ω。此例未测试真实拟合。",
+    "双支路 0.3 V。反例 0.7 V 改了回程支路参考方向，却未同步变换互感符号。多支路和总端压均需额外证据。"
+  ],
+  "claims": {
+    "NUM.ECFDTD.SAMPLING.001": {
+      "sha256": "fbe7056f35ef5f09a240c22c0695aea442327b09726826f6f00a7d40fe0d9365",
+      "decision": "advisory_only"
+    },
+    "NUM.FDTD.WINDOW.001": {
+      "sha256": "0d444fda2c5c10a7344a5cee256313d098f924922316109bbad4158868dc62da",
+      "decision": "advisory_only"
+    },
+    "NUM.VECTORFIT.PHASE.001": {
+      "sha256": "bf281775f142f6a9c0b0de5fdf777ca4a6909be17d8714c70bf462d399bee5fc",
+      "decision": "advisory_only"
+    },
+    "SI.PEEC.LOOP.001": {
+      "sha256": "fb95f700f6615b57ba5d5ba03c3521a4a23c0b0d1d7f0a7439c24573d743a67b",
+      "decision": "advisory_only"
+    }
+  }
+}

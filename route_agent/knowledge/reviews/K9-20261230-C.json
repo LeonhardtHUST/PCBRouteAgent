@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "K9-20261230-C",
+  "role": "C",
+  "reviewer": "k2_claims_c",
+  "scope": "核对物理 380、384、388、389、393、394、402、403、407、423、440、441，共 12 页。含全部 10 个引用页及 394、403 两页上下文。",
+  "notes": [
+    "独立求储能二次型，枚举六种供针组合，有两种为 60 pH、四种为 120 pH。加上 10 mΩ 增量负载后，原来相同的外测阻抗实部分别变为 9.789 和 14.030 mΩ。",
+    "对电感电流和节点电压每周期用 10 万步中点法复算。匀坡峰为 31.831 mV，分段峰约在 51.936 ns，结束后余振幅 28.7914 mV。",
+    "相量差给出 50 ps 对应 12.553455 mV 残差。单频下整周期延时会再次抵消。校准链路不能消除被测电路的真实延迟。"
+  ],
+  "claims": {
+    "PI.PDN.DIERESISTANCE.001": {
+      "sha256": "9ea1cfcfd5cc935e6ac98bceb6acb8c74e4163694f8f53a955d6244d5b40a98b",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.PINARRAY.001": {
+      "sha256": "dc7fc767b2d6b14b809fd6656392ce9f07dca371ca9b6b4c2e08dd82102827ae",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.RAMPSHAPE.001": {
+      "sha256": "aaf1891f4f1f6eb3618f32cbd695e3d7330d7abd3f8da11aabff8804c71f0025",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.SENSESKEW.001": {
+      "sha256": "326b965f6f799432ba3066ab675202ab4a80af0bb9001a3e842e29f4a66ddf24",
+      "decision": "advisory_only"
+    }
+  }
+}

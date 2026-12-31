@@ -10,8 +10,10 @@ Groups follow the design: Observe / Route / Configure / Edit / Transaction.
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 from route_agent.core.driver import ALL_CAPABILITIES, OPTIONAL_CAPABILITIES, UNSUPPORTED_FEATURES
 from route_agent.core.session import BoardSession
@@ -87,6 +89,9 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec("length_tune", "route", "Length / skew tuning.", {}, [], [], [], status="proposed"),
 ]
 SPEC_BY_NAME = {t.name: t for t in TOOL_SPECS}
+_STUDY = ToolSpec("evaluate_physics", "observe", "Evaluate one pre-authorized frozen study.",
+                  {"specDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}, ["specDigest"],
+                  ["decision", "requirements", "specDigest"], [])
 
 
 class ToolError(RuntimeError):
@@ -95,7 +100,7 @@ class ToolError(RuntimeError):
 
 @dataclass
 class ToolGateway:
-    session: BoardSession
+    session: BoardSession | None
     budget: Budget | None = None
     allowed_profiles: dict | None = None
     frozen_scope: list[int] = field(default_factory=list)
@@ -104,11 +109,13 @@ class ToolGateway:
     exhausted: str | None = None            # set once the executor budget refused a call; never cleared
     _recovery: bool = field(default=False, repr=False)
     _local: bool = field(default=False, repr=False)
+    physics: Callable[[str], dict] | None = None
 
     def implemented(self) -> list[str]:
         """Tools this session's engine can execute."""
-        return [t.name for t in TOOL_SPECS if t.status == "implemented"
-                and (t.capability is None or self.session.supports(t.capability))]
+        board = [] if self.session is None else [t.name for t in TOOL_SPECS if t.status == "implemented"
+                                                 and (t.capability is None or self.session.supports(t.capability))]
+        return board + ([_STUDY.name] if self.physics is not None and self.budget is not None else [])
 
     def call_recovery(self, tool: str, **args: Any) -> dict:
         """Orchestrator-only path for cancel / rollback / end_net / run_drc after a failure or at
@@ -130,9 +137,18 @@ class ToolGateway:
             self._local = False
 
     def call(self, tool: str, **args: Any) -> dict:
-        spec = SPEC_BY_NAME.get(tool)
+        spec = _STUDY if tool == _STUDY.name else SPEC_BY_NAME.get(tool)
         if spec is None:
             raise ToolError(f"unknown tool {tool!r}")
+        if spec is _STUDY:
+            if self.physics is None or self.budget is None:
+                return self._rec(tool, {}, {"ok": False, "reason": "physics port or budget unavailable"})
+            digest = args.get("specDigest")
+            if (set(args) != {"specDigest"} or not isinstance(digest, str)
+                    or not re.fullmatch(_STUDY.inputs["specDigest"]["pattern"], digest)):
+                return self._rec(tool, {}, {"ok": False, "reason": "expected one study digest"})
+        elif self.session is None:
+            return self._rec(tool, {}, {"ok": False, "reason": "no board session"})
         if spec.status != "implemented":
             return self._rec(tool, args, {"ok": False, "reason": f"tool {tool} is proposed, not wired to any engine"})
         if spec.capability is not None and not self.session.supports(spec.capability):
@@ -167,7 +183,7 @@ class ToolGateway:
         # budget
         if self.budget is not None:
             try:
-                if (spec.group == "transaction" or tool == "cancel" or self._recovery) and not self._local:
+                if spec is not _STUDY and (spec.group == "transaction" or tool == "cancel" or self._recovery) and not self._local:
                     self.budget.charge_recovery(1)
                 else:
                     self.budget.charge(1, tool)
@@ -176,14 +192,14 @@ class ToolGateway:
                 self.exhausted = self.exhausted or str(ex)
                 return self._rec(tool, args, {"ok": False, "reason": str(ex), "budget_exhausted": True,
                                               "budget": self.budget.snapshot()})
-        fn: Callable = getattr(self.session, tool)
         try:
-            out = fn(**args)
+            out = self.physics(args["specDigest"]) if spec is _STUDY else getattr(self.session, tool)(**args)
         except Exception as ex:          # native exceptions become structured failures
             out = {"ok": False, "reason": f"{type(ex).__name__}: {ex}"}
         if isinstance(out, list):
             out = {"ok": True, "points": out}
-        out.setdefault("revision", self.session.state.revision)
+        if spec is not _STUDY:
+            out.setdefault("revision", self.session.state.revision)
         return self._rec(tool, args, out)
 
     def _rec(self, name, args, out) -> dict:
@@ -192,12 +208,12 @@ class ToolGateway:
         return out
 
 
-def tools_schema(include_proposed: bool = False, capabilities: list[str] | None = None) -> dict:
+def tools_schema(include_proposed: bool = False, capabilities: list[str] | None = None, *, physics_only: bool = False) -> dict:
     """Tool schema. ``capabilities`` (``session.capabilities()``) limits it to what one engine can
     execute; None lists the whole surface."""
     caps = set(ALL_CAPABILITIES if capabilities is None else capabilities)
     tools = []
-    for t in TOOL_SPECS:
+    for t in ([_STUDY] if physics_only else TOOL_SPECS):
         if t.status != "implemented" and not include_proposed:
             continue
         if t.status == "implemented" and t.capability is not None and t.capability not in caps:
@@ -206,6 +222,9 @@ def tools_schema(include_proposed: bool = False, capabilities: list[str] | None 
                       "parameters": {"type": "object", "properties": t.inputs, "required": t.required},
                       "outputs": t.outputs, "native_mapping": t.native, "mutating": t.mutating,
                       "needs_session": t.needs_session, "needs_net": t.needs_net})
+    if physics_only:
+        tools[0]["parameters"]["additionalProperties"] = False
+        return {"version": 1, "capabilities": ["physics"], "unsupported": [], "tools": tools}
     return {"version": 1, "capabilities": sorted(caps), "unsupported": list(UNSUPPORTED_FEATURES), "tools": tools}
 
 

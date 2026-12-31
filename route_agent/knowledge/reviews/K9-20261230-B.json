@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "K9-20261230-B",
+  "role": "B",
+  "reviewer": "k2_pages_b",
+  "scope": "逐页核对中文 PDN 物理 378–451 及 16、377、452，共 77 页。沿用 449–451 的 K1 记录，新增 71 页，提取 10 页，查阅 61 页。",
+  "notes": [
+    "保留第 10 章 43 项疑点及第 449 页两项上下文疑点，补记第 399 页拟合值和第 447 页公式适用条件。图 10-29 与 10-31 芯片侧封装电感有变化。",
+    "四针矩阵四个特征值均为正，交错、独立基准和分组分别为 30、45、60 mV。只有在负载增量开路时两组外测串联电阻都为 6 mΩ。",
+    "独立积分得分段激励在 50 ns 已有 46.227 mV 压降，实际峰约为 46.511 mV。双通道时延差能造成假超标或掩盖真实偏差。"
+  ],
+  "claims": {
+    "PI.PDN.DIERESISTANCE.001": {
+      "sha256": "9ea1cfcfd5cc935e6ac98bceb6acb8c74e4163694f8f53a955d6244d5b40a98b",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.PINARRAY.001": {
+      "sha256": "dc7fc767b2d6b14b809fd6656392ce9f07dca371ca9b6b4c2e08dd82102827ae",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.RAMPSHAPE.001": {
+      "sha256": "aaf1891f4f1f6eb3618f32cbd695e3d7330d7abd3f8da11aabff8804c71f0025",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.SENSESKEW.001": {
+      "sha256": "326b965f6f799432ba3066ab675202ab4a80af0bb9001a3e842e29f4a66ddf24",
+      "decision": "advisory_only"
+    }
+  }
+}

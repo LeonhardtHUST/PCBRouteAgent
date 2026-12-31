@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.SHEET.001",
+  "version": 1,
+  "author": "K4-pdn4-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "derivation",
+  "statement": "估算宽电源铜带与回流面之间的感抗时，先标出电流进出的两条边。只有整边近似均匀载流、铜宽远大于层间距时，才适合按长宽比计方数。层间距变了，相同方数也会给出不同感抗。",
+  "scope": {
+    "model": "wide_broadside_loop",
+    "quantity": "impedancePeak",
+    "unit": "ohm",
+    "conditions": [
+      "两片相对导体承载等大、反向电流。近端沿整个重叠宽度均匀激励，远端在模型中沿整边短接。返回面连续，间隔均匀，介质相对磁导率近似为 1。",
+      "在电长度很小、内部电感和损耗均可忽略的频段，只估该段回路的感性分量。记录重叠宽度、沿电流的长度、面对面间隔及频点。",
+      "用相同截面的二维场解评估边缘效应。若改成局部焊盘或少数过孔进出，需另外分析电流扩散与端部。"
+    ],
+    "exclusions": [
+      "未知电流方向、平面开槽或宽度与间隔相近时，停止按方数估算。不能把反推的等效宽度用于修改铜形。",
+      "采样最大值只描述理想化的回路分量。未计入连接、谐振和实际负载，不能用来判定整板阻抗达标。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "squareCount",
+      "unit": "1",
+      "meaning": "沿电流方向的长度除以重叠宽度"
+    },
+    {
+      "name": "widthRatio",
+      "unit": "1",
+      "meaning": "重叠宽度除以两相对表面的间隔"
+    },
+    {
+      "name": "period",
+      "unit": "s",
+      "meaning": "正频率采样点对应的周期"
+    },
+    {
+      "name": "Xsquare",
+      "unit": "ohm",
+      "meaning": "当前频点每方的感抗"
+    },
+    {
+      "name": "Zpeak",
+      "unit": "ohm",
+      "meaning": "该段纯感性近似在所选频点上的最大阻抗幅值"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§4.4 式4-16，理想电感的频域阻抗。",
+      "physicalPages": [
+        99
+      ],
+      "printedPages": [
+        83
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§4.13 式4-53、4-55、4-56及图4-18，整边载流、片电感和二维截面对照。",
+      "physicalPages": [
+        117,
+        118
+      ],
+      "printedPages": [
+        101,
+        102
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "loopTerminals",
+    "feedExtent",
+    "overlapDimensions",
+    "planeSeparation",
+    "returnContinuity",
+    "sectionComparison",
+    "frequencySamples",
+    "sampledPeak"
+  ],
+  "tags": [
+    "task:impedance",
+    "phase:geometry",
+    "operation:compare_planes",
+    "risk:current_spreading"
+  ],
+  "example": "自制平行板模型的间隔为 50 µm，长 10 mm、宽 5 mm。在 1 MHz 和 10 MHz 两点，最大感抗约 7.90 mΩ。长宽同时加倍，按此模型得到相同结果。",
+  "counterexample": "若只把间隔加倍，方数仍为 2，最大感抗约为 15.79 mΩ。若保持原尺寸，改从另两条边进出，方数变成 0.5，最大感抗约为 1.97 mΩ。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_broadside_square_spacing"
+  ],
+  "derivation": {
+    "start": "取每方回路电感近似为真空磁导率乘以间隔。间隔按 m 计，磁导率按 H/m 计，方数没有面积单位。",
+    "steps": [
+      "将每方电感乘 2π 再除以 period，得 Xsquare。",
+      "各频点以 Xsquare 乘 squareCount。对两种几何保持相同的频点和端口定义。"
+    ],
+    "result": "取各点感抗绝对值的最大值作 Zpeak，同时报告对应频点及对边缘效应的复核。",
+    "errorKind": "approximation_without_bound"
+  }
+}

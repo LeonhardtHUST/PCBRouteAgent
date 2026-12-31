@@ -1,0 +1,112 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.SENSESKEW.001",
+  "version": 1,
+  "author": "K9-pdn10-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "measurement",
+  "statement": "用两条感测通道相减得到芯片供电电压前，先校正通道间的相对延时。两轨共同变化的电压可能在相减后留下假纹波，也可能抵消真实的供电偏差。",
+  "scope": {
+    "model": "two_channel_rail_subtraction",
+    "quantity": "transientVoltageDeviation",
+    "unit": "V",
+    "conditions": [
+      "两探测点在同一芯片供电与回流端，分别对同一参考点测量。真实供电电压为 Vdd(t)−Vss(t)。两通道共用时基，先核对接入负载、频响、增益和零点。",
+      "自制对照只考虑回流测量通道多出延时 dt。示值是 Vdd(t)−Vss(t−dt)，相对真值的误差为 Vss(t)−Vss(t−dt)。若 Vss 含单一正弦且其余为常量，误差振幅 E=2A×|sin(πdt/T)|。",
+      "可向两通道输入同一校准波形，按工作频带验证相减后的残差。保留原始双轨和校正后的电压差，按误差余量判断有无越限。"
+    ],
+    "exclusions": [
+      "延时模型只描述测量通道的相对偏差。不能通过对齐两轨的被测波峰来消除真实电路内的传播延时。",
+      "频散、反射、探头分压、通道增益差或测点不一致时，纯延时校正不足。多频输入须复算合成波形，不能把单频振幅当作总误差。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "t",
+      "unit": "s",
+      "meaning": "输入波形的时间坐标"
+    },
+    {
+      "name": "Vdd",
+      "unit": "V",
+      "meaning": "供电测点相对公共参考的电压"
+    },
+    {
+      "name": "Vss",
+      "unit": "V",
+      "meaning": "回流测点相对公共参考的电压"
+    },
+    {
+      "name": "dt",
+      "unit": "s",
+      "meaning": "回流通道相对供电通道多出的延时"
+    },
+    {
+      "name": "A",
+      "unit": "V",
+      "meaning": "回流测点正弦变化的单侧振幅"
+    },
+    {
+      "name": "T",
+      "unit": "s",
+      "meaning": "正弦变化的周期"
+    },
+    {
+      "name": "E",
+      "unit": "V",
+      "meaning": "差分示值误差的单侧振幅"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§10.21，图10-39，负载路径与感测路径、芯片与板上位置。",
+      "physicalPages": [
+        440
+      ],
+      "printedPages": [
+        424
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§10.21，两条电源轨电压相减、测量路径匹配和探针分压。延时误差公式和相消反例均为独立构造。",
+      "physicalPages": [
+        441
+      ],
+      "printedPages": [
+        425
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "probeLocations",
+    "commonReference",
+    "channelLoading",
+    "calibrationSignal",
+    "relativeDelay",
+    "rawRailTraces",
+    "deskewedDifference",
+    "residualError"
+  ],
+  "tags": [
+    "task:measurement",
+    "phase:measurement",
+    "operation:subtract_rails",
+    "risk:channel_skew"
+  ],
+  "example": "自制例中，两轨叠加相同的 80 mV 振幅、2 ns 周期正弦，真实电压差恒为 1 V。同步相减时无纹波。回流通道多延时 50 ps，假纹波的单侧振幅约 12.553 mV，超过样例允许的 10 mV。",
+  "counterexample": "保持测量延时不变，令真实供电轨满足 Vdd(t)=1 V+Vss(t−50 ps)。此时真实电压差相对 1 V 的偏差振幅约 12.553 mV，仪器却始终显示 1 V。校正两通道后能恢复这项偏差。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_pdn_sense_skew_false_pass"
+  ]
+}

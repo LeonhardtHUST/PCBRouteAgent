@@ -1,0 +1,4 @@
+# Release digests are computed over the published bytes.
+docs/lceda-pair.md text eol=lf
+route_agent/knowledge/**/*.json text eol=lf
+route_agent/tests/fixtures/lceda/physics/*.json text eol=lf

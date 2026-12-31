@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.FIXTURE.001",
+  "version": 1,
+  "author": "K3-pi-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "measurement",
+  "statement": "把实测电容的等效串联电阻（ESR）用于阻抗峰仿真前，先查接触电阻和夹具补偿。过度扣除接触损耗会低估 ESR，在部分并联网络中反而会高估反谐振峰。",
+  "scope": {
+    "model": "capacitor_esr_fixture",
+    "quantity": "impedancePeak",
+    "unit": "ohm",
+    "conditions": [
+      "保留校准参考面、夹具及接触方式、补偿前后的复阻抗、频带与工况。复测时控制接触条件，用独立对照估计残余误差。",
+      "只在串联 RLC 近似成立的频段提取 ESR。区分器件损耗、测试接触和实际焊接后的安装损耗。",
+      "在其他参数固定时改变 ESR，比较同一端口、同一频率集合的并联阻抗峰。"
+    ],
+    "exclusions": [
+      "单条补偿后曲线无法区分夹具损耗和器件损耗。未知残差不得当作零。",
+      "自制算例只说明误差传播方向可能改变。不能据此认定所有网络的峰值都随 ESR 降低而上升，也不能把采样最大值视为连续频带上界。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Rraw",
+      "unit": "ohm",
+      "meaning": "自制串联模型中，消去电抗后测得的总电阻"
+    },
+    {
+      "name": "Rfixture",
+      "unit": "ohm",
+      "meaning": "在同一参考面独立确定的夹具与接触电阻"
+    },
+    {
+      "name": "ESR",
+      "unit": "ohm",
+      "meaning": "器件的等效串联电阻"
+    },
+    {
+      "name": "Zpeak",
+      "unit": "ohm",
+      "meaning": "指定频点集合上并联阻抗幅值的最大值"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "smith",
+      "workId": "smith",
+      "sha256": "1c7126f68606a2a4e70d758d79e571884a1512fc95d4d2777fb7730b979cb40c",
+      "section": "§§IV.A、V，图6–7与图12。接触补偿、单支路模型及并联峰。误差传播由自制对照复算。",
+      "physicalPages": [
+        4,
+        5
+      ],
+      "printedPages": [
+        287,
+        288
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "smith"
+  ],
+  "expectedEvidence": [
+    "calibrationPlane",
+    "fixtureContacts",
+    "rawAndCompensatedData",
+    "residualEstimate",
+    "mountedLosses",
+    "esrSensitivity",
+    "sampledPeak"
+  ],
+  "tags": [
+    "task:impedance",
+    "phase:measure",
+    "operation:check_fixture",
+    "risk:esr_compensation"
+  ],
+  "example": "在自制模型中，两支路在中间频点的电抗分别为 +80、−80 mΩ。设两支路电阻读数各为 12 mΩ，其中各有 4 mΩ 来自夹具。扣除后计算的并联阻抗为 404 mΩ。",
+  "counterexample": "若每支路多扣 4 mΩ，ESR 会从 8 mΩ 错估为 4 mΩ。同一频点的并联阻抗变成 802 mΩ。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_esr_fixture_compensation"
+  ]
+}

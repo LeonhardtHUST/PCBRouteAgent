@@ -1,17 +1,20 @@
 ---
 name: pcb-layout
-description: 设计或评审 PCB 布局布线，比较叠层、控阻、回流、串扰、差分对、过孔、电源与去耦方案，或用 TDR、VNA 和示波器定位板级 SI/PI 问题。适用于人工评审和自动布线候选的工程复核。
+description: 设计或评审 PCB 布局布线，比较叠层、控阻、回流、串扰、差分对、过孔、供电与去耦方案，检查纹波、温升和绝缘证据，或用 TDR、VNA 和示波器定位板级 SI/PI 问题。适用于人工评审和自动布线候选的工程复核。
 ---
 
 # PCB 布局布线评审
 
 先定位要解决的问题和判据。记录网络、器件引脚、层、区域、工作条件及数据来源。板厂成品叠层和工艺、器件资料、协议约束、项目规则各管什么就查什么。条件冲突时列出冲突，缺输入时保留未知项。不要用书中的示例值补成项目硬约束。
 
-按问题只读相关资料。页码均从对应 PDF 的第 1 页起算。
+按问题只读相关资料。物理页从对应文件的第 1 页起算。使用知识卡时先核对[知识版本](../../../route_agent/knowledge/manifest.json)，记录本次任务的 `release`。卡片仅供提示，适用条件、排除项与实板证据的处理见[证据要求](references/evidence-policy.md)。
 
 - 确定层对、介质、线宽和容差，比较换层及参考面覆盖，读[叠层和回流](references/stackup.md)。
 - 检查延时、反射、串扰、差分和过孔残桩，读[高速互连](references/signals.md)。
 - 排查电源窄颈、地弹、去耦摆放、阻抗峰，读[供电与去耦](references/pdn.md)。
+- 比较电压降、局部发热与测温结果，读[导电与温升](references/power-electrothermal.md)。
+- 区分稳态纹波和负载阶跃，读[降压变换器纹波](references/converter-ripple.md)。
+- 核对隔离边界的覆盖范围，读[绝缘复核](references/insulation.md)。本批绝缘卡保留人工复核。
 - 核对阻抗、损耗、时域噪声和测试夹具，读[测量](references/measurement.md)。
 - 需定位原图、核对版本、重建私有索引时读[资料范围](references/sources.md)。直接做设计评审无需原书。
 

@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "K7-20261230-B",
+  "role": "B",
+  "reviewer": "k2_pages_b",
+  "scope": "第九章物理 319–377 页及 15、16、318、378 页，共 63 页。320、321 页在 K1 已登记。新增 57 页，提取 13 页，查阅 44 页。",
+  "notes": [
+    "第 357 页应区分首次越限和偏差加深。前图两段激励已越限，第三段加深越限。原文并未断言必须三段。保留原有 33 项数值疑点，另列 5 项。",
+    "图 9-29 首峰标记为 51 mΩ。按图 9-28 节点 3 和表列数据，三个标称频点约为 54.10、52.44、52.59 mΩ。表中参数尚待微调。用独立模型检验方法，未将图表输入用于验收。",
+    "按电感电流与电容电压逐段推进，独立复核两段激励、等电荷脉冲、直流偏移和边沿取电。零初始储能下双模态连续激励的指定时刻压降为 55.781 mV。"
+  ],
+  "claims": {
+    "PI.PDN.EDGEBALANCE.001": {
+      "sha256": "ddac0885d7853d4a6fcf256c68783c413bc3cf141784a70b22fdc6e2cd244b1f",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.MULTIMODE.001": {
+      "sha256": "c06dcbad70d8539e489a3a1633ad80b802519120bceceb5a79546448ea4ba7e4",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.OFFSET.001": {
+      "sha256": "5adbd3c3d37a02f62f8fc8def08868ab7d494a11441642c5bcc053f02f897c52",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.PULSEWIDTH.001": {
+      "sha256": "4dbc2fd719da8debc22cdc76e206386419cc1960aaade310fecc29d273d987e3",
+      "decision": "advisory_only"
+    }
+  }
+}

@@ -23,6 +23,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+kicad = ["gymnasium>=1,<2"]   # PCBWorld imports its environment when the native driver starts.
 llm = ["anthropic>=0.111,<1", "openai>=2.31,<3"]
 native-views = ["cairosvg>=2.9,<3"]
 test = ["gymnasium>=1,<2", "ruff>=0.9,<1"]   # gymnasium: needed to import PCBWorld (KiCad engine tests)
@@ -42,7 +43,14 @@ routeagent-lceda = "route_agent.integrations.lceda.cli:main"
 include = ["route_agent*"]
 
 [tool.setuptools.package-data]
-route_agent = ["engines/allegro/skill/*.il"]
+route_agent = [
+    "engines/allegro/skill/*.il",
+    "knowledge/manifest.json",
+    "knowledge/cards/*.json",
+    "knowledge/schema/*.json",
+    "knowledge/reviews/*.json",
+    "knowledge/index/*.json",
+]
 
 [tool.ruff]
 line-length = 160

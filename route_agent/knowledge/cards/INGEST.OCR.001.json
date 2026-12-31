@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "id": "INGEST.OCR.001",
+  "version": 1,
+  "author": "K1-extraction",
+  "status": "candidate",
+  "domain": "ingestion",
+  "kind": "source_check",
+  "statement": "提取层给同类阻抗标出相互矛盾的单位时，隔离相关数值，核对原页图像与邻页，保留错误记录。",
+  "scope": {
+    "model": "unit_check",
+    "quantity": "targetImpedance",
+    "unit": "ohm",
+    "conditions": [
+      "按物理页、表格行列和原始版次定位。",
+      "分开记录提取的符号、页图读数和规范单位。"
+    ],
+    "exclusions": [
+      "未核实单位时禁止自动改值。",
+      "样例表中的数值不进入项目约束。"
+    ]
+  },
+  "variables": [],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§10.23, Table 10-19, rows 30–31 and following discussion",
+      "physicalPages": [
+        449,
+        450
+      ],
+      "printedPages": [
+        433,
+        434
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "sourceDigest",
+    "tableCell",
+    "originalPageImage",
+    "unitDimension",
+    "reviewHistory"
+  ],
+  "tags": [
+    "phase:ingest",
+    "risk:unit_conflict",
+    "operation:check_unit"
+  ],
+  "example": "原页两行单位均为 mΩ，保留文本层 mQ、mH 的冲突记录。",
+  "counterexample": "把疑似 mH 的提取结果直接当成阻抗或自动替换字符。",
+  "engineBinding": "source_ingestion",
+  "testIds": [
+    "test_ocr_unit_conflict"
+  ]
+}

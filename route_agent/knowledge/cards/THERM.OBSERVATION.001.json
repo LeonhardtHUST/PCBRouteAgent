@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "id": "THERM.OBSERVATION.001",
+  "version": 1,
+  "author": "K1-extraction",
+  "status": "candidate",
+  "domain": "thermal",
+  "kind": "measurement",
+  "statement": "用电阻变化推得的测段平均温度和单点温度，都不能单独证明整个区域的最高温度满足上限。",
+  "scope": {
+    "model": "conductor_temperature",
+    "quantity": "peakTemperature",
+    "unit": "K",
+    "conditions": [
+      "指定测段或区域、测量时刻、热边界和负载。",
+      "比较同一空间范围、同一工况下的温度。"
+    ],
+    "exclusions": [
+      "路径平均不能替代空间峰值。",
+      "所选测点可能偏离热点。"
+    ]
+  },
+  "variables": [],
+  "sourceRefs": [
+    {
+      "sourceId": "therm",
+      "workId": "therm",
+      "sha256": "26b04c67a2040386fa07b153108d3284e66575fa182600155768674c7f80e90d",
+      "section": "§4.7.4, Fig. 4.7",
+      "physicalPages": [
+        57
+      ],
+      "printedPages": [
+        36
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "therm"
+  ],
+  "expectedEvidence": [
+    "thermalBoundary",
+    "timeWindow",
+    "sourceRegion",
+    "spatialSupport:field_max"
+  ],
+  "tags": [
+    "task:thermal",
+    "task:electrothermal",
+    "role:supply",
+    "risk:hotspot",
+    "process:copper",
+    "phase:assess"
+  ],
+  "example": "对同一区域报告最高温度的位置，同时保留测段平均温度供校核。",
+  "counterexample": "用整段的平均温度验收局部铜颈峰值。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_thermal_support"
+  ]
+}

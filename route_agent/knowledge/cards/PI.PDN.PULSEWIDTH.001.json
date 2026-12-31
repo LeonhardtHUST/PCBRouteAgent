@@ -1,0 +1,136 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.PULSEWIDTH.001",
+  "version": 1,
+  "author": "K7-pdn9-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "derivation",
+  "statement": "从取电脉冲和芯片压降反推片上电容时，先核对脉宽相对供电回路固有周期的大小。总电荷相同的脉冲可能产生不同的最大压降。若外部已参与补流，直接用总电荷除以压降会误估电容。",
+  "scope": {
+    "model": "rectangular_pulse_lossless_lc",
+    "quantity": "transientVoltageDeviation",
+    "unit": "V",
+    "conditions": [
+      "理想定压源经无损电感供给节点，节点并接理想片上电容 C。激励前已稳态，增量电感电流为零。只考察幅值 I 为正、宽度 d 的单个矩形负载脉冲。",
+      "以接通时刻为时间零点。T 是该 LC 回路的固有周期，阻抗尺度 Z₀=T/(2πC)。压降取初始电压减去当前节点电压。连续时间内同时检查取电期间和撤销后的极值。"
+    ],
+    "exclusions": [
+      "极短脉冲的电荷近似还要求测量带宽足够，压降中无显著串联损耗或其他支路贡献。缺少这些证据时不能据此辨识真实芯片电容。",
+      "此模型无阻尼，脉冲后可持续振荡。多模态、阻尼、有限边沿和随电压改变的取电需要另算，不能照搬示例中的相消点。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "C",
+      "unit": "F",
+      "meaning": "片上理想储能电容"
+    },
+    {
+      "name": "I",
+      "unit": "A",
+      "meaning": "矩形脉冲的负载电流增量"
+    },
+    {
+      "name": "T",
+      "unit": "s",
+      "meaning": "无损回路的固有周期"
+    },
+    {
+      "name": "d",
+      "unit": "s",
+      "meaning": "外部负载脉冲的持续时间"
+    },
+    {
+      "name": "t",
+      "unit": "s",
+      "meaning": "从取电开始算起的时间"
+    },
+    {
+      "name": "Z₀",
+      "unit": "ohm",
+      "meaning": "无损 LC 的阻抗尺度"
+    },
+    {
+      "name": "drop",
+      "unit": "V",
+      "meaning": "当前芯片端电压相对初始值的下跌量"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§9.7，式9-11至9-13及外部补流机理。",
+      "physicalPages": [
+        330,
+        331
+      ],
+      "printedPages": [
+        314,
+        315
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§9.8，式9-14至9-16，理想 LC 的固有周期和阻抗尺度。",
+      "physicalPages": [
+        334,
+        335
+      ],
+      "printedPages": [
+        318,
+        319
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§9.10，式9-20至9-22，电荷估计的短脉冲条件。矩形脉冲解析对照为本卡另行推导。",
+      "physicalPages": [
+        338
+      ],
+      "printedPages": [
+        322
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "chipPort",
+    "currentPulse",
+    "pulseDuration",
+    "modePeriod",
+    "initialConditions",
+    "externalCurrent",
+    "withinPulseExtrema",
+    "postPulseExtrema"
+  ],
+  "tags": [
+    "task:load_step",
+    "operation:estimate_die_capacitance",
+    "phase:model",
+    "risk:finite_pulse_width"
+  ],
+  "example": "自制模型取 C=1 µF、T=1 µs。脉冲为 1 A、20 ns，总电荷 20 nC，最大压降约 19.987 mV，接近按电荷估计的 20 mV。",
+  "counterexample": "把相同电荷摊到 1 µs，电流为 20 mA。脉冲结束后没有余振，期间却出现约 3.183 mV 的压降。用 20 nC 除以该压降会把 1 µF 误算成约 6.283 µF。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_pdn_pulse_width_capacitance_bias"
+  ],
+  "derivation": {
+    "start": "电流阶跃接通后，电感电流不能突变，drop 起始为零，初始斜率为 I/C。",
+    "steps": [
+      "电流恒定期间，drop 的二阶时间导数等于 −(2π/T)²×drop，因此接通阶跃产生 I×Z₀×sin(2πt/T)。",
+      "当 t≥d，叠加大小相等、方向相反的延时阶跃，减去 I×Z₀×sin(2π(t−d)/T)。"
+    ],
+    "result": "撤销后的振幅为 2I×Z₀×|sin(πd/T)|。当 d 远小于 T 时，振幅接近 I×d/C。若 d 等于 T，撤销后振幅为零，期间最大压降仍为 I×Z₀。",
+    "errorKind": "approximation_without_bound"
+  }
+}

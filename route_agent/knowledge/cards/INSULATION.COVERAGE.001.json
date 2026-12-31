@@ -1,0 +1,110 @@
+{
+  "schemaVersion": 1,
+  "id": "INSULATION.COVERAGE.001",
+  "version": 1,
+  "author": "K1-extraction",
+  "status": "held",
+  "domain": "insulation",
+  "kind": "standard_scope",
+  "statement": "绝缘评审分别记录电气间隙、爬电距离和固体绝缘的覆盖范围。核对实际结构中的螺钉和浮动导电部件。",
+  "scope": {
+    "model": "insulation_boundary",
+    "quantity": "insulationCoverage",
+    "unit": "1",
+    "conditions": [
+      "先由负责人确认产品、适用标准及版次、环境、材料与电应力。",
+      "说明测量端点、可用几何和未覆盖部件。"
+    ],
+    "exclusions": [
+      "二维同层铜距只支持其覆盖范围内的检查，不能由此证明整机符合要求。",
+      "不提供合规阈值、试验替代或上电结论。"
+    ]
+  },
+  "variables": [],
+  "sourceRefs": [
+    {
+      "sourceId": "gb",
+      "workId": "gb",
+      "sha256": "6f784b185bb920daf3a88f74e176cad4d03b7f9a1af64d9f6885a8d91568d0e7",
+      "section": "§1",
+      "physicalPages": [
+        9
+      ],
+      "printedPages": [
+        1
+      ]
+    },
+    {
+      "sourceId": "gb",
+      "workId": "gb",
+      "sha256": "6f784b185bb920daf3a88f74e176cad4d03b7f9a1af64d9f6885a8d91568d0e7",
+      "section": "§§5.2, 5.3, 5.4",
+      "physicalPages": [
+        23,
+        25,
+        28
+      ],
+      "printedPages": [
+        15,
+        17,
+        20
+      ]
+    },
+    {
+      "sourceId": "gb",
+      "workId": "gb",
+      "sha256": "6f784b185bb920daf3a88f74e176cad4d03b7f9a1af64d9f6885a8d91568d0e7",
+      "section": "§§6.1–6.4",
+      "physicalPages": [
+        30,
+        32
+      ],
+      "printedPages": [
+        22,
+        24
+      ]
+    },
+    {
+      "sourceId": "gb",
+      "workId": "gb",
+      "sha256": "6f784b185bb920daf3a88f74e176cad4d03b7f9a1af64d9f6885a8d91568d0e7",
+      "section": "§6.8, Figs. 12–14",
+      "physicalPages": [
+        38,
+        41,
+        42
+      ],
+      "printedPages": [
+        30,
+        33,
+        34
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "gb"
+  ],
+  "expectedEvidence": [
+    "applicabilityReview",
+    "environment",
+    "materialGroup",
+    "electricalStress",
+    "clearance",
+    "creepage",
+    "solidInsulation",
+    "componentGeometry"
+  ],
+  "tags": [
+    "task:insulation_geometry",
+    "role:boundary",
+    "risk:isolation",
+    "operation:slot",
+    "phase:assess"
+  ],
+  "example": "记录三类证据、已覆盖结构和缺口，交给有权限的人员复核。",
+  "counterexample": "只量同层铜间距就把固体介质和端子也列为通过。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_insulation_scope"
+  ]
+}

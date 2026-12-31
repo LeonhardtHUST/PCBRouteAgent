@@ -12,6 +12,14 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="routeagent-lceda")
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("check-request", help="check envelope and files only").add_argument("request", type=Path)
+    study = actions.add_parser("study", help="evaluate frozen physics candidates offline without editor access",
+                               allow_abbrev=False)
+    study.add_argument("request", type=Path, help="PhysicsRequest v1 or a trusted set of named studies")
+    study.add_argument("--out", required=True, type=Path, help="new private directory for the decision and Connect jobs")
+    study.add_argument("--candidates", type=Path, help="named IR copies, defaulting to the unchanged baseline")
+    study.add_argument("--mutable-track", action="append", default=[], help="allow this coupon track width to vary")
+    study.add_argument("--require-domain", action="append", default=[], help="require hard checks for this domain")
+    study.add_argument("--max-calls", type=int, default=1, help="maximum number of physics solves (1–64)")
     run = actions.add_parser("workboard", help="route an isolated KiCad board without editor access")
     run.add_argument("board", type=Path)
     run.add_argument("--pro", required=True, type=Path)
@@ -34,6 +42,10 @@ def main(argv=None) -> int:
             req = load_request(args.request)
             req.verify_inputs()
             result = {"status": "checked", **req.identity()}
+        elif args.action == "study":
+            from .study_cli import run_study_cli
+
+            result = run_study_cli(args)
         elif args.action == "plan":
             from .planning import plan
 

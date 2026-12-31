@@ -1,0 +1,96 @@
+{
+  "schemaVersion": 1,
+  "id": "SI.PEEC.LOOP.001",
+  "version": 1,
+  "author": "K2-field-extraction",
+  "status": "candidate",
+  "domain": "si",
+  "kind": "model",
+  "statement": "用部分元等效电路（PEEC）比较走线回流时，把去程与回程都放进模型。按支路参考方向合成自感和互感引起的压降，再沿闭合路径求和。单段部分自感不能代表回路的感应电压。",
+  "scope": {
+    "model": "peec_inductive_loop",
+    "quantity": "transientVoltageDeviation",
+    "unit": "V",
+    "conditions": [
+      "核对导体分区、支路方向、互耦符号和闭合回流路径。只在传播时延可忽略、参数近似不随频率变化时采用瞬时耦合。",
+      "固定电流变化量和上升时间。两条平行支路以同向为正且电流等大反向时，回路电感等于两个部分自感之和减两倍互感。",
+      "自制对照只算感应电压分量。求端口总偏差还需核对损耗、电容网络、源和负载，比较加密分区前后的波形。"
+    ],
+    "exclusions": [
+      "支路改向时，电流、压降参考方向和对应互感符号要一起改变。已按回路方向定义的互感不能重复变号。",
+      "回流分流、时延显著或电流在截面上分布不均时，先重建相应模型，不套用双支路算式。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "deltaI",
+      "unit": "A",
+      "meaning": "线性上升段的回路电流增量"
+    },
+    {
+      "name": "riseTime",
+      "unit": "s",
+      "meaning": "该段持续时间"
+    },
+    {
+      "name": "Vloop",
+      "unit": "V",
+      "meaning": "沿回路电流方向求和的感应压降"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "ruehli",
+      "workId": "ruehli",
+      "sha256": "8fc3dbf4905770f5836669e9c5cc284bc98a164a81a20e47635ec8c3e97a3eb6",
+      "section": "§§II–V 图1–2、式(11–18)，导体分区、互耦感应电压与时延",
+      "physicalPages": [
+        2,
+        3
+      ],
+      "printedPages": [
+        217,
+        218
+      ]
+    },
+    {
+      "sourceId": "ruehli",
+      "workId": "ruehli",
+      "sha256": "8fc3dbf4905770f5836669e9c5cc284bc98a164a81a20e47635ec8c3e97a3eb6",
+      "section": "§§VI–VII 图3–6、表 I，等效网络、互感符号及负载变化",
+      "physicalPages": [
+        4,
+        5
+      ],
+      "printedPages": [
+        219,
+        220
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "ruehli"
+  ],
+  "expectedEvidence": [
+    "returnPath",
+    "branchOrientation",
+    "partialInductanceMatrix",
+    "delayAssumptions",
+    "currentWaveform",
+    "sourceAndLoad",
+    "partitionSensitivity",
+    "inducedVoltage"
+  ],
+  "tags": [
+    "task:si",
+    "operation:change_via",
+    "phase:model",
+    "risk:loop_inductance"
+  ],
+  "example": "自制双支路的部分自感各为 3 nH 和 2 nH，按同向参考取互感 1 nH。回路电流在 2 ns 增加 0.2 A，感应压降为 0.3 V。反转回程的参考方向后结果应保持不变。",
+  "counterexample": "忽略互感会得到 0.5 V。只反转电流方向却沿用旧的互感符号，还会把抵消算成叠加。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_peec_loop_orientation"
+  ]
+}

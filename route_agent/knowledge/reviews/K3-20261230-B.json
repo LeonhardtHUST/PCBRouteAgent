@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "K3-20261230-B",
+  "role": "B",
+  "reviewer": "k2_pages_b",
+  "scope": "先逐页核对 TI 23 页和 Smith 8 页，再审查卡片、提取台账与 K1。4 页仅作上下文，新增 27 页。",
+  "notes": [
+    "12 个提取页的版次和引用均吻合。两层地网局部贯通与参考面开槽应分开讨论。",
+    "两端参考同移时，对外部参考的 50 mV 漂移可能对应接收端本地 0 V。",
+    "电容补流缺口只在特定线性条件下减半。夹具补偿可能低估 ESR。谐振频率和谷底不能确定安装支路在其他频率的响应。",
+    "TI 未用脚与阻抗匹配建议需核实实际元件条件。Smith 第 6 页的量纲疑点保留。"
+  ],
+  "claims": {
+    "PI.PDN.CHARGE.001": {
+      "sha256": "84452020335a44d8c6a8301859b82e0e9ca641690aa72267f4c3daa2fd45559f",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.FIXTURE.001": {
+      "sha256": "ecec5990ec93aaea7b373367418db4c4ea0a8b12d13b0389d4e080a2a4b1f8ba",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.MOUNT.001": {
+      "sha256": "5e8b593490505611e8bb64ea3776d07f3656fdb1d21427a3e130ddde82bf5c80",
+      "decision": "advisory_only"
+    },
+    "SI.RETURN.GRID.001": {
+      "sha256": "05a232aad30637a988f96e84c3b554688a2c689027c0282179b761b5d69ce3b7",
+      "decision": "advisory_only"
+    },
+    "SI.RETURN.SHARED.001": {
+      "sha256": "95c7cd19fc2442a2414cd9edf225e6e4919c32d70416264e55b3ea71ab847fd9",
+      "decision": "advisory_only"
+    }
+  }
+}

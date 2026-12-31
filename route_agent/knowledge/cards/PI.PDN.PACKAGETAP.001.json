@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.PACKAGETAP.001",
+  "version": 1,
+  "author": "K6-pdn8-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "model",
+  "statement": "在封装中间节点接去耦电容前，先辨认芯片到接入点、接入点到板端的两段阻抗。仅有整段等效电感时，即使模型准确复现未接去耦时的响应，也不足以预测加入支路后的芯片端阻抗。",
+  "scope": {
+    "model": "intermediate_package_decoupling",
+    "quantity": "impedancePeak",
+    "unit": "ohm",
+    "conditions": [
+      "限定为同一小信号回路。芯片到接入点的阻抗为 Za，接入点向板侧看去的阻抗为 Zb，后者含板端负载。封装去耦支路 Zo 应含自身的安装寄生。",
+      "从接入点向外算 Zb 与 Zo 的并联值，再串入 Za，最后与片上储能支路 Zd 并联。未接去耦时仅将 Za 与 Zb 串联后与 Zd 并联。对比相同频带，并复查峰位。"
+    ],
+    "exclusions": [
+      "不凭封装总电感猜测分配比例。缺少分段模型时可做参数敏感性分析，不能据此判定某个实际位置合格。",
+      "共享参考切换、互耦或分布效应显著时，需要包含接入节点与回流路径的多端口数据。不得在已包含该支路的模型上重复添加。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Za",
+      "unit": "ohm",
+      "meaning": "芯片到封装去耦接入点的回路复阻抗"
+    },
+    {
+      "name": "Zb",
+      "unit": "ohm",
+      "meaning": "接入点经封装余段看向板端的复阻抗"
+    },
+    {
+      "name": "Zo",
+      "unit": "ohm",
+      "meaning": "封装去耦及其安装路径的复阻抗"
+    },
+    {
+      "name": "Zd",
+      "unit": "ohm",
+      "meaning": "片上储能支路的复阻抗"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§8.23，图8-56，采用封装去耦接入节点和芯片端观察方向。忽略图中用于求解直流工作点的高阻支路，两种电感分配与数值均为本卡自制。",
+      "physicalPages": [
+        313
+      ],
+      "printedPages": [
+        297
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "referencePath",
+    "packageTap",
+    "splitImpedances",
+    "boardLoad",
+    "mountedPackageCapacitor",
+    "dieBranch",
+    "openBranchBaseline",
+    "tapSensitivity"
+  ],
+  "tags": [
+    "task:impedance",
+    "phase:model",
+    "operation:decouple",
+    "risk:package_partition"
+  ],
+  "example": "自制封装只有 1 nH 串联电感，板端接 10 mΩ。芯片侧占总电感 20% 或 80%，片上支路均为 10 mΩ 与 100 nF 串联。封装去耦支路开路时，两种分配的响应相同。",
+  "counterexample": "在两段之间并接 10 mΩ、0.2 nH、1 µF 串联支路，角频率从 10⁷ 扫至 2×10⁸ rad/s。两种分配的芯片端最大样本约为 202 和 576 mΩ。仅按总电感合并将漏掉这一差异。两档角频率步长为 10⁵ 和 10⁴ rad/s。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_package_tap_needs_split_impedance"
+  ]
+}

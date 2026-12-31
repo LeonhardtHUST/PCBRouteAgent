@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "id": "K1-20261229-C",
+  "role": "C",
+  "reviewer": "claim_review_c",
+  "scope": "逐卡反查 30 张不同的 PDF 原页及 RF 记录第 32–49 行。",
+  "notes": [
+    "目标阻抗单位依据页图核对，文本层 mQ 和 mH 均需隔离。第 5 章式 5-9 排除在公式规则之外。",
+    "RF16 与 RF21 的幅值差 0.000601 小于网格复数差 0.00103，只能标为未分辨。",
+    "绝缘缺产品适用性、海拔、材料、污染、槽宽判据和试验覆盖，保留人工复核。",
+    "稳态模型内，2 A 峰峰值、1 μs 和 10 μF 得 25 mV 峰峰值。补充 PDN 安装回路的动态检索标签。"
+  ],
+  "claims": {
+    "INGEST.OCR.001": {
+      "sha256": "384a54b3c9f2cda1f38f680f32fa883be17515de86d0894707efe0156f1dd4c5",
+      "decision": "advisory_only"
+    },
+    "INSULATION.COVERAGE.001": {
+      "sha256": "d908c116b1ac479c6ad2d6fd069a047caa12f237d85c81a1158b43c213b5f759",
+      "decision": "hold"
+    },
+    "NUM.COMPARISON.001": {
+      "sha256": "2e909f81388473a926e93f90c6bbed85970b9d3e6e077399082d7ea89bb2b353",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.BAND.001": {
+      "sha256": "44393389201244b105db6df67f929087b1fc189e6be407aa076ced80906ecf25",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.PATH.001": {
+      "sha256": "8ac9898aab56f6036fed3b62bf66dd28864b598002b01d67c31a0d0cd5a254f1",
+      "decision": "advisory_only"
+    },
+    "POWER.RIPPLE.BUCK.001": {
+      "sha256": "683c50919351448f23bc134b05c6290ee7e90951436c3198335c7610d944e904",
+      "decision": "advisory_only"
+    },
+    "SI.RETURN.REFERENCE.001": {
+      "sha256": "68f04460795646f25cd83d88cf0911757037d55d0f9fe3075b26e9b828067342",
+      "decision": "advisory_only"
+    },
+    "THERM.OBSERVATION.001": {
+      "sha256": "82713a030158df242729f07cacc3135b149ed69e56cca78fef23ca52f01cdb5a",
+      "decision": "advisory_only"
+    }
+  }
+}

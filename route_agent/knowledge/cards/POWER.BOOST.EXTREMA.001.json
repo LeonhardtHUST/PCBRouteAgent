@@ -1,0 +1,155 @@
+{
+  "schemaVersion": 1,
+  "id": "POWER.BOOST.EXTREMA.001",
+  "version": 1,
+  "author": "K8-power-extraction",
+  "status": "candidate",
+  "domain": "power",
+  "kind": "derivation",
+  "statement": "连续导通的升压级也可能在开关关断段内出现输出电容电流过零。保留电感电流斜坡，在过零点和开关时刻都检查电容电压。仅按开关导通时的放电量估算，可能漏掉一段压降。",
+  "scope": {
+    "model": "boost_ccm_capacitor_charge",
+    "quantity": "capacitiveRippleVpp",
+    "unit": "V",
+    "conditions": [
+      "理想升压级周期稳态。0 < D < 1，Ceff 和 Ts 均为正。输出纹波相对直流电压足够小，负载电流近似恒定。电感电流分段线性，峰峰值的一半 a 满足 0 < a < I。",
+      "开关导通时电容电流为 −Io。关断时二极管导通，电容电流为电感电流减 Io。规定电流流入电容为正，先核对周期净电荷为零。",
+      "保留关断段电感电流的变化，独立推算峰值时刻。求对地最高电压时，将相对波形的最大值减去其整周期时间平均值，再加上实测或给定的直流电压。"
+    ],
+    "exclusions": [
+      "Vpp 只给理想电容的摆幅。电压波形可能不对称，不能总把 Vpp 的一半加到平均电压上求最大值。",
+      "不含 ESR、ESL、布线、电源环路、负载阶跃和换向尖峰。电感电流触零、输出电压波动明显或波形不再近似线性时，重算实际开关波形。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "D",
+      "unit": "1",
+      "meaning": "开关导通时间占周期的比例"
+    },
+    {
+      "name": "Ts",
+      "unit": "s",
+      "meaning": "开关周期"
+    },
+    {
+      "name": "I",
+      "unit": "A",
+      "meaning": "电感周期平均电流"
+    },
+    {
+      "name": "a",
+      "unit": "A",
+      "meaning": "电感电流峰峰值的一半"
+    },
+    {
+      "name": "Io",
+      "unit": "A",
+      "meaning": "负载电流"
+    },
+    {
+      "name": "Ceff",
+      "unit": "F",
+      "meaning": "工况下的有效输出电容"
+    },
+    {
+      "name": "x",
+      "unit": "1",
+      "meaning": "自开关关断起算的时间除以整个关断段时长"
+    },
+    {
+      "name": "Vpp",
+      "unit": "V",
+      "meaning": "不含寄生项的电容电压峰峰值"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§2.2，式2.25至2.27，电容电压积分与周期净电荷。",
+      "physicalPages": [
+        40
+      ],
+      "printedPages": [
+        24
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§2.3，图2.13至2.14、式2.28，两段的电流路径。",
+      "physicalPages": [
+        41
+      ],
+      "printedPages": [
+        25
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§2.3，式2.36至2.41，平均输入、输出电流与电感电流斜率。",
+      "physicalPages": [
+        43,
+        44
+      ],
+      "printedPages": [
+        27,
+        28
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§2.3，图2.18至2.19、式2.42至2.47。以两段恒定电容电流估算作对照，段内过零修正为本卡推导。",
+      "physicalPages": [
+        45
+      ],
+      "printedPages": [
+        29
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "power"
+  ],
+  "expectedEvidence": [
+    "steadyState",
+    "switchingPeriod",
+    "dutyCycle",
+    "inductorCurrentExtrema",
+    "loadCurrent",
+    "effectiveCapacitance",
+    "chargeClosure",
+    "zeroCrossings",
+    "cycleMeanVoltage",
+    "parasiticDrops"
+  ],
+  "tags": [
+    "task:power_ripple",
+    "phase:model",
+    "operation:estimate_boost_ripple",
+    "risk:missed_extremum"
+  ],
+  "example": "合成波形取 I=1 A、D=0.2、Ts=10 μs、Ceff=100 μF、平均输出 5 V。Io=0.8 A。若 a=0.1 A，关断段电容电流始终为正，Vpp 为 16 mV。",
+  "counterexample": "只把 a 改为 0.6 A，电感谷值仍有 0.4 A，但电容电流在 x=2/3 处过零。Vpp 约 21.333 mV，最高电压约 5.006933 V。只算导通段得 16 mV，把模型摆幅平分则误算成 5.010667 V。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_boost_capacitor_interior_peak"
+  ],
+  "derivation": {
+    "start": "两段电荷平衡给出 Io = (1−D)I。导通段电压下降 Io D Ts / Ceff，关断段开始时电压最低。",
+    "steps": [
+      "关断段电容电流从 DI + a 降到 DI − a。若 a ≤ DI，峰值在关断段末。",
+      "若 a > DI，电流在 x = (DI + a)/(2a) 处过零，此后电压下降。负电流三角形底为 (1−D)Ts(a−DI)/(2a)，高的绝对值为 a−DI。",
+      "把该三角形面积除以 Ceff，所得额外压降与导通段压降相加。"
+    ],
+    "result": "Vpp = [Io D Ts + (1−D)Ts × max(a−DI, 0)²/(4a)] / Ceff。",
+    "errorKind": "approximation_without_bound"
+  }
+}

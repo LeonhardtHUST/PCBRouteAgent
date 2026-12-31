@@ -1,0 +1,125 @@
+{
+  "schemaVersion": 1,
+  "id": "SI.CAVITY.BALANCE.001",
+  "version": 1,
+  "author": "K5-pdn7-extraction",
+  "status": "candidate",
+  "domain": "si",
+  "kind": "comparative_method",
+  "statement": "差分对换参考面时，同时检查两条线的回流电流和它们到受扰端口的传输阻抗。电流等大反向时，只要两条耦合路径不对称，平面间仍可出现电压。只算完全对称的结构容易漏掉这类串扰。",
+  "scope": {
+    "model": "cavity_transfer_balance",
+    "quantity": "impedancePeak",
+    "unit": "ohm",
+    "conditions": [
+      "选定一对参考平面与受扰端口，明确正负端。保持其他端接不变，在同一线性模型内分别从两个换层位置向平面间注入电流，求受扰端的复电压与注入电流之比。",
+      "对各频点按相同方向记录回流相量 Ip 和 In。令 Id = (Ip − In)/2，计算 V = Zp Ip + Zn In。在相同的非零差模激励下比较 |V/Id| 的采样最大值。",
+      "分别扰动驱动平衡和几何对称性，再检查二者共同作用。固定参考面、相位基准、负载和频点。改变几何或观察位置后，重算两条路径，防止某个测点漏掉模态。"
+    ],
+    "exclusions": [
+      "Id 接近零时比值不稳定，改看受扰电压和实际共模激励。仅有阻抗幅值或总回流电流不足以确定相消程度。",
+      "比值是本卡定义的受扰端传输阻抗。它不能单独确定模式转换损耗，也不能证明整板串扰或辐射合格。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Ip",
+      "unit": "A",
+      "meaning": "正线换层处注入平面间的电流相量"
+    },
+    {
+      "name": "In",
+      "unit": "A",
+      "meaning": "负线换层处按同一方向定义的电流相量"
+    },
+    {
+      "name": "Id",
+      "unit": "A",
+      "meaning": "两个注入电流之差的一半"
+    },
+    {
+      "name": "Zp",
+      "unit": "ohm",
+      "meaning": "正线注入点到受扰端的复传输阻抗"
+    },
+    {
+      "name": "Zn",
+      "unit": "ohm",
+      "meaning": "负线注入点到受扰端的复传输阻抗"
+    },
+    {
+      "name": "V",
+      "unit": "V",
+      "meaning": "受扰端平面间电压相量"
+    },
+    {
+      "name": "Zpeak",
+      "unit": "ohm",
+      "meaning": "给定激励下各采样点 |V/Id| 的最大值"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§7.1，换参考面引起的平面间激励与其他过孔拾取的噪声。",
+      "physicalPages": [
+        215
+      ],
+      "printedPages": [
+        null
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§7.4，差分回流抵消、共模激励和结构不对称。两路径的线性叠加为本卡的自制对照。",
+      "physicalPages": [
+        226
+      ],
+      "printedPages": [
+        210
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§7.15 图7-27后，观察位置对模态可见程度的影响。",
+      "physicalPages": [
+        249
+      ],
+      "printedPages": [
+        233
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "planePair",
+    "victimPort",
+    "currentOrientation",
+    "terminations",
+    "complexTransfers",
+    "differentialAndCommonDrive",
+    "asymmetryCases",
+    "sampledPeak"
+  ],
+  "tags": [
+    "task:si",
+    "operation:change_via",
+    "phase:model",
+    "risk:mode_conversion",
+    "risk:cavity_coupling"
+  ],
+  "example": "自制模型取 25 MHz 和 50 MHz 两点，Zp 和 Zn 均依次为 j0.2 Ω 和 j0.4 Ω。注入电流为 +10 mA 与 −10 mA 时，受扰电压为零。只把电流改为 +10.5 mA 与 −9.5 mA，|V/Id| 的采样最大值为 40 mΩ。",
+  "counterexample": "恢复等大反向的电流。只将 Zn 两点各减小 10%，即使总注入电流为零，受扰端的电压幅值仍可达到 0.4 mV，对应 40 mΩ。两种不对称同时存在时，结果为 78 mΩ。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_cavity_transfer_imbalance"
+  ]
+}

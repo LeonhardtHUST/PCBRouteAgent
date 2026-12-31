@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "K4-20261230-B",
+  "role": "B",
+  "reviewer": "k2_pages_b",
+  "scope": "核对中文全本第 93–128 页及第 13、92、129 页的上下文。36 页新增记录中提取 9 页，查阅 26 页，1 页仅有书目。",
+  "notes": [
+    "第 117–118 页宽厚比口径不一。隔离文中的比例值，不设宽厚比阈值。方数卡只比较理想整边激励下的几何缩放，局部激励和边缘场仍需单独求解。",
+    "按不同于特性阻抗的 50 Ω 参考阻抗独立核对短接线。跨过理想极点后输入电抗变号。",
+    "第 113–115 页线规、面积比，第 119 页单位和第 125–126 页反射量的疑点另列。"
+  ],
+  "claims": {
+    "NUM.PDN.DELAY.001": {
+      "sha256": "951a2a85e8e83dca96e8d1641e43eea6c05075f4ad300c07d4c71f38ce1e3035",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.SHEET.001": {
+      "sha256": "33512309e83174fde48be385a461e22e20b885b05180bf1dc2962e0e9b60bae7",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.SHORT.001": {
+      "sha256": "cdc9bbbe7319338b280c7c3ea956fc9cfa95d95331ebdca4a7c58d69c7bc31a9",
+      "decision": "advisory_only"
+    }
+  }
+}

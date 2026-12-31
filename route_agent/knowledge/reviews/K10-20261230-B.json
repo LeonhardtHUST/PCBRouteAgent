@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "K10-20261230-B",
+  "role": "B",
+  "reviewer": "k2_pages_b",
+  "scope": "第 5 章物理 149–176 共 28 页，提取 18 页，查阅 10 页。另核 9、51–53、148、177 共 6 页。149–153 在 K8 仅为上下文。修订后另核两张卡及新增反例。",
+  "notes": [
+    "第 149 页的单向限制位于第 5 章导言。第 155 页电路应参照图 5.1。第 166 页近似式没有给定可接受误差范围，给定参数仍可直接计算误差。保留四处疑点。",
+    "二分法解二极管电荷得正根 3.375 V、续流占比 0.8。独立复算升压临界负载在扫参两端为 20.898 和 22.756 Ω，中间降至 13.5 Ω。",
+    "按过零面积复算降压纹波为 22.5、15.3125 mV。初版概括需精确化。修订后核对总导通占比 8/19 和 18/19 时均为 144000/6859 mV，低于占比 2/3 时的 640/27 mV。"
+  ],
+  "claims": {
+    "POWER.DCM.BOOST.001": {
+      "sha256": "6f91d59a91ef48499cb5970a4db14093da32109d3a347fd5ee5838d63c4d2a8f",
+      "decision": "advisory_only"
+    },
+    "POWER.DCM.BOUNDARY.001": {
+      "sha256": "d27b5134e5bd626e30c9042e586dab65cb33d2b5b2eda7ab172529f95f42a14b",
+      "decision": "advisory_only"
+    },
+    "POWER.DCM.IDLE.001": {
+      "sha256": "cfdabc3763a95b925db697f3deca5b2c78b3db6fe24a52832c8d5adea323478c",
+      "decision": "advisory_only"
+    },
+    "POWER.DCM.RIPPLE.001": {
+      "sha256": "3233d0c2b5dd18b3df2c10e509b392a51a6a98565160d08cd6131bb8d873f096",
+      "decision": "advisory_only"
+    }
+  }
+}

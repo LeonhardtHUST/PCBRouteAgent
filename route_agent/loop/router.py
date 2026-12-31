@@ -30,6 +30,19 @@ class Decision:
     hints: dict = field(default_factory=dict)
 
 
+def route_study(event: str, calls: Budget, refinements: Budget, *, has_next: bool) -> Decision:
+    """Only an explicitly scheduled higher fidelity may consume another solve."""
+    if event == "done":
+        return Decision("done", event)
+    if event == "replanRequired":
+        return Decision("replan", event)
+    if event in ("refine_mesh", "escalate_model", "uncertain_comparison") and has_next:
+        if calls.remaining_calls <= calls.reserve_calls or refinements.remaining_calls <= refinements.reserve_calls:
+            return Decision("stop", "refinement_budget_exhausted")
+        return Decision("retry", event)
+    return Decision("stop", event)
+
+
 @dataclass
 class StallTracker:
     """Counts consecutive no-progress failures per (edge, stage/corridor)."""

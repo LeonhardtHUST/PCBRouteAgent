@@ -1,0 +1,96 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.PINARRAY.001",
+  "version": 1,
+  "author": "K9-pdn10-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "comparative_method",
+  "statement": "比较多根供电针与回流针的排列时，逐针保留电流方向和互感。平行支路的数量相同，交错分配与按行分组也可能分别落在简单并联估计的两侧。",
+  "scope": {
+    "model": "symmetric_supply_return_pin_array",
+    "quantity": "transientVoltageDeviation",
+    "unit": "V",
+    "conditions": [
+      "只求供回针段的感应压降。四根相同的平行针占据正方形四角，均以从板到芯片为正。两根供电、两根回流。每组在两端分别等电位，端部连线无额外阻抗，初始电流为零。",
+      "在线性集总模型中，部分电感矩阵取对称正定，四根针自感相同，相邻两针互感相同，对角两针互感相同。输入电流在 tr 内线性增加 dI。对角供电或同一行供电时，由对称性各组内均分电流。",
+      "逐行将矩阵各项与对应针的有符号电流斜率相乘，累加得到该针的 Vpin，核对同组压降相同。供电针的压降减回流针的压降得到 Vloop。基准保留每对相邻供回针的互感，只忽略两对间的耦合。"
+    ],
+    "exclusions": [
+      "端接不对称、针长不等或回流可经过其他铜时，先求各针实际分流。不同几何要重新求耦合矩阵，不能套用固定的排列系数。",
+      "示例忽略电阻、传播和电容。Vloop 仅指这一段，不能单独给出芯片端总压降或保证某种针序在实板最优。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "dI",
+      "unit": "A",
+      "meaning": "两根供电针合计增加的电流"
+    },
+    {
+      "name": "tr",
+      "unit": "s",
+      "meaning": "线性斜坡全长"
+    },
+    {
+      "name": "Vpin",
+      "unit": "V",
+      "meaning": "某一针沿统一参考方向的感应压降"
+    },
+    {
+      "name": "Vloop",
+      "unit": "V",
+      "meaning": "板端供电电压与芯片端供电电压之差，均相对各自回流点"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§10.2，供回路径靠近及多路径并联的设计条件。",
+      "physicalPages": [
+        384
+      ],
+      "printedPages": [
+        368
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§10.6，图10-4及下文，交错阵列、按组聚集阵列和归一化电感。四针矩阵及电流斜坡均为自制对照。",
+      "physicalPages": [
+        393
+      ],
+      "printedPages": [
+        377
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "pinGeometry",
+    "supplyAndReturnAssignment",
+    "endpointConnectivity",
+    "mutualInductanceMatrix",
+    "currentSharing",
+    "rampDuration",
+    "loopDrop"
+  ],
+  "tags": [
+    "task:load_step",
+    "phase:model",
+    "operation:assign_pins",
+    "risk:mutual_coupling"
+  ],
+  "example": "自制矩阵的部分自感为 140 pH，相邻互感为 50 pH，对角互感为 20 pH。dI 为 1 A，tr 为 2 ns。若两对相邻供回针独立并联，Vloop 为 45 mV。保留全部互感、让两根供电针位于对角时，Vloop 降至 30 mV。",
+  "counterexample": "保持矩阵和总电流斜坡不变，把同一行的两根针都接供电，另一行接回流。相邻供回针仍可组成两对，Vloop 却升至 60 mV。按两对独立并联估算会低估 15 mV。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_pdn_pin_array_assignment"
+  ]
+}

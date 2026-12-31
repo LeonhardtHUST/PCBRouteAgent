@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "K6-20261230-C",
+  "role": "C",
+  "reviewer": "k2_claims_c",
+  "scope": "反查中文全本第 254、255、257、262、274、277、289、297、301、313 页及第 253、256、263、273、290、296、298、300、312、314 页，共 20 页。",
+  "notes": [
+    "平均接入电容相同，最大均衡压降为 52.632 和 100 mV。两组平均转移电荷并不相等。",
+    "以单位电流注入两个节点，独立解导纳方程。角频率步长分别取 100000 和 10000 rad/s。理想短接与 80 mΩ 端接对应的芯片端最大样本为 505.000 和 139.101 mΩ。",
+    "电容接入封装中间节点前，两种分段均为 505 mΩ。接入后分别约 202.47 和 575.71 mΩ。图 8-56 下的文字有歧义，按图核对串并联。",
+    "一颗到八颗时低频峰降低，高频峰从约 349.58 升至 555.20 mΩ。若沿用原峰频点，仅得约 254.23 mΩ，会排错顺序。"
+  ],
+  "claims": {
+    "PI.PDN.ACTIVITY.001": {
+      "sha256": "e664807ca580e9463d9ba4f0ac9921c82d31fc2e4a7ad419028bf532699c6c14",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.DIEPORT.001": {
+      "sha256": "8ea3080d54f3a3aac91ae6f45875474365544e8fda6f8d0e78748c1af285f62a",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.PACKAGETAP.001": {
+      "sha256": "04f9cbce6481a9d9f098baa722d833cff38eb24a9bd2d4cad71b47ead745a7f7",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.SPLIT.001": {
+      "sha256": "0a3f9c212ae40c619ba1dbcc433a09aff3cffda248a3632dd991f2abd43aa15d",
+      "decision": "advisory_only"
+    }
+  }
+}

@@ -1,0 +1,139 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.MULTIMODE.001",
+  "version": 1,
+  "author": "K7-pdn9-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "comparative_method",
+  "statement": "多个阻抗峰相距较远时，按实际顺序连续施加不同频率的负载脉冲，保留前一段结束时的储能。即使每一段单独试验都合格，且任意频率的阻抗幅值都低于目标，连续运行仍可能使芯片电压越限。",
+  "scope": {
+    "model": "sequential_resonant_bursts",
+    "quantity": "transientVoltageDeviation",
+    "unit": "V",
+    "conditions": [
+      "固定芯片供电与回流端口、初始状态和电流上下界。对照各段单独启动和不重置状态的连续激励，同时保存衔接相位和每一段结束后的余振。",
+      "自制反例把两个并联 RLC 单元串联。每个单元的阻抗是 R/[1+jQ(x−1/x)]，x 为频率与该单元谐振频率之比，直流取极限零。",
+      "以两个谐振频率的几何平均值分段。在每段内，在对数频轴上较近单元的幅值不超过 R，较远单元的上界在分界点取到。用三角不等式约束全频阻抗。",
+      "对每个单元，设 b=√(1−1/(4Q²))、u=2πt/T，t 是每次电流跳变后的时长。累加各次 dI×R×exp(−u/(2Q))×sin(bu)/(Qb) 得到压降。把正弦换成 exp(jbu)，对同一单元的各项先相加再取模。两次跳变之间各单元的模只会衰减，故取所有跳变后两单元模之和的最大值作上界。"
+    ],
+    "exclusions": [
+      "反例采用线性时不变网络和理想电流阶跃。真实供电网络应保留边沿时长、偏置、非线性和工况变化，另查负载能否产生该序列。",
+      "连续激励的一个越限样本即可否定达标，未观察到越限不能证明已覆盖所有时序。全频上界只适用于自制网络。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "R",
+      "unit": "ohm",
+      "meaning": "两个单元各自的并联电阻"
+    },
+    {
+      "name": "Q",
+      "unit": "1",
+      "meaning": "两个单元相同的品质因数"
+    },
+    {
+      "name": "x",
+      "unit": "1",
+      "meaning": "相对于当前单元谐振频率的频率比"
+    },
+    {
+      "name": "T",
+      "unit": "s",
+      "meaning": "当前单元的无阻尼固有周期"
+    },
+    {
+      "name": "dI",
+      "unit": "A",
+      "meaning": "一次电流阶跃的有符号变化量，增加负载为正"
+    },
+    {
+      "name": "drop",
+      "unit": "V",
+      "meaning": "初始端口电压减去瞬时电压"
+    },
+    {
+      "name": "t",
+      "unit": "s",
+      "meaning": "从某次跳变起算的时间，取非负值"
+    },
+    {
+      "name": "b",
+      "unit": "1",
+      "meaning": "有阻尼角频率与无阻尼角频率之比，Q 大于 1/2"
+    },
+    {
+      "name": "u",
+      "unit": "1",
+      "meaning": "按固有周期折算的相位"
+    },
+    {
+      "name": "j",
+      "unit": "1",
+      "meaning": "虚数单位，j²=−1"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§9.1，频域与时域换算所需的线性、时不变前提。",
+      "physicalPages": [
+        319
+      ],
+      "printedPages": [
+        null
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§9.15，图9-28，多峰网络与同一端口激励。此处另构造两单元模型，未复用原图电路或参数。",
+      "physicalPages": [
+        353
+      ],
+      "printedPages": [
+        337
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§9.16，特定时序引发多峰叠加的可能性。全频上界与试验序列均为本卡自制。",
+      "physicalPages": [
+        359
+      ],
+      "printedPages": [
+        343
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "portAndBias",
+    "modalImpedances",
+    "frequencyBound",
+    "currentHistory",
+    "transitionTiming",
+    "isolatedEnvelopes",
+    "continuousExtrema"
+  ],
+  "tags": [
+    "task:load_step",
+    "phase:model",
+    "operation:compare_bursts",
+    "risk:mode_overlap"
+  ],
+  "example": "自制两单元分别谐振于 1 MHz 和 32 MHz，R 均为 47 mΩ，Q 均为 8。全频阻抗幅值小于 48.072 mΩ。两段电流均在 0 和 1 A 间切换，从高电平开始，占空比 50%，各持续对应频率的 12 个周期。单独施加时，压降绝对值的上界都低于 39 mV。",
+  "counterexample": "从零储能的小信号状态开始，先慢后快，在 12 µs 直接切换。到 12.2578125 µs，慢段余振和快段响应分别贡献约 24.288 和 31.493 mV，合计约 55.781 mV。电流始终不超过 1 A，仍突破 50 mV 预算。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_pdn_two_modes_continuous_history"
+  ]
+}

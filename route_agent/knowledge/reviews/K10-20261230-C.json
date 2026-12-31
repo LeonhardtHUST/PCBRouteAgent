@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "K10-20261230-C",
+  "role": "C",
+  "reviewer": "k2_claims_c",
+  "scope": "独立反查物理 149–167 共 19 页，包含全部 18 个引用页和第 167 页汇总表。初版和修订版分别通过四项测试。",
+  "notes": [
+    "未采用两份初版字节。BOUNDARY 的旧摘要 1f3b7ed8b743d9ed0d54717963b240feb906e9981195905bd6c1f15ac4e24073 定位不准，RIPPLE 的旧摘要 987862c461609ce4abcb4cb2d2d2c73867742bdc736501643abe7ddf1024e81f 的绝对表述有反例。已逐一核准修订版。",
+    "遍查临界三角脉冲。16 Ω 负载仅在约 0.190983 至 0.5 的开区间断续。按电荷求续流，负零流区间必须拒绝。升压近似在另一组输入中即使给出正续流时长也有电荷残差。",
+    "以每周期 64000 个时间片独立积分。保持峰值、周期、电容固定，摆幅正比于 S(1−S/2)²，导数在 2/3 变号。两种不同占比可以得到相同摆幅。"
+  ],
+  "claims": {
+    "POWER.DCM.BOOST.001": {
+      "sha256": "6f91d59a91ef48499cb5970a4db14093da32109d3a347fd5ee5838d63c4d2a8f",
+      "decision": "advisory_only"
+    },
+    "POWER.DCM.BOUNDARY.001": {
+      "sha256": "d27b5134e5bd626e30c9042e586dab65cb33d2b5b2eda7ab172529f95f42a14b",
+      "decision": "advisory_only"
+    },
+    "POWER.DCM.IDLE.001": {
+      "sha256": "cfdabc3763a95b925db697f3deca5b2c78b3db6fe24a52832c8d5adea323478c",
+      "decision": "advisory_only"
+    },
+    "POWER.DCM.RIPPLE.001": {
+      "sha256": "3233d0c2b5dd18b3df2c10e509b392a51a6a98565160d08cd6131bb8d873f096",
+      "decision": "advisory_only"
+    }
+  }
+}

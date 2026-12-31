@@ -1,0 +1,147 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.RAMPSHAPE.001",
+  "version": 1,
+  "author": "K9-pdn10-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "derivation",
+  "statement": "用阶跃电流评估供电压降时，除了记录上升时间，还要保留边沿内各段的斜率。即使电流增量、全程时长和 10% 至 90% 上升时间都相同，不同斜率分布也可能改变压降是否越限。",
+  "scope": {
+    "model": "piecewise_linear_current_rise",
+    "quantity": "transientVoltageDeviation",
+    "unit": "V",
+    "conditions": [
+      "理想恒压源经无损电感向负载节点供电，该节点对回流端并联理想电容，激励前稳态。仅考虑一个模态。负载电流从初值连续分段线性上升，最后保持新值。压降取初始电压减去当前节点电压。",
+      "用 T 归一化时间。各段从 a 到 b，斜率为 k×dI/T，k 非负。各段连续相接，所有 k×(b−a) 相加为 1。检查上升段和结束后的极值。自制对照的上升全程恰为 T。"
+    ],
+    "exclusions": [
+      "斜坡持续时间恰等于固有周期时出现的相消依赖无损单模态及具体斜率。该例不能为一般波形指定滤除谐振的上升时间门限。",
+      "多模态、有损或存在负载反馈时，用相应时域模型复算。采样未覆盖完整上升及后续响应时，不能用所见最低点证明合格。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "T",
+      "unit": "s",
+      "meaning": "无阻尼 LC 固有周期"
+    },
+    {
+      "name": "Z0",
+      "unit": "ohm",
+      "meaning": "该模态的阻抗尺度，等于电感与电容之比的平方根"
+    },
+    {
+      "name": "dI",
+      "unit": "A",
+      "meaning": "负载电流总增量"
+    },
+    {
+      "name": "u",
+      "unit": "1",
+      "meaning": "从边沿开始计时的时长除以 T"
+    },
+    {
+      "name": "a",
+      "unit": "1",
+      "meaning": "一段起点时间除以 T"
+    },
+    {
+      "name": "b",
+      "unit": "1",
+      "meaning": "一段终点时间除以 T"
+    },
+    {
+      "name": "k",
+      "unit": "1",
+      "meaning": "该段斜率与 dI/T 之比"
+    },
+    {
+      "name": "drop",
+      "unit": "V",
+      "meaning": "节点相对激励前的压降"
+    },
+    {
+      "name": "v",
+      "unit": "1",
+      "meaning": "积分中单次微小阶跃的时刻除以 T"
+    },
+    {
+      "name": "w",
+      "unit": "1",
+      "meaning": "分段终点 b 与当前时刻 u 中的较小值"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§10.2，式10-1至10-2，LC 模态的固有频率和阻抗尺度。",
+      "physicalPages": [
+        380
+      ],
+      "printedPages": [
+        364
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§10.11，分段线性波形和电流上升率。",
+      "physicalPages": [
+        407
+      ],
+      "printedPages": [
+        391
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§10.14，图10-24，边沿变缓与供电响应。以下单模态推导和两组等上升时间的波形为独立构造。",
+      "physicalPages": [
+        423
+      ],
+      "printedPages": [
+        407
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "supplyPort",
+    "initialConditions",
+    "currentHistory",
+    "riseTimeDefinition",
+    "slopeSegments",
+    "modePeriod",
+    "withinEdgeExtrema",
+    "residualRinging"
+  ],
+  "tags": [
+    "task:load_step",
+    "phase:model",
+    "operation:compare_current_edges",
+    "risk:nonuniform_slew"
+  ],
+  "example": "自制模型取 T=100 ns，Z0=100 mΩ，dI=1 A，压降上限为 40 mV。匀速上升 100 ns 时，10% 至 90% 历时 80 ns。最大压降约 31.831 mV，斜坡结束后不再振荡。",
+  "counterexample": "以 0、10、50、90、100 ns 为分界，四段的 k 依次为 1、1.5、0.5、1。10% 和 90% 时刻都不变。50 ns 时压降已达约 46.227 mV，超过上限。结束时压降约为 −28.791 mV，仍有余振。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_pdn_equal_rise_different_shape"
+  ],
+  "derivation": {
+    "start": "单个电流增量立即接通后，压降按正弦响应，振幅为该增量乘 Z0，周期为 T。将连续斜坡拆成微小阶跃后相加。",
+    "steps": [
+      "当 u≤a 时该段尚无贡献。令 w=min(u,b)，当 u>a 时对归一化时刻 v 从 a 到 w 积分，微元为 k×dI×Z0×sin(2π(u−v)) dv。",
+      "该段贡献为 k×dI×Z0×[cos(2π(u−w))−cos(2π(u−a))]/(2π)。各段求和得到 drop。"
+    ],
+    "result": "若全程只有一段且 a=0、b=1、k=1，上升期间最大压降为 dI×Z0/π，之后为零。改变中段斜率时，各段余振未必相消。",
+    "errorKind": "approximation_without_bound"
+  }
+}

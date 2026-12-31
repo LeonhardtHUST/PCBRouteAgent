@@ -1,0 +1,135 @@
+{
+  "schemaVersion": 1,
+  "batch": "K1-20261229",
+  "advisories": [
+    "INGEST.OCR.001",
+    "NUM.COMPARISON.001",
+    "PI.PDN.BAND.001",
+    "PI.PDN.PATH.001",
+    "POWER.RIPPLE.BUCK.001",
+    "SI.RETURN.REFERENCE.001",
+    "THERM.OBSERVATION.001"
+  ],
+  "reviews": [
+    "K1-20261229-B",
+    "K1-20261229-C"
+  ],
+  "additionalBatches": [
+    {
+      "batch": "K2-20261230",
+      "advisories": [
+        "NUM.ECFDTD.SAMPLING.001",
+        "NUM.FDTD.WINDOW.001",
+        "NUM.VECTORFIT.PHASE.001",
+        "SI.PEEC.LOOP.001"
+      ],
+      "reviews": [
+        "K2-20261230-B",
+        "K2-20261230-C"
+      ]
+    },
+    {
+      "batch": "K3-20261230",
+      "advisories": [
+        "PI.PDN.CHARGE.001",
+        "PI.PDN.FIXTURE.001",
+        "PI.PDN.MOUNT.001",
+        "SI.RETURN.GRID.001",
+        "SI.RETURN.SHARED.001"
+      ],
+      "reviews": [
+        "K3-20261230-B",
+        "K3-20261230-C"
+      ]
+    },
+    {
+      "batch": "K4-20261230",
+      "advisories": [
+        "NUM.PDN.DELAY.001",
+        "PI.PDN.SHEET.001",
+        "PI.PDN.SHORT.001"
+      ],
+      "reviews": [
+        "K4-20261230-B",
+        "K4-20261230-C"
+      ]
+    },
+    {
+      "batch": "K5-20261230",
+      "advisories": [
+        "PI.CAVITY.PARALLEL.001",
+        "SI.CAVITY.BALANCE.001",
+        "SI.CAVITY.RING.001"
+      ],
+      "reviews": [
+        "K5-20261230-B",
+        "K5-20261230-C"
+      ]
+    },
+    {
+      "batch": "K6-20261230",
+      "advisories": [
+        "PI.PDN.ACTIVITY.001",
+        "PI.PDN.DIEPORT.001",
+        "PI.PDN.PACKAGETAP.001",
+        "PI.PDN.SPLIT.001"
+      ],
+      "reviews": [
+        "K6-20261230-B",
+        "K6-20261230-C"
+      ]
+    },
+    {
+      "batch": "K7-20261230",
+      "advisories": [
+        "PI.PDN.EDGEBALANCE.001",
+        "PI.PDN.MULTIMODE.001",
+        "PI.PDN.OFFSET.001",
+        "PI.PDN.PULSEWIDTH.001"
+      ],
+      "reviews": [
+        "K7-20261230-B",
+        "K7-20261230-C"
+      ]
+    },
+    {
+      "batch": "K8-20261230",
+      "advisories": [
+        "POWER.BOOST.COPPER.001",
+        "POWER.BOOST.EXTREMA.001",
+        "POWER.BUCK.VALLEY.001",
+        "POWER.SWITCH.RMS.001"
+      ],
+      "reviews": [
+        "K8-20261230-B",
+        "K8-20261230-C"
+      ]
+    },
+    {
+      "batch": "K9-20261230",
+      "advisories": [
+        "PI.PDN.DIERESISTANCE.001",
+        "PI.PDN.PINARRAY.001",
+        "PI.PDN.RAMPSHAPE.001",
+        "PI.PDN.SENSESKEW.001"
+      ],
+      "reviews": [
+        "K9-20261230-B",
+        "K9-20261230-C"
+      ]
+    },
+    {
+      "batch": "K10-20261230",
+      "advisories": [
+        "POWER.DCM.BOOST.001",
+        "POWER.DCM.BOUNDARY.001",
+        "POWER.DCM.IDLE.001",
+        "POWER.DCM.RIPPLE.001"
+      ],
+      "reviews": [
+        "K10-20261230-B",
+        "K10-20261230-C"
+      ]
+    }
+  ]
+}
