@@ -27,7 +27,7 @@ class FabEvidenceTest(unittest.TestCase):
         self.receipt_path = self.root / "receipt.json"
         self.fixture()
 
-    def fixture(self, provider="jlc-cn", profile="FR4", attribute="trace_width_and_trace_space_min", row="JLC-CN-007", selection=None):
+    def fixture(self, provider="jlc-cn-2026-12-30", profile="FR4", attribute="trace_width_and_trace_space_min", row="JLC-CN-007", selection=None):
         # Synthetic consumer-contract samples, not transcriptions of vendor rules or observations.
         self.q = dict(schema="FabProfileQuery@1", providerId=provider, profileId=profile,
                       attribute=attribute, orderSelection={"layers": 2, "finished_copper_oz": 1} if selection is None else selection)
@@ -62,7 +62,7 @@ class FabEvidenceTest(unittest.TestCase):
 
     def test_two_providers_and_unregistered_customer_profile(self):
         for provider, profile, attr, row, selection in (
-            ("jlc-cn", "FR4", "trace_width_and_trace_space_min", "JLC-CN-007", {"layers": 2, "finished_copper_oz": 1}),
+            ("jlc-cn-2026-12-30", "FR4", "trace_width_and_trace_space_min", "JLC-CN-007", {"layers": 2, "finished_copper_oz": 1}),
             ("euro-demo", "rigid-drill-demo", "end_to_tool_allowance", "EC-PTH", {"hole": "PTH", "basis": "finished", "viaReduction": "none"}),
             ("fab-C", "qa.2", "custom_option", "REC-13", {"选项": 1}),  # Unsupported key alphabet: HOLD, no guessing
             ("fab-C", "qa.2", "custom_option", "REC-13", {"finish": "夹芯型热电分离"}),
@@ -79,6 +79,11 @@ class FabEvidenceTest(unittest.TestCase):
                 self.assertEqual((details["orderEvidence"], details["nativeDrc"], details["camReview"], details["boardGeometry"]),
                                  ("NOT_VERIFIED", "NOT_RUN", "NOT_RUN", "NOT_CHECKED"))
                 self.assertNotIn("orderSelection", details)  # Never inject free-form selector values into agent prompts.
+
+    def test_legacy_pins_cannot_select_a_dated_snapshot(self):
+        self.fixture(provider="jlc-cn")
+        self.assertEqual(self.run_cli()["recordId"], "JLC-CN-007")
+        self.hold(provider="jlc-cn-2026-12-30")
 
     def test_wrong_identity_and_stale_query_receipt_or_catalog(self):
         for key, v in (("catalog", "a"*64), ("receipt", "f"*64), ("query", "0"*64), ("catalog", "bad"),
