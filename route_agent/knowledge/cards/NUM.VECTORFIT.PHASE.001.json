@@ -1,0 +1,128 @@
+{
+  "schemaVersion": 1,
+  "id": "NUM.VECTORFIT.PHASE.001",
+  "version": 1,
+  "author": "K2-field-extraction",
+  "status": "candidate",
+  "domain": "numerics",
+  "kind": "comparative_method",
+  "statement": "用矢量拟合模型检查单端口阻抗峰时，保留原复数扫频数据。除峰值和峰位，还要比相位与复数残差。若本应无源的端口在某频点出现超出不确定度的负实部，暂停用该模型作无源等效。",
+  "scope": {
+    "model": "vector_fitting_one_port",
+    "quantity": "impedancePeak",
+    "unit": "ohm",
+    "conditions": [
+      "限线性时不变的单端口驱动点阻抗，电流以流入正端为正。论文讨论导纳的相位和无源性，此处检查的是阻抗。",
+      "多峰响应可用覆盖频带的共轭极点对起步。由缩放函数零点重定位极点，再对原响应拟合留数，保留阶数、权重和极点处理记录。",
+      "在原频点和峰旁独立补测或复算的频点比较复数残差，注明频率单位、拟合范围和相位参考。"
+    ],
+    "exclusions": [
+      "极点稳定或采样点上实部均非负，都不足以证明全频无源。单端口判据不适用于传输阻抗或逐项判定多端口网络。",
+      "训练点的平均误差不限制带外误差，也不能排除漏峰。幅值接近零时优先看复数残差。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Zsample",
+      "unit": "ohm",
+      "meaning": "原始单端口复阻抗"
+    },
+    {
+      "name": "Zfit",
+      "unit": "ohm",
+      "meaning": "同频点的拟合阻抗"
+    },
+    {
+      "name": "residual",
+      "unit": "ohm",
+      "meaning": "拟合阻抗减原始阻抗的复数差"
+    },
+    {
+      "name": "u",
+      "unit": "1",
+      "meaning": "合成样例中的角频率与正的参考角频率之比"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "vectorfit",
+      "workId": "vectorfit",
+      "sha256": "c65cb96a7834260beed82654cc57076d1a0c766657dce173ea1dc68abe57cdbf",
+      "section": "§§2–3 式(2–10)，极点重定位、留数拟合和初值",
+      "physicalPages": [
+        1,
+        2
+      ],
+      "printedPages": [
+        1052,
+        1053
+      ]
+    },
+    {
+      "sourceId": "vectorfit",
+      "workId": "vectorfit",
+      "sha256": "c65cb96a7834260beed82654cc57076d1a0c766657dce173ea1dc68abe57cdbf",
+      "section": "§§4.4–4.7 图4–7，降阶、频带、噪声和初值",
+      "physicalPages": [
+        4
+      ],
+      "printedPages": [
+        1055
+      ]
+    },
+    {
+      "sourceId": "vectorfit",
+      "workId": "vectorfit",
+      "sha256": "c65cb96a7834260beed82654cc57076d1a0c766657dce173ea1dc68abe57cdbf",
+      "section": "§7.2 图11–12及§8 精度讨论中的导纳相位与无源性",
+      "physicalPages": [
+        6,
+        7
+      ],
+      "printedPages": [
+        1057,
+        1058
+      ]
+    },
+    {
+      "sourceId": "vectorfit",
+      "workId": "vectorfit",
+      "sha256": "c65cb96a7834260beed82654cc57076d1a0c766657dce173ea1dc68abe57cdbf",
+      "section": "文后作者答复，极点稳定化、采样密度与权重",
+      "physicalPages": [
+        9,
+        10
+      ],
+      "printedPages": [
+        1060,
+        1061
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "vectorfit"
+  ],
+  "expectedEvidence": [
+    "portConvention",
+    "complexSamples",
+    "fitBand",
+    "fitOrder",
+    "sampleWeights",
+    "polesAndResidues",
+    "complexResiduals",
+    "independentSweep",
+    "passivityCheck"
+  ],
+  "tags": [
+    "task:si",
+    "phase:model",
+    "operation:vector_fit",
+    "risk:non_passive_fit"
+  ],
+  "example": "以 2 Ω 电阻为基准，自制稳定模型 Zfit = 2(j u − 1)/(j u + 1) Ω，j 为虚数单位。u 为 0.5 时幅值仍为 2 Ω，实部却为 −1.2 Ω。",
+  "counterexample": "只验收幅值和极点位置，让与电阻同幅却能向外送出平均功率的模型进入时域分析。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_vectorfit_phase_passivity"
+  ]
+}

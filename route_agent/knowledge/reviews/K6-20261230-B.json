@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "K6-20261230-B",
+  "role": "B",
+  "reviewer": "k2_pages_b",
+  "scope": "核对中文全本第 251–318 页及第 14、15、319 页，共 71 页。第 251–252 页在 K1 已登记。新增 66 页，提取 10 页，查阅 56 页。",
+  "notes": [
+    "撤销第 280 页疑点。固定压降和电流变化量时，等效电感与响应时长成正比，原文与式 8-46 相符。保留其余 45 项，新增第 275、311 页两项待核。",
+    "第 271 页图 8-13 是中心观测口，单口与多口的比较在第 272 页。第 254 页电荷守恒不要求电容储能守恒。第 313 页按图 8-56 核对接入点拓扑。",
+    "独立核对电荷分配和三组复阻抗的节点方程。板端短接只作仿真边界，频域结果只表示有限采样，未校准真实芯片。"
+  ],
+  "claims": {
+    "PI.PDN.ACTIVITY.001": {
+      "sha256": "e664807ca580e9463d9ba4f0ac9921c82d31fc2e4a7ad419028bf532699c6c14",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.DIEPORT.001": {
+      "sha256": "8ea3080d54f3a3aac91ae6f45875474365544e8fda6f8d0e78748c1af285f62a",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.PACKAGETAP.001": {
+      "sha256": "04f9cbce6481a9d9f098baa722d833cff38eb24a9bd2d4cad71b47ead745a7f7",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.SPLIT.001": {
+      "sha256": "0a3f9c212ae40c619ba1dbcc433a09aff3cffda248a3632dd991f2abd43aa15d",
+      "decision": "advisory_only"
+    }
+  }
+}

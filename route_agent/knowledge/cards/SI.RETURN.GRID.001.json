@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "id": "SI.RETURN.GRID.001",
+  "version": 1,
+  "author": "K3-pi-extraction",
+  "status": "candidate",
+  "domain": "si",
+  "kind": "comparative_method",
+  "statement": "核对两层板的地网时，先找出信号下方那段地铜，再看电流能否从负载侧进入、从源侧离开。同一端的多个接地孔可能只接通一个支路，孔数和覆盖面积都无法单独说明这段铜能提供就近回流。",
+  "scope": {
+    "model": "two_layer_return_grid",
+    "quantity": "returnPathCoverage",
+    "unit": "1",
+    "conditions": [
+      "限定同一网络、同一允许连接的地电位域。标明信号段、源端地、负载地以及要检查的局部范围。",
+      "从实际铺铜、焊盘、孔壁和走线还原连接图。仅在确有电接触处连边，保留上下层和接触位置。检查沿该段是否存在贯通两端的路径。",
+      "记录单端支路、断点和范围外绕行路径。把尚未核实的接触单列为未知。"
+    ],
+    "exclusions": [
+      "只能初筛导电路径。连通图不能给出高频电流分配、回路电感或辐射水平。",
+      "单端连接的地铜可能仍有屏蔽或电容耦合作用。不依此建议跨隔离域连铜。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "throughPath",
+      "unit": "1",
+      "meaning": "自制样例中该段地网有无贯通路径，1 为有，0 为确认没有。未知不赋值。"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "ti",
+      "workId": "ti",
+      "sha256": "317f4cb67ff85ae16c769592cabc0128e69f1eaff6a98747ef77be217564e6d2",
+      "section": "§2.1.4，信号返回源端的局部路径",
+      "physicalPages": [
+        9
+      ],
+      "printedPages": [
+        5
+      ]
+    },
+    {
+      "sourceId": "ti",
+      "workId": "ti",
+      "sha256": "317f4cb67ff85ae16c769592cabc0128e69f1eaff6a98747ef77be217564e6d2",
+      "section": "§2.2.3 图7–8，两层地铜的连接图和末端支路",
+      "physicalPages": [
+        12,
+        13
+      ],
+      "printedPages": [
+        8,
+        9
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "ti"
+  ],
+  "expectedEvidence": [
+    "returnEndpoints",
+    "localWindow",
+    "copperIslands",
+    "viaContacts",
+    "throughPath",
+    "unresolvedContacts",
+    "detours"
+  ],
+  "tags": [
+    "task:si",
+    "phase:geometry",
+    "operation:inspect_ground_grid",
+    "risk:dead_end_copper"
+  ],
+  "example": "自制连接图中，两层地网在待查段两端各有一处可靠接触，接收端到源端的路径经过这段地铜。",
+  "counterexample": "把远端孔移到近端后，孔数不变。全板仍可经远处导体回流，但待查段变成单端支路。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_return_grid_contacts"
+  ]
+}

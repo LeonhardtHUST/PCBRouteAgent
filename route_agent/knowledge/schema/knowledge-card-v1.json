@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KnowledgeCard v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion", "version", "id", "author", "status", "domain", "kind", "statement",
+    "scope", "variables", "sourceRefs", "evidenceGroups", "expectedEvidence", "tags",
+    "example", "counterexample", "engineBinding", "testIds"
+  ],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "version": {"type": "integer", "minimum": 1},
+    "id": {"type": "string", "pattern": "^[A-Z]+(\\.[A-Z]+)+\\.[0-9]{3}$"},
+    "author": {"$ref": "#/$defs/text"},
+    "status": {"enum": ["candidate", "held", "retired"]},
+    "domain": {"enum": ["si", "pi", "thermal", "power", "insulation", "numerics", "ingestion"]},
+    "kind": {"enum": ["model", "comparative_method", "measurement", "standard_scope", "derivation", "source_check"]},
+    "statement": {"$ref": "#/$defs/text"},
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model", "quantity", "unit", "conditions", "exclusions"],
+      "properties": {
+        "model": {"$ref": "#/$defs/text"},
+        "quantity": {"$ref": "#/$defs/text"},
+        "unit": {"$ref": "#/$defs/unit"},
+        "conditions": {"$ref": "#/$defs/texts"},
+        "exclusions": {"$ref": "#/$defs/texts"}
+      },
+      "oneOf": [
+        {"properties": {"quantity": {"enum": ["targetImpedance", "impedancePeak", "criticalLoadResistance"]}, "unit": {"const": "ohm"}}},
+        {"properties": {"quantity": {"enum": ["transientVoltageDeviation", "capacitiveRippleVpp", "dcOutputVoltage"]}, "unit": {"const": "V"}}},
+        {"properties": {"quantity": {"enum": ["inductorValleyCurrent", "switchRmsCurrent"]}, "unit": {"const": "A"}}},
+        {"properties": {"quantity": {"const": "switchingEnergy"}, "unit": {"const": "J"}}},
+        {"properties": {"quantity": {"const": "peakTemperature"}, "unit": {"const": "K"}}},
+        {"properties": {"quantity": {"enum": ["Scd21Magnitude", "insulationCoverage", "returnPathCoverage", "zeroCurrentFraction"]}, "unit": {"const": "1"}}}
+      ]
+    },
+    "variables": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "unit", "meaning"],
+        "properties": {
+          "name": {"$ref": "#/$defs/text"},
+          "unit": {"$ref": "#/$defs/unit"},
+          "meaning": {"$ref": "#/$defs/text"}
+        }
+      }
+    },
+    "sourceRefs": {"type": "array", "items": {"$ref": "#/$defs/source"}, "minItems": 1, "maxItems": 12, "uniqueItems": true},
+    "evidenceGroups": {"$ref": "#/$defs/texts"},
+    "expectedEvidence": {"$ref": "#/$defs/texts"},
+    "tags": {"$ref": "#/$defs/texts", "items": {"pattern": "^(task|role|risk|process|operation|phase):[a-z0-9_]+$"}},
+    "example": {"$ref": "#/$defs/text"},
+    "counterexample": {"$ref": "#/$defs/text"},
+    "engineBinding": {"enum": ["source_ingestion", "candidate_study"]},
+    "testIds": {"$ref": "#/$defs/texts", "items": {"pattern": "^test_[a-z0-9_]+$"}},
+    "derivation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "steps", "result", "errorKind"],
+      "properties": {
+        "start": {"$ref": "#/$defs/text"},
+        "steps": {"$ref": "#/$defs/texts"},
+        "result": {"$ref": "#/$defs/text"},
+        "errorKind": {"const": "approximation_without_bound"}
+      }
+    }
+  },
+  "if": {"properties": {"kind": {"const": "derivation"}}},
+  "then": {"required": ["derivation"], "properties": {"variables": {"minItems": 1}}},
+  "else": {"not": {"required": ["derivation"]}},
+  "$defs": {
+    "text": {"type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S"},
+    "texts": {"type": "array", "items": {"$ref": "#/$defs/text"}, "minItems": 1, "maxItems": 24, "uniqueItems": true},
+    "unit": {"enum": ["ohm", "A", "V", "s", "F", "H", "K", "C", "J", "1"]},
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceId", "workId", "sha256", "section"],
+      "properties": {
+        "sourceId": {"$ref": "#/$defs/text"},
+        "workId": {"$ref": "#/$defs/text"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "section": {"$ref": "#/$defs/text"},
+        "lines": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2},
+        "physicalPages": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "maxItems": 24, "uniqueItems": true},
+        "printedPages": {"type": "array", "items": {"type": ["integer", "null"], "minimum": 1}, "minItems": 1, "maxItems": 24}
+      },
+      "oneOf": [
+        {"required": ["lines"], "not": {"anyOf": [{"required": ["physicalPages"]}, {"required": ["printedPages"]}]}},
+        {"required": ["physicalPages", "printedPages"]}
+      ]
+    }
+  }
+}

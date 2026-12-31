@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.PATH.001",
+  "version": 1,
+  "author": "K1-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "model",
+  "statement": "改去耦电容时，把安装回路、平面、封装与负载一起建模，检查组合后的阻抗峰。",
+  "scope": {
+    "model": "pdn",
+    "quantity": "impedancePeak",
+    "unit": "ohm",
+    "conditions": [
+      "明确负载观察端口、频带和回流路径。",
+      "保留每段电感的来源和模型边界。"
+    ],
+    "exclusions": [
+      "单个器件的自谐振点不能代表组合网络。",
+      "第 5 章式 5-9 的符号约定待核对，不据此生成计算规则。"
+    ]
+  },
+  "variables": [],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§4.1",
+      "physicalPages": [
+        92
+      ],
+      "printedPages": [
+        null
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§5.4, Fig. 5-5 only",
+      "physicalPages": [
+        133
+      ],
+      "printedPages": [
+        117
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§8.1, Fig. 8-1",
+      "physicalPages": [
+        251,
+        252
+      ],
+      "printedPages": [
+        null,
+        236
+      ]
+    },
+    {
+      "sourceId": "smith",
+      "workId": "smith",
+      "sha256": "1c7126f68606a2a4e70d758d79e571884a1512fc95d4d2777fb7730b979cb40c",
+      "section": "§V.B–C",
+      "physicalPages": [
+        6,
+        7
+      ],
+      "printedPages": [
+        289,
+        290
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn",
+    "smith"
+  ],
+  "expectedEvidence": [
+    "loadPort",
+    "frequencyBand",
+    "mountedLoop",
+    "packageAndBoard",
+    "combinedImpedance"
+  ],
+  "tags": [
+    "task:dc_ir",
+    "role:supply",
+    "operation:decouple",
+    "operation:change_via",
+    "process:stackup",
+    "phase:model"
+  ],
+  "example": "固定测点和工况，比较改动前后所有相关分支合成的阻抗。",
+  "counterexample": "两种容值各自阻抗很低，并联后在两处自谐振之间仍可能出现高峰。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_pdn_path"
+  ]
+}

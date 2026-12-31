@@ -1,0 +1,115 @@
+{
+  "schemaVersion": 1,
+  "id": "NUM.PDN.DELAY.001",
+  "version": 1,
+  "author": "K4-pdn4-extraction",
+  "status": "candidate",
+  "domain": "numerics",
+  "kind": "comparative_method",
+  "statement": "把短路互连简化成常量电感前，在同一端口比较分布模型和集总模型的阻抗。单程延迟占周期的比例随频率上升，低频拟合可能漏掉接近四分之一波长的阻抗峰。",
+  "scope": {
+    "model": "shorted_uniform_line",
+    "quantity": "impedancePeak",
+    "unit": "ohm",
+    "conditions": [
+      "只比较单模、均匀、无损且无色散的线段。远端在规定参考面理想短路，特性阻抗为正实数。两模型共用相同的线段端点和频点。",
+      "以单程延迟 τ 除以周期 T，令 θ = 2π τ/T。低频集总模型取总电感 Z₀τ，对应输入感抗 Z₀θ。",
+      "按 exp(+jωt) 约定，理想短路反射返回近端时为 −exp(−2jθ)，对应输入阻抗 jZ₀ tan θ。逐点比较复阻抗，记录采样最大幅值与频点。"
+    ],
+    "exclusions": [
+      "四分之一波长及其奇数倍在该理想模型中有极点，不能以有限网格的最大值宣称获得连续频带上界。靠近极点须核对损耗、端接与采样密度。",
+      "导体内部电流重新分布也会改变电感。线段不均匀、强耦合或有额外模态时需重建模型。局部互连的有效频段不能外推至整块平面。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Z0",
+      "unit": "ohm",
+      "meaning": "线段的特性阻抗"
+    },
+    {
+      "name": "tau",
+      "unit": "s",
+      "meaning": "沿线单程传播延迟"
+    },
+    {
+      "name": "period",
+      "unit": "s",
+      "meaning": "该频点的周期 T"
+    },
+    {
+      "name": "theta",
+      "unit": "1",
+      "meaning": "单程电长度，以弧度计"
+    },
+    {
+      "name": "Zpeak",
+      "unit": "ohm",
+      "meaning": "每个模型在同一组有限采样点上的最大输入阻抗幅值"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§4.8至4.9，场解选择及导体内部电流分布对电感的影响。",
+      "physicalPages": [
+        108
+      ],
+      "printedPages": [
+        92
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§4.14 式4-57至4-58，由特性阻抗和延迟求均匀线总回路电感。",
+      "physicalPages": [
+        119
+      ],
+      "printedPages": [
+        103
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§4.16 图4-24、式4-74至4-75及末段，远端短路、复反射换算及传播限制。正切式为本卡的理想线对照。",
+      "physicalPages": [
+        125,
+        126
+      ],
+      "printedPages": [
+        109,
+        110
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "shortPlane",
+    "oneWayDelay",
+    "characteristicImpedance",
+    "frequencySamples",
+    "complexImpedances",
+    "peakLocations",
+    "lossAssumptions"
+  ],
+  "tags": [
+    "task:impedance",
+    "phase:model",
+    "operation:check_delay",
+    "risk:distributed_resonance"
+  ],
+  "example": "自制短路线取 Z₀ = 1 Ω、单程延迟 1 ns。10 MHz 时，集总模型和分布模型的阻抗幅值分别约为 62.83 mΩ 与 62.91 mΩ。",
+  "counterexample": "加入 125 MHz、240 MHz 后，两个模型的采样最大值都出现在 240 MHz，分别约为 1.508 Ω 与 15.895 Ω。低频的接近程度无法代表靠近 250 MHz 极点时的偏差。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_short_line_electrical_length"
+  ]
+}

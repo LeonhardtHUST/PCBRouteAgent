@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "K8-20261230-C",
+  "role": "C",
+  "reviewer": "k2_claims_c",
+  "scope": "从四张卡反查第 35–45、51–53、61–64、66–67、69、71–75、77、150–152 页。直接引用 19 页，另查 11 页上下文。",
+  "notes": [
+    "固定绕组电阻与阻性负载下，4 V 输出有两组电流根，5 V 合并，5.01 V 无实根。铜损分别为 0.04 和 0.64 W。有限纹波下要改用电流均方值。",
+    "升压例 12 万步积分得到 21.333333 mV 峰峰值，电压范围 4.985600 至 5.006933 V。更改半纹波只是合成波形比较。另用连续 LC 状态计算得到 21.361848 mV，分段线性近似存在偏差。",
+    "双段假设谷值为负时，单向续流已提前过零。给定 0.4 A 恒流负载，另解三段模型为 24/7 V、续流 4 µs、零流 1 µs。",
+    "周期导通耗能为 0.48 和 0.52 µJ。按周期平均电流平方算仅得 15 mW，低于实际积分。固定通态电阻模型不含开关损耗。"
+  ],
+  "claims": {
+    "POWER.BOOST.COPPER.001": {
+      "sha256": "a13013b0d9ebbac4d263ac7896ff0f0637188a43becdf20e89735a1dfc7de97c",
+      "decision": "advisory_only"
+    },
+    "POWER.BOOST.EXTREMA.001": {
+      "sha256": "30e501ee5715cf9bdca2f2d53653c2b390d0d0ff96f9aa3720255d3efe67fddb",
+      "decision": "advisory_only"
+    },
+    "POWER.BUCK.VALLEY.001": {
+      "sha256": "149de62e74abaaf2c5a29e9e564b1c096dc152b197f6b0b4552e6bdfb8aea30c",
+      "decision": "advisory_only"
+    },
+    "POWER.SWITCH.RMS.001": {
+      "sha256": "a5138a6bc8028d181f5566b0313e277b6cc4a8c268d976a1471370c9fc7211eb",
+      "decision": "advisory_only"
+    }
+  }
+}

@@ -1,0 +1,155 @@
+{
+  "schemaVersion": 1,
+  "id": "POWER.DCM.BOOST.001",
+  "version": 1,
+  "author": "K10-dcm-extraction",
+  "status": "candidate",
+  "domain": "power",
+  "kind": "comparative_method",
+  "statement": "核对升压级断续导通的输出电压时，只把二极管送出的电荷计入输出。用正根、续流时长和电荷平衡复核变比。低占空比下，即使确实处于断续导通，线性近似也可能误报降压。",
+  "scope": {
+    "model": "boost_dcm_diode_charge",
+    "quantity": "dcOutputVoltage",
+    "unit": "V",
+    "conditions": [
+      "理想升压级，固定开关周期，单向二极管，正输入，有限正电阻负载，输出电压纹波很小，电感电流分段线性。0 < D < 1，L 和 Ts 为正，负载参数 K = 2L/(R Ts) 满足 0 < K < D(1−D)²。",
+      "开关导通时电感电流从零升至 Ipk = Vin D Ts/L。只有接下来的二极管续流段给输出送电，第三段电感电流为零。若 M = Vout/Vin，则由伏秒平衡得到 D2 = D/(M−1)。",
+      "用 Vout/R = Ipk D2/2 复核正根 M = (1 + √(1 + 4D²/K))/2。要求 M > 1 且 0 < D2 < 1−D。比较近似时也检查这两项和电荷残差。"
+    ],
+    "exclusions": [
+      "线性近似 1/2 + D/√K 忽略了根号内的常数 1。即使代入后满足时长要求，仍需与完整正根比较误差。本卡只将它作为偏差对照。",
+      "不外推到空载、连续导通、跳脉冲或强制双向整流。器件压降、绕组损耗、磁饱和、限流及控制环会改变实际输出和导通时长。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "D",
+      "unit": "1",
+      "meaning": "主开关导通比例"
+    },
+    {
+      "name": "D2",
+      "unit": "1",
+      "meaning": "二极管送电时间占整个周期的比例"
+    },
+    {
+      "name": "L",
+      "unit": "H",
+      "meaning": "电感量"
+    },
+    {
+      "name": "Ts",
+      "unit": "s",
+      "meaning": "开关周期"
+    },
+    {
+      "name": "Vin",
+      "unit": "V",
+      "meaning": "输入直流电压"
+    },
+    {
+      "name": "Vout",
+      "unit": "V",
+      "meaning": "输出电压的周期平均值"
+    },
+    {
+      "name": "R",
+      "unit": "ohm",
+      "meaning": "负载电阻"
+    },
+    {
+      "name": "K",
+      "unit": "1",
+      "meaning": "负载参数"
+    },
+    {
+      "name": "Ipk",
+      "unit": "A",
+      "meaning": "理想电感电流峰值"
+    },
+    {
+      "name": "M",
+      "unit": "1",
+      "meaning": "输出与输入直流电压之比"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§5.3，式5.30至5.33，升压级的断续区间。",
+      "physicalPages": [
+        160
+      ],
+      "printedPages": [
+        146
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§5.3，图5.15至5.17、式5.35至5.42，三段电流路径和输出节点。",
+      "physicalPages": [
+        162,
+        163
+      ],
+      "printedPages": [
+        148,
+        149
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§5.3，图5.18、式5.43至5.52，二极管脉冲面积与正根。",
+      "physicalPages": [
+        164,
+        165
+      ],
+      "printedPages": [
+        150,
+        151
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§5.3，式5.53至5.54，线性近似仅作失效对照，不用作预测输入。",
+      "physicalPages": [
+        166
+      ],
+      "printedPages": [
+        152
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "power"
+  ],
+  "expectedEvidence": [
+    "modeBoundary",
+    "dutyCycle",
+    "inputVoltage",
+    "loadResistance",
+    "diodeCurrentPulse",
+    "diodeConductionFraction",
+    "capacitorChargeResidual",
+    "approximationError"
+  ],
+  "tags": [
+    "task:power_conversion",
+    "phase:model",
+    "operation:check_diode_charge",
+    "risk:invalid_gain"
+  ],
+  "example": "合成升压级取 Vin=3 V、D=0.1、Ts=10 μs、L=10 μH、R=28.125 Ω。模型给出 Vout=3.375 V、D2=0.8。电感峰值为 0.3 A，二极管平均电流为 0.12 A。",
+  "counterexample": "同一工况用线性近似只得 2.625 V，反算续流时间为负。若把全周期电感平均电流 0.135 A 当成负载电流，又会多计 0.015 A。两种估算都应弃用。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_dcm_boost_diode_charge_and_gain"
+  ]
+}

@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.MOUNT.001",
+  "version": 1,
+  "author": "K3-pi-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "comparative_method",
+  "statement": "两种安装方案即使谐振频率和阻抗谷底相同，离开谐振点后也可能相差很大。比较电容替代或扇出改动时，核对安装回路和有效容值，另看目标带内感性一侧的复阻抗。",
+  "scope": {
+    "model": "mounted_series_rlc",
+    "quantity": "impedancePeak",
+    "unit": "ohm",
+    "conditions": [
+      "针对单个已安装的电容支路。两方案从对应的电源、地参考面观察，工况、采样频点和端口边界一致。",
+      "在首个串联谐振附近且常参数串联 RLC 足以描述的频段，谐振频率只约束总串联电感与有效电容的乘积，谷底由 ESR 决定。",
+      "核实焊盘、过孔和本体的寄生参数是否已包含在实测模型内。记录同一采样带内的最大阻抗幅值及其位置。"
+    ],
+    "exclusions": [
+      "已经包含的安装寄生不得再串入模型。不能从谐振点单独反推哪个结构贡献了多少电感。",
+      "出现额外模态、分布效应或参数显著随频率变化时应改用实际宽带数据。单支路结果不代表整板供电阻抗。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Ceff",
+      "unit": "F",
+      "meaning": "当前偏置和温度下的有效电容"
+    },
+    {
+      "name": "ESR",
+      "unit": "ohm",
+      "meaning": "电容支路的总串联电阻"
+    },
+    {
+      "name": "XL",
+      "unit": "ohm",
+      "meaning": "指定频点上总串联电感的感抗"
+    },
+    {
+      "name": "XC",
+      "unit": "ohm",
+      "meaning": "同频点上容抗的绝对值"
+    },
+    {
+      "name": "Zpeak",
+      "unit": "ohm",
+      "meaning": "所选频点中支路阻抗幅值的最大值"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "smith",
+      "workId": "smith",
+      "sha256": "1c7126f68606a2a4e70d758d79e571884a1512fc95d4d2777fb7730b979cb40c",
+      "section": "§IV.A、表 III、图6及图8–10，容值、安装结构与串联谐振。同频同谷对照为自制算例。",
+      "physicalPages": [
+        4,
+        5
+      ],
+      "printedPages": [
+        287,
+        288
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "smith"
+  ],
+  "expectedEvidence": [
+    "portPair",
+    "mountingGeometry",
+    "parasiticCoverage",
+    "effectiveCapacitance",
+    "frequencyBand",
+    "complexImpedance",
+    "sampledPeak"
+  ],
+  "tags": [
+    "task:impedance",
+    "operation:decouple",
+    "operation:change_via",
+    "risk:mounting_inductance"
+  ],
+  "example": "自制支路分别取 1 nH 配 4 nF 和 4 nH 配 1 nF，串联电阻均为 20 mΩ。在共同谐振频率的两倍处，净电抗分别为 0.75 Ω 和 3 Ω。",
+  "counterexample": "两条曲线在谐振点都降到 20 mΩ。只核对该点就判定可替换，会漏掉感性一侧的差异。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_mounted_equal_resonance"
+  ]
+}

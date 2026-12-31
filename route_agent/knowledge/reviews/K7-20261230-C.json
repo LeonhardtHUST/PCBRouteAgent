@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "K7-20261230-C",
+  "role": "C",
+  "reviewer": "k2_claims_c",
+  "scope": "反查物理 319、322–323、326–327、329–331、333–335、338–339、344–348、351–359 页。直接引用 13 页，另查上下文 14 页。",
+  "notes": [
+    "用周期内 5 万个中点复算，平均电流同为 2 mA。两边沿平衡时基波为零，二倍频仍有 3.0273 mA。交换电容后基波反号。",
+    "独立解两组并联 RLC 的自由响应。全频阻抗上界为 48.071786 mΩ，单段全时域上界分别为 38.585674 和 37.795169 mV。连续激励的样点压降为 55.781217 mV。推迟快段 2 µs 后全时域上界降至 47.953330 mV。",
+    "稳态正弦两种回路均为 60 mV 峰峰值，最低电压为 0.97 和 0.94 V。固定电荷时，脉冲期间和撤销后的极值都需检查。整周期脉冲可在撤销时回到零，期间仍有 3.183099 mV 压降。"
+  ],
+  "claims": {
+    "PI.PDN.EDGEBALANCE.001": {
+      "sha256": "ddac0885d7853d4a6fcf256c68783c413bc3cf141784a70b22fdc6e2cd244b1f",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.MULTIMODE.001": {
+      "sha256": "c06dcbad70d8539e489a3a1633ad80b802519120bceceb5a79546448ea4ba7e4",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.OFFSET.001": {
+      "sha256": "5adbd3c3d37a02f62f8fc8def08868ab7d494a11441642c5bcc053f02f897c52",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.PULSEWIDTH.001": {
+      "sha256": "4dbc2fd719da8debc22cdc76e206386419cc1960aaade310fecc29d273d987e3",
+      "decision": "advisory_only"
+    }
+  }
+}

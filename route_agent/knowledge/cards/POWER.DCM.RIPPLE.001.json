@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "id": "POWER.DCM.RIPPLE.001",
+  "version": 1,
+  "author": "K10-dcm-extraction",
+  "status": "candidate",
+  "domain": "power",
+  "kind": "derivation",
+  "statement": "估算断续导通降压级的理想电容纹波时，保留电感电流为零的时段。电感电流与负载电流的两个交点决定充电区间。只知道电感电流峰峰值，无法确定电容电压的峰峰值。保持电流峰值、周期和电容不变时，电压摆幅随总导通占比先增后减。",
+  "scope": {
+    "model": "buck_dcm_capacitor_charge",
+    "quantity": "capacitiveRippleVpp",
+    "unit": "V",
+    "conditions": [
+      "单向续流降压级，每周期一个电感电流脉冲，从零线性上升再线性下降至零，剩余时间保持零。两段总时长占比为 S，0 < S < 1，上升和下降时间允许不同。",
+      "周期稳态，负载电流 Io 近似恒定，Ceff 为该工况下的有效电容，Ts、Ipk、Ceff 均为正。确认 Io = Ipk S/2。电容电流为电感电流减 Io，零电流段电容仍以 Io 放电。",
+      "这是由电流波形独立推导的容性分量。先检查周期电荷平衡，再核算所得 Vpp 相对直流输出是否足够小。"
+    ],
+    "exclusions": [
+      "不适用于电流反向、脉冲跳跃、周期漂移或三角形以外的脉冲。升压级须改用二极管电流。连续导通时电感谷值可以非零，不能直接使用这里的 Ipk。",
+      "不含 ESR、ESL、换向尖峰、走线和控制环响应。Vpp 是最高值与最低值之差，不能单由它推出对地最高电压或总纹波上限。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "S",
+      "unit": "1",
+      "meaning": "电感电流两段斜坡合计时间与周期之比"
+    },
+    {
+      "name": "Ts",
+      "unit": "s",
+      "meaning": "开关周期"
+    },
+    {
+      "name": "Ipk",
+      "unit": "A",
+      "meaning": "电感电流峰值，在该零谷值模型中等于峰峰值"
+    },
+    {
+      "name": "Io",
+      "unit": "A",
+      "meaning": "负载平均电流"
+    },
+    {
+      "name": "Ceff",
+      "unit": "F",
+      "meaning": "有效输出电容"
+    },
+    {
+      "name": "Vpp",
+      "unit": "V",
+      "meaning": "理想输出电容电压峰峰值"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§5.2，式5.9至5.10，稳态电荷与伏秒平衡。",
+      "physicalPages": [
+        154
+      ],
+      "printedPages": [
+        140
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§5.2，图5.7、式5.12至5.17，电容电流在三个区间的取值。",
+      "physicalPages": [
+        155,
+        156
+      ],
+      "printedPages": [
+        141,
+        142
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§5.2，图5.9至5.10、式5.20至5.26，电感电流脉冲面积及负载电流。按两次过零求电压摆幅为本卡推导。",
+      "physicalPages": [
+        157,
+        158
+      ],
+      "printedPages": [
+        143,
+        144
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "power"
+  ],
+  "expectedEvidence": [
+    "currentPulseEndpoints",
+    "zeroCurrentInterval",
+    "switchingPeriod",
+    "loadCurrent",
+    "effectiveCapacitance",
+    "chargeClosure",
+    "voltageRippleScale",
+    "parasiticDrops"
+  ],
+  "tags": [
+    "task:power_ripple",
+    "phase:model",
+    "operation:estimate_dcm_ripple",
+    "risk:wrong_conduction_model"
+  ],
+  "example": "两组合成降压波形均为 8 V 降至 2 V，Ts=8 μs、Ipk=1.6 A、Ceff=80 μF。第一组用 3.75 μH 电感和 5 Ω 负载，上升 1 μs、下降 3 μs，S=0.5，Io=0.4 A，Vpp 为 22.5 mV。",
+  "counterexample": "第二组用 1.875 μH 电感和 10 Ω 负载，上升 0.5 μs、下降 1.5 μs，S=0.25，Io=0.2 A，Vpp 为 15.3125 mV。误用连续导通公式时，两组都得 20 mV，先低估后高估。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_dcm_buck_ripple_same_peak"
+  ],
+  "derivation": {
+    "start": "将电感电流三角形面积除以整个周期，得 Io = Ipk S/2。电容充电时，电感电流大于 Io。",
+    "steps": [
+      "两段斜坡各有 1−Io/Ipk 的时间位于 Io 上方，正电流三角形的底为 S Ts (1−Io/Ipk)，高为 Ipk−Io。",
+      "将正电流三角形面积除以 Ceff，得到电容电压从最小值到最大值的变化量。"
+    ],
+    "result": "Vpp = Io Ts (1−S/2)² / Ceff。",
+    "errorKind": "approximation_without_bound"
+  }
+}

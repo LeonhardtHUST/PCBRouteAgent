@@ -1,0 +1,240 @@
+{
+  "si": {
+    "schemaVersion": 1,
+    "source": {
+      "kind": "coupon"
+    },
+    "sourceSnapshotId": "mixed-v1",
+    "projectUuid": "mixed-coupons",
+    "pcbUuid": "mixed-two-layer",
+    "revision": "r1",
+    "regionId": "strip",
+    "domainIds": [
+      "si",
+      "power"
+    ],
+    "scenarioId": "combined",
+    "riskClass": "R0",
+    "evidencePolicy": "fixture",
+    "acceptanceProfileId": "coupon-v1",
+    "toleranceProfile": "coupon-v1",
+    "resourceBudget": {
+      "timeoutMs": 120000,
+      "memoryMiB": 2048,
+      "diskMiB": 128,
+      "threads": 1
+    },
+    "fidelity": "L1",
+    "requirements": [
+      {
+        "id": "characteristic",
+        "quantity": "impedance",
+        "unit": "ohm",
+        "portId": "load",
+        "kind": "hard",
+        "minimum": 45,
+        "maximum": 55,
+        "source": "synthetic coupon",
+        "owner": "fixture"
+      }
+    ],
+    "task": "si",
+    "backend": "analytic",
+    "ir": {
+      "schemaVersion": 1,
+      "stackup": [
+        {
+          "id": 1,
+          "zIndex": 0,
+          "type": "copper",
+          "material": "Cu",
+          "thicknessNm": 35560
+        },
+        {
+          "id": 361,
+          "zIndex": 1,
+          "type": "dielectric",
+          "material": "reference",
+          "permittivity": 4.2,
+          "lossTangent": 0.018,
+          "thicknessNm": 609600
+        },
+        {
+          "id": 2,
+          "zIndex": 2,
+          "type": "copper",
+          "material": "Cu",
+          "thicknessNm": 35560
+        }
+      ],
+      "tracks": [
+        {
+          "id": "strip",
+          "layer": 1,
+          "net": "VCC",
+          "startNm": [
+            1016000,
+            2540000
+          ],
+          "endNm": [
+            9144000,
+            2540000
+          ],
+          "widthNm": 1168400
+        }
+      ],
+      "vias": [],
+      "planes": [
+        {
+          "id": "reference/gnd-solid/0",
+          "layer": 2,
+          "net": "GND",
+          "outlineNm": [
+            [
+              254000,
+              4826000
+            ],
+            [
+              9906000,
+              4826000
+            ],
+            [
+              9906000,
+              254000
+            ],
+            [
+              254000,
+              254000
+            ]
+          ],
+          "holesNm": []
+        }
+      ],
+      "outlineNm": [
+        [
+          0,
+          5080000
+        ],
+        [
+          10160000,
+          5080000
+        ],
+        [
+          10160000,
+          0
+        ],
+        [
+          0,
+          0
+        ]
+      ]
+    },
+    "ports": [
+      {
+        "id": "drive",
+        "net": "VCC",
+        "referenceNet": "GND",
+        "referenceLayer": 2,
+        "trackId": "strip",
+        "end": "start",
+        "impedanceOhm": 50
+      },
+      {
+        "id": "load",
+        "net": "VCC",
+        "referenceNet": "GND",
+        "referenceLayer": 2,
+        "trackId": "strip",
+        "end": "end",
+        "impedanceOhm": 50
+      }
+    ],
+    "conditions": {
+      "frequencyHz": 1000000000.0
+    },
+    "process": {
+      "id": "bare-copper-v1",
+      "source": "synthetic reference coupon",
+      "resistivityOhmM": 1.72e-08,
+      "thermalConductivityWmK": 400,
+      "mask": "absent",
+      "finish": "bare"
+    },
+    "exchange": {
+      "layers": [
+        {
+          "id": 1,
+          "z": 0,
+          "odb": "top",
+          "ipc": "L1"
+        },
+        {
+          "id": 2,
+          "z": 2,
+          "odb": "bottom",
+          "ipc": "L2"
+        }
+      ],
+      "originMil": [
+        "10",
+        "20"
+      ],
+      "review": [],
+      "odb": [
+        {
+          "layer": "top",
+          "net": "VCC",
+          "x1": "0.350",
+          "y1": "0.080",
+          "x2": "0.030",
+          "y2": "0.080",
+          "width": "46"
+        }
+      ],
+      "ipc": [
+        {
+          "layer": "L1",
+          "net": "VCC",
+          "x1": "1.016",
+          "y1": "2.54",
+          "x2": "9.144",
+          "y2": "2.54",
+          "width": "1.1684"
+        }
+      ]
+    }
+  },
+  "heatOverrides": {
+    "requirements": [
+      {
+        "id": "rise-cap",
+        "quantity": "maxTemperature",
+        "unit": "K",
+        "portId": "load",
+        "spatialSupport": "field_max",
+        "kind": "hard",
+        "maximum": 303.15,
+        "source": "synthetic coupon",
+        "owner": "fixture"
+      },
+      {
+        "id": "drop-cap",
+        "quantity": "voltageDrop",
+        "unit": "V",
+        "portId": "load",
+        "spatialSupport": "electrical_path",
+        "kind": "hard",
+        "maximum": 0.03,
+        "source": "synthetic coupon",
+        "owner": "fixture"
+      }
+    ],
+    "task": "electrothermal",
+    "conditions": {
+      "currentA": 6,
+      "ambientK": 298.15,
+      "thermalBoundary": "isothermal_ends",
+      "pathModel": "track"
+    }
+  }
+}

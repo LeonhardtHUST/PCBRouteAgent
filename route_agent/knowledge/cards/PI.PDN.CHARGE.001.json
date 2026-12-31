@@ -1,0 +1,100 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.CHARGE.001",
+  "version": 1,
+  "author": "K3-pi-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "derivation",
+  "statement": "估算负载跃变期间储能电容承担的电压偏差时，逐时段累计负载电流与稳压器补流的差值，查整个响应过程中的最大缺口和最大盈余。稳压器补流的快慢会改变结果。",
+  "scope": {
+    "model": "bulk_capacitor_current_balance",
+    "quantity": "transientVoltageDeviation",
+    "unit": "V",
+    "conditions": [
+      "以稳态为起点，取同一节点、同一时间基准的电流。负载电流流出节点为正，稳压器电流流入节点为正。",
+      "只估算储能电容组的容性分量。有效电容在分析窗口内近似恒定，其他支路电流已计入或可忽略。",
+      "同时保留加载和卸载过程。采样应分辨电流变化和差值变号的时刻。"
+    ],
+    "exclusions": [
+      "负载理想阶跃且稳压器立即开始线性爬升、到响应期末刚好补足时，三角形缺口是全程未补流的一半。其他波形需按实际形状核算。",
+      "不能拿窗口结束时的净缺口代替中途峰值。还需核对 ESR、ESL、互连与稳压器动态，缺失补流波形时不默认减半。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Iload",
+      "unit": "A",
+      "meaning": "负载从节点取走的电流"
+    },
+    {
+      "name": "Ivrm",
+      "unit": "A",
+      "meaning": "稳压器送入节点的电流"
+    },
+    {
+      "name": "dt",
+      "unit": "s",
+      "meaning": "每一积分段的持续时间"
+    },
+    {
+      "name": "Ceff",
+      "unit": "F",
+      "meaning": "分析工况下电容组的有效电容"
+    },
+    {
+      "name": "droop",
+      "unit": "V",
+      "meaning": "初始电压减去当前电容电压，正值表示下跌"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "smith",
+      "workId": "smith",
+      "sha256": "1c7126f68606a2a4e70d758d79e571884a1512fc95d4d2777fb7730b979cb40c",
+      "section": "§§II–III，图2–5、储能电容估算和稳压器爬升的限定。逐段积分为本卡的推广。",
+      "physicalPages": [
+        2,
+        3
+      ],
+      "printedPages": [
+        285,
+        286
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "smith"
+  ],
+  "expectedEvidence": [
+    "loadPort",
+    "loadWaveform",
+    "regulatorWaveform",
+    "effectiveCapacitance",
+    "timeResolution",
+    "extrema",
+    "parasiticDrops"
+  ],
+  "tags": [
+    "task:load_step",
+    "phase:model",
+    "operation:estimate_bulk_capacitance",
+    "risk:regulator_delay"
+  ],
+  "example": "自制阶跃中，负载增加 2 A，稳压器在 2 µs 内线性补足，100 µF 电容两端的电压下跌 20 mV。若这段时间完全没有补流，则下跌 40 mV。",
+  "counterexample": "随后卸载把电荷补回，窗口末电压恢复初值。只算全窗净电荷会漏掉中途的 20 mV 下跌。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_bulk_charge_extrema"
+  ],
+  "derivation": {
+    "start": "忽略寄生压降，令 droop 初值为零。储能电容提供 Iload 与 Ivrm 之差。",
+    "steps": [
+      "在电流差近似线性的段内，取两端差值的算术平均。遇到跳变或差值穿零就分段。",
+      "每段的平均电流差乘 dt，再除以 Ceff，得到这一段的电压跌落增量。沿时间顺序累加，同时保留最大值和最小值。"
+    ],
+    "result": "累计跌落的最大正值给出下跌量，最小负值的绝对值给出上冲量。两者只涵盖理想电容分量。",
+    "errorKind": "approximation_without_bound"
+  }
+}

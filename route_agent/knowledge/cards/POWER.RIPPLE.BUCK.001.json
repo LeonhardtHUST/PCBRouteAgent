@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 1,
+  "id": "POWER.RIPPLE.BUCK.001",
+  "version": 1,
+  "author": "K1-extraction",
+  "status": "candidate",
+  "domain": "power",
+  "kind": "derivation",
+  "statement": "对稳态降压变换器，保留电感电流纹波。用电容充电量估算纯容性电压峰峰值，并单独核对串联电阻的影响。",
+  "scope": {
+    "model": "buck_ccm",
+    "quantity": "capacitiveRippleVpp",
+    "unit": "V",
+    "conditions": [
+      "连续导通，稳态下电感电流纹波近似三角形，输出电容在开关频率处阻抗远小于负载。",
+      "电感电流的交流分量近似全部流入等效电容，有效电容取对应工况的值。"
+    ],
+    "exclusions": [
+      "不包含 ESR、ESL、控制环和负载阶跃。",
+      "不得把估算值当作实际板级纹波或总纹波上界。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "deltaIpp",
+      "unit": "A",
+      "meaning": "电感电流峰峰值，等于书中 ΔiL 的两倍"
+    },
+    {
+      "name": "Ts",
+      "unit": "s",
+      "meaning": "开关周期"
+    },
+    {
+      "name": "Ceff",
+      "unit": "F",
+      "meaning": "等效输出电容"
+    },
+    {
+      "name": "Vpp",
+      "unit": "V",
+      "meaning": "理想电容电压峰峰值，等于书中 2Δv"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§2.5, Figs. 2.25–2.26, Eqs. 2.58–2.60 and ESR qualifier",
+      "physicalPages": [
+        51,
+        52,
+        53
+      ],
+      "printedPages": [
+        35,
+        36,
+        37
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "power"
+  ],
+  "expectedEvidence": [
+    "steadyState",
+    "switchingPeriod",
+    "inductorRipplePeakToPeak",
+    "effectiveCapacitance",
+    "lowCapacitorImpedance"
+  ],
+  "tags": [
+    "task:power_ripple",
+    "role:supply",
+    "operation:decouple",
+    "phase:model"
+  ],
+  "example": "用电流峰峰值和开关周期复算理想电容分量，再对照带 ESR 的波形。",
+  "counterexample": "只保留平均电感电流会抹去交流充放电，误报零纹波。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_buck_ripple"
+  ],
+  "derivation": {
+    "start": "q = Ceff × Vpp",
+    "steps": [
+      "三角形正半波的底是 Ts/2，高是 deltaIpp/2。",
+      "q = deltaIpp × Ts / 8"
+    ],
+    "result": "Vpp = deltaIpp × Ts / (8 × Ceff)",
+    "errorKind": "approximation_without_bound"
+  }
+}

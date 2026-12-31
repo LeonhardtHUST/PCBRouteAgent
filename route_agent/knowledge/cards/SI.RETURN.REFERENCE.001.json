@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 1,
+  "id": "SI.RETURN.REFERENCE.001",
+  "version": 1,
+  "author": "K1-extraction",
+  "status": "candidate",
+  "domain": "si",
+  "kind": "comparative_method",
+  "statement": "沿走线和换层处核对实际参考铜及回流。检查孔列或开槽是否割断平面，差分线还要核对共模回流。",
+  "scope": {
+    "model": "reference_transition",
+    "quantity": "returnPathCoverage",
+    "unit": "1",
+    "conditions": [
+      "标出相邻参考层、电位、连通铜岛和信号孔。",
+      "讨论回流孔前确认两参考面同电位、同域且允许连接。"
+    ],
+    "exclusions": [
+      "跨隔离边界或不同电位时不建议直接短接。",
+      "差分耦合可减轻某些缺口的影响，无法单凭线对形式判定性能。"
+    ]
+  },
+  "variables": [],
+  "sourceRefs": [
+    {
+      "sourceId": "ti",
+      "workId": "ti",
+      "sha256": "317f4cb67ff85ae16c769592cabc0128e69f1eaff6a98747ef77be217564e6d2",
+      "section": "§2.1.7, Fig. 5, four-layer examples",
+      "physicalPages": [
+        10
+      ],
+      "printedPages": [
+        6
+      ]
+    },
+    {
+      "sourceId": "si",
+      "workId": "si",
+      "sha256": "8552726900704857a760e98e894d7e03b35306e56941fbdbf14e2783fbdcf6e5",
+      "section": "§11.18, Figs. 11.52–54",
+      "physicalPages": [
+        337,
+        338,
+        339
+      ],
+      "printedPages": [
+        321,
+        322,
+        323
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§7.4, Fig. 7-4",
+      "physicalPages": [
+        220,
+        221
+      ],
+      "printedPages": [
+        204,
+        205
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn",
+    "si",
+    "ti"
+  ],
+  "expectedEvidence": [
+    "referenceLayers",
+    "returnIslands",
+    "potentialAndDomain",
+    "gapInspection",
+    "commonModeReturn"
+  ],
+  "tags": [
+    "task:si",
+    "role:differential",
+    "role:clock",
+    "operation:change_via",
+    "process:stackup",
+    "phase:geometry"
+  ],
+  "example": "核对两片参考铜的真实接触，在相同电位和隔离域内比较回流方案。",
+  "counterexample": "只根据同名网或邻近孔推断跨槽回流完整，遗漏浮铜和跨域风险。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_return_reference"
+  ]
+}

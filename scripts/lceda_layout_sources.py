@@ -1,4 +1,4 @@
-"""Index the eight local layout references under ignored runs/lceda/books/."""
+"""Rebuild the eight legacy references. For updates use scripts.lceda_layout_catalog."""
 from __future__ import annotations
 
 import argparse
@@ -26,11 +26,15 @@ BOOKS = {
 BLANKS = {"scope": {3, 13, 61, 135, 215, 257, 393, 473}, "tl": {501}}
 
 
+def source_digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def identify(directory: Path) -> dict[str, Path]:
     found = {}
     for pdf in directory.glob("*.pdf"):
-        with pdf.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = source_digest(pdf)
         for book, (_, expected) in BOOKS.items():
             if digest == expected:
                 found[book] = pdf
@@ -39,12 +43,16 @@ def identify(directory: Path) -> dict[str, Path]:
     return found
 
 
-def text_pages(book: str, pdf: Path) -> list[str]:
-    raw = subprocess.check_output(["pdftotext", "-layout", pdf, "-"], encoding="utf-8")
+def pdf_pages(pdf: Path, count: int) -> list[str]:
+    raw = subprocess.check_output(["pdftotext", "-layout", pdf, "-"], encoding="utf-8", stderr=subprocess.DEVNULL, timeout=600)
     pages = raw.split("\f")
-    if pages.pop() or len(pages) != BOOKS[book][0]:
-        raise ValueError(f"{book}: unexpected page count")
+    if pages.pop() or len(pages) != count:
+        raise ValueError("unexpected page count")
     return pages
+
+
+def text_pages(book: str, pdf: Path) -> list[str]:
+    return pdf_pages(pdf, BOOKS[book][0])
 
 
 def start_ocr(tessdata: Path) -> None:

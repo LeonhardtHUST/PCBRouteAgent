@@ -1,0 +1,111 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.OFFSET.001",
+  "version": 1,
+  "author": "K7-pdn9-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "comparative_method",
+  "statement": "核对芯片电压上下限时，先求带负载的直流工作点，再把交流摆幅叠加上去。即使两个方案的电流范围和电压峰峰值完全一致，直流压降不同也能改变是否越限。",
+  "scope": {
+    "model": "biased_single_tone_supply",
+    "quantity": "transientVoltageDeviation",
+    "unit": "V",
+    "conditions": [
+      "固定同一芯片与回流端口。仅考察稳定、线性时不变网络中单一正弦电流叠加直流的稳态。电流从供电节点流向负载为正。",
+      "对固定电源参考，取 Vc=Vref−Iavg×Rdc，单侧摆幅 A=Ipp×Zm/2。分别比较 Vc−A 与下限、Vc+A 与上限，保留两侧余量。"
+    ],
+    "exclusions": [
+      "如稳压器有非线性负载线或远端反馈，工作点应由实际闭环求得或实测。不能把电源设定值直接用作交流波形中心。",
+      "启动、卸载、方波、多频激励与非正弦失真需另查实际波形，不能直接按峰峰值的一半求某一侧相对额定电压的偏差。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Vref",
+      "unit": "V",
+      "meaning": "空载供电参考电压"
+    },
+    {
+      "name": "Iavg",
+      "unit": "A",
+      "meaning": "平均负载电流"
+    },
+    {
+      "name": "Rdc",
+      "unit": "ohm",
+      "meaning": "直流稳态下的端口等效电阻"
+    },
+    {
+      "name": "Ipp",
+      "unit": "A",
+      "meaning": "正弦负载电流的峰峰值"
+    },
+    {
+      "name": "Zm",
+      "unit": "ohm",
+      "meaning": "正弦激励频率处的端口阻抗幅值"
+    },
+    {
+      "name": "Vc",
+      "unit": "V",
+      "meaning": "带负载时的电压中心值"
+    },
+    {
+      "name": "A",
+      "unit": "V",
+      "meaning": "正弦电压的单侧振幅"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§9.13，式9-40前后，负载线、恢复电平与回路的直流压降。",
+      "physicalPages": [
+        345
+      ],
+      "printedPages": [
+        329
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§9.13，图9-22、式9-41，正弦稳态电压峰峰值。两种匹配幅值的网络为本卡自制。",
+      "physicalPages": [
+        347
+      ],
+      "printedPages": [
+        331
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "referencePort",
+    "feedbackSense",
+    "dcOperatingPoint",
+    "currentBias",
+    "sinusoidalSwing",
+    "complexImpedance",
+    "voltageExtrema",
+    "twoSidedMargins"
+  ],
+  "tags": [
+    "task:impedance",
+    "operation:check_voltage_budget",
+    "phase:model",
+    "risk:dc_offset"
+  ],
+  "example": "自制模型中，Vref 为 1 V，正弦电流在 0 至 1 A 间变化，允许 0.95 至 1.05 V。75 mΩ 电阻与激励频率下感抗为 100 mΩ 的理想电感并联，直流压降为零，端口阻抗幅值为 60 mΩ，电压范围是 0.97 至 1.03 V。",
+  "counterexample": "改为纯 60 mΩ 电阻，电压峰峰值仍为 60 mV。平均 0.5 A 使中心降至 0.97 V，最低电压只有 0.94 V，低于下限 10 mV。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_pdn_dc_shift_equal_swing"
+  ]
+}

@@ -1,0 +1,116 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.BAND.001",
+  "version": 1,
+  "author": "K1-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "comparative_method",
+  "statement": "带内阻抗满足目标时，仍需在指定端口按负载波形检查瞬态电压。带外分量可能造成越限。",
+  "scope": {
+    "model": "pdn",
+    "quantity": "transientVoltageDeviation",
+    "unit": "V",
+    "conditions": [
+      "声明电压预算、频带、负载电流和变化时间。",
+      "在同一测点和参考端分别检查阻抗与时域波形。"
+    ],
+    "exclusions": [
+      "仅有带内阻抗时，保留瞬态结论未定。",
+      "平坦、近似电阻性的阻抗模型不适用于未覆盖的谐振峰。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Ztarget",
+      "unit": "ohm",
+      "meaning": "特定频带和电流条件下的目标阻抗"
+    },
+    {
+      "name": "Itransient",
+      "unit": "A",
+      "meaning": "对应工作模式的电流变化量"
+    },
+    {
+      "name": "Vtolerance",
+      "unit": "V",
+      "meaning": "留给电压扰动的预算"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "smith",
+      "workId": "smith",
+      "sha256": "1c7126f68606a2a4e70d758d79e571884a1512fc95d4d2777fb7730b979cb40c",
+      "section": "§I",
+      "physicalPages": [
+        1
+      ],
+      "printedPages": [
+        284
+      ]
+    },
+    {
+      "sourceId": "smith",
+      "workId": "smith",
+      "sha256": "1c7126f68606a2a4e70d758d79e571884a1512fc95d4d2777fb7730b979cb40c",
+      "section": "Fig. 14(a–c)",
+      "physicalPages": [
+        6
+      ],
+      "printedPages": [
+        289
+      ]
+    },
+    {
+      "sourceId": "smith",
+      "workId": "smith",
+      "sha256": "1c7126f68606a2a4e70d758d79e571884a1512fc95d4d2777fb7730b979cb40c",
+      "section": "§V.C",
+      "physicalPages": [
+        7
+      ],
+      "printedPages": [
+        290
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§9.2, Eqs. 9-1–9-6",
+      "physicalPages": [
+        320,
+        321
+      ],
+      "printedPages": [
+        304,
+        305
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn",
+    "smith"
+  ],
+  "expectedEvidence": [
+    "frequencyBand",
+    "portPair",
+    "loadWaveform",
+    "timeWindow",
+    "transientVoltageDeviation"
+  ],
+  "tags": [
+    "task:load_step",
+    "task:power_ripple",
+    "role:supply",
+    "phase:assess",
+    "operation:decouple"
+  ],
+  "example": "在同一供电端口分别报告频域目标与阶跃下冲。",
+  "counterexample": "两候选在目标频带内阻抗相同，其中一个在带外有峰。只看带内曲线无法排除下冲。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_pi_band"
+  ]
+}

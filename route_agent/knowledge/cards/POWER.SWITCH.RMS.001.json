@@ -1,0 +1,115 @@
+{
+  "schemaVersion": 1,
+  "id": "POWER.SWITCH.RMS.001",
+  "version": 1,
+  "author": "K8-power-extraction",
+  "status": "candidate",
+  "domain": "power",
+  "kind": "comparative_method",
+  "statement": "比较升压级 MOSFET 的导通损耗时，按整个开关周期求电流有效值。若周期、导通占比、导通段平均电流及通态电阻相同，线性斜坡的电流摆幅越大，导通损耗越高。",
+  "scope": {
+    "model": "boost_mosfet_linear_current",
+    "quantity": "switchRmsCurrent",
+    "unit": "A",
+    "conditions": [
+      "周期稳态，0 < D < 1。导通段电流在 I−a 与 I+a 之间线性上升，关断段为零。I 是导通段平均值，0 ≤ a < I。a=0 仅为无纹波对照。",
+      "在固定 Ron 下独立积分比较。导通段电流平方的平均值为 I² + a²/3，关断段贡献为零。器件全周期有效值 Irms = √[D(I² + a²/3)]，导通损耗为 Irms² Ron，单位 W。",
+      "分别记录全周期平均电流 D I、有效值 Irms 和线性斜坡峰值 I+a。比较忽略斜坡的近似损耗 D I² Ron 时，要注明相对误差所用的分母。"
+    ],
+    "exclusions": [
+      "仅计算沟道导通损耗。开关交叠损耗、驱动损耗、反向恢复、电流尖峰、体二极管导通和自热未计入。不能用该电流峰值签核器件。",
+      "电流波形有额外区间或 Ron 随时间明显变化时，按实际各段的瞬时损耗积分。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "D",
+      "unit": "1",
+      "meaning": "MOSFET 在一周期中的导通比例"
+    },
+    {
+      "name": "I",
+      "unit": "A",
+      "meaning": "导通段电流的时间平均值"
+    },
+    {
+      "name": "a",
+      "unit": "A",
+      "meaning": "导通段电流变化量的一半"
+    },
+    {
+      "name": "Irms",
+      "unit": "A",
+      "meaning": "MOSFET 全周期电流有效值"
+    },
+    {
+      "name": "Ron",
+      "unit": "ohm",
+      "meaning": "给定工况下固定的通态电阻"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§3.5，图3.22至3.24、式3.27至3.30，升压级两条导通路径。",
+      "physicalPages": [
+        71,
+        72
+      ],
+      "printedPages": [
+        56,
+        57
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§3.5，图3.28前，区分占空比加权的导通损耗与器件全周期电流有效值。",
+      "physicalPages": [
+        74
+      ],
+      "printedPages": [
+        59
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§3.5，图3.29，导通斜坡及关断零电流。只取波形形状，示例独立积分，不使用表3.1参数或结果。",
+      "physicalPages": [
+        75
+      ],
+      "printedPages": [
+        60
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "power"
+  ],
+  "expectedEvidence": [
+    "switchCurrentWaveform",
+    "dutyCycle",
+    "onStateResistance",
+    "currentPeak",
+    "currentRms",
+    "lossComparison",
+    "errorReference"
+  ],
+  "tags": [
+    "task:power_conversion",
+    "phase:model",
+    "operation:compare_conduction_loss",
+    "risk:mean_rms_confusion"
+  ],
+  "example": "为 3 V 输入的升压级合成电流波形，周期 8 μs，D=0.25，Ron=60 mΩ。以导通段恒定 2 A 为无纹波对照，全周期平均电流为 0.5 A，有效值为 1 A，导通损耗为 60 mW。",
+  "counterexample": "把导通段改为从 1 A 线性升到 3 A。全周期平均电流仍为 0.5 A，有效值约 1.04083 A，损耗为 65 mW，比 60 mW 的无纹波近似高约 8.33%。若错用全周期平均电流的平方，只得到 15 mW。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_mosfet_rms_linear_ramp"
+  ]
+}

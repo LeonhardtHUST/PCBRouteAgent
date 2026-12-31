@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 1,
+  "id": "NUM.FDTD.WINDOW.001",
+  "version": 1,
+  "author": "K2-field-extraction",
+  "status": "candidate",
+  "domain": "numerics",
+  "kind": "comparative_method",
+  "statement": "用有限计算域评估瞬态电压时，先核对人工外边界的反射何时会到达测点。向外移动边界后若某个峰也随之推迟，保留两次波形，暂缓把该峰归因于板上结构。",
+  "scope": {
+    "model": "fdtd_boundary_window",
+    "quantity": "transientVoltageDeviation",
+    "unit": "V",
+    "conditions": [
+      "原例观察二维 TM 波的 Ez。用于电压时，沿相同的有向网格边路径累加边电压，明确测点、参考端和电压基线。",
+      "固定激励、介质、实体结构、共同区域的网格和时间步。只移动人工边界，按相同时间零点比较首波及晚到波。",
+      "对每个测点标出尚未受边界反射影响的时间段，核实它覆盖项目所需的完整观察窗。"
+    ],
+    "exclusions": [
+      "不直接沿用论文的步数、脉宽或稳定性条件。实际导体边界和负载反射要保留。",
+      "移动外边界只能检查敏感性。若干扰可能落入所需窗口，应扩大计算域或复核吸收边界，不能截掉晚到峰后报告通过。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Vprobe",
+      "unit": "V",
+      "meaning": "按固定路径取得的测点电压，相对同一基线计偏差"
+    },
+    {
+      "name": "tEcho",
+      "unit": "s",
+      "meaning": "从共同时间零点到疑似边界反射抵达该点的时间"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "yee",
+      "workId": "yee",
+      "sha256": "e9a35d3ad16c865f45e06dd075335bcd7610663e0fd214163ed6e5afb68285dd",
+      "section": "图1–2、理想导体边界和式(14)后的二维 TM 计算域",
+      "physicalPages": [
+        2,
+        3
+      ],
+      "printedPages": [
+        303,
+        304
+      ]
+    },
+    {
+      "sourceId": "yee",
+      "workId": "yee",
+      "sha256": "e9a35d3ad16c865f45e06dd075335bcd7610663e0fd214163ed6e5afb68285dd",
+      "section": "图3–6及式(16)后对有效时间、无障碍对照和外壁再次反射的说明",
+      "physicalPages": [
+        4,
+        5
+      ],
+      "printedPages": [
+        null,
+        306
+      ]
+    },
+    {
+      "sourceId": "liebig",
+      "workId": "liebig",
+      "sha256": "35dba9882b01ac67600c4aee08d1f43ac82616413b04ff06c49c42db928adf8b",
+      "section": "§2 图1及式(5a)，主网格边电压与电场的关系",
+      "physicalPages": [
+        3,
+        4
+      ],
+      "printedPages": [
+        682,
+        683
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "liebig",
+    "yee"
+  ],
+  "expectedEvidence": [
+    "boundaryConditions",
+    "domainExtent",
+    "gridAndTimeStep",
+    "excitation",
+    "probePath",
+    "referenceVoltage",
+    "pairedWaveforms",
+    "timeWindow"
+  ],
+  "tags": [
+    "task:si",
+    "phase:compare",
+    "operation:move_boundary",
+    "risk:boundary_reflection"
+  ],
+  "example": "自制一维无损线每步传播一格。人工短路端外移三格后，首波仍在第 2 步到达，反相回波从第 10 步移到第 16 步。",
+  "counterexample": "把靠近测点的人工外壁造成的回波当成过孔反射，或只看两次首波相同就认可整段波形。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_fdtd_boundary_window"
+  ]
+}

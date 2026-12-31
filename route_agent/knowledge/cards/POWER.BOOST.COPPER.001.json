@@ -1,0 +1,139 @@
+{
+  "schemaVersion": 1,
+  "id": "POWER.BOOST.COPPER.001",
+  "version": 1,
+  "author": "K8-power-extraction",
+  "status": "candidate",
+  "domain": "power",
+  "kind": "derivation",
+  "statement": "比较升压级的不同占空比时，同时计算输出电压、平均输入电流和效率。即使只计绕组铜损，同样的输出电压也可能对应两个占空比，较高占空比下电流更大、效率更低。",
+  "scope": {
+    "model": "boost_ccm_winding_resistance",
+    "quantity": "dcOutputVoltage",
+    "unit": "V",
+    "conditions": [
+      "固定正输入电压和纯电阻负载，0 < D < 1，电感连续导通。用固定工作温度下的绕组直流电阻表示铜损，0 < Rw < R。其余元件理想。",
+      "以小纹波近似求每个占空比下的周期稳态。关断比例 q 决定折算到输入侧的负载 q²R。复核各点电流、纹波、工作温度和器件限制。"
+    ],
+    "exclusions": [
+      "增益峰只适用于此开环平均模型。限流、磁饱和、断续导通、器件压降、磁芯损耗、开关损耗和温升都会改变结果。不能据此判断闭环稳定性或可用功率。",
+      "恒功率和恒流负载不沿用固定 R 的曲线。若绕组电阻为零，模型不再有该内部峰值。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "D",
+      "unit": "1",
+      "meaning": "开关导通比例"
+    },
+    {
+      "name": "q",
+      "unit": "1",
+      "meaning": "开关关断比例 1−D"
+    },
+    {
+      "name": "R",
+      "unit": "ohm",
+      "meaning": "负载电阻"
+    },
+    {
+      "name": "Rw",
+      "unit": "ohm",
+      "meaning": "绕组直流电阻"
+    },
+    {
+      "name": "Vin",
+      "unit": "V",
+      "meaning": "输入直流电压"
+    },
+    {
+      "name": "Vout",
+      "unit": "V",
+      "meaning": "输出电压的周期平均值"
+    },
+    {
+      "name": "I",
+      "unit": "A",
+      "meaning": "电感及输入端的周期平均电流"
+    },
+    {
+      "name": "eta",
+      "unit": "1",
+      "meaning": "模型中负载功率与输入功率之比"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§3.2，图3.5至3.6，绕组串联电阻及磁芯损耗的区别。",
+      "physicalPages": [
+        61
+      ],
+      "printedPages": [
+        46
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§3.2至3.3，式3.12至3.15、图3.9，有铜损时的变比和占空比曲线。",
+      "physicalPages": [
+        63,
+        64
+      ],
+      "printedPages": [
+        48,
+        49
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§3.3.3至3.3.4，式3.19至3.23，输入电流、负载功率和效率。",
+      "physicalPages": [
+        67
+      ],
+      "printedPages": [
+        52
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "power"
+  ],
+  "expectedEvidence": [
+    "continuousConduction",
+    "rippleCheck",
+    "inputVoltage",
+    "resistiveLoad",
+    "windingResistanceAtTemperature",
+    "dutySweep",
+    "inputCurrent",
+    "lossBalance"
+  ],
+  "tags": [
+    "task:power_conversion",
+    "phase:model",
+    "operation:sweep_duty",
+    "risk:gain_reversal"
+  ],
+  "example": "合成模型取 Vin=2 V、R=100 Ω、Rw=4 Ω。D 从 0.6 升到 0.8，Vout 从 4 V 升到 5 V。平均输入电流从 0.1 A 增至 0.25 A，效率从 80% 降到 50%。",
+  "counterexample": "D 继续升到 0.9，Vout 回落至 4 V，平均输入电流增至 0.4 A，效率仅 20%。与 D=0.6 的输出相同，绕组损耗却从 0.04 W 增至 0.64 W。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_boost_winding_gain_turnover"
+  ],
+  "derivation": {
+    "start": "用电感伏秒和电容电荷平衡列出 Vin = I Rw + q Vout 与 Vout/R = q I。",
+    "steps": [
+      "消元得 I = Vin/(Rw + q² R)，Vout = Vin q/(q² + Rw/R)。",
+      "eta = Vout²/(R Vin I) = q²/(q² + Rw/R)。本卡对变比求导，关于 D 的导数符号与 q² − Rw/R 相同。"
+    ],
+    "result": "输出电压在 D = 1 − √(Rw/R) 处取峰值。继续增大 D 时，Vout 与 eta 同时下降。",
+    "errorKind": "approximation_without_bound"
+  }
+}

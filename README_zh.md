@@ -22,6 +22,10 @@ Allegro 的板子，或者你自己接入的工具里的板子布线。
 [PCBRouteAgent: How Close Are LLM Agents to Becoming PCB Routing Engineers?](https://arxiv.org/abs/2611.08175)
 所发布的代码。论文实验运行在 KiCad 引擎上，用同样的命令即可复现（见[复现论文](#复现论文)）。
 
+## 嘉立创工程
+
+参阅[联调边界](docs/lceda-boundaries.md)、[离线物理评估](docs/physics-studies.md)及[资料与知识卡](docs/knowledge-ingestion.md)。`routeagent-lceda study` 通过配对的 Connect 评估候选，保留超限、缺证与未决结果。工程副本写入与独立重开仍由 Connect 负责。
+
 ## 引擎
 
 | 引擎 | 板子文件 | 布线方式 | 状态 | 文档 |

@@ -24,6 +24,10 @@ This repository continues the code released with the paper
 The paper's experiments run on the KiCad engine and reproduce with the same commands (see
 [Reproduce the paper](#reproduce-the-paper)).
 
+## LCEDA projects
+
+See the [integration boundaries](docs/lceda-boundaries.md), [offline studies](docs/physics-studies.md) and [engineering references](docs/knowledge-ingestion.md). `routeagent-lceda study` calls a paired Connect installation and records violations, missing evidence and unresolved comparisons. Connect handles authorized writes to a project copy and verifies the reopened board.
+
 ## Engines
 
 | Engine | Board files | How it routes | Status | Docs |

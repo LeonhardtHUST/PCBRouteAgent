@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "id": "NUM.COMPARISON.001",
+  "version": 1,
+  "author": "K1-extraction",
+  "status": "candidate",
+  "domain": "numerics",
+  "kind": "comparative_method",
+  "statement": "候选间的变化小于已观察到的网格差异时，保留优劣未定。对同一等效模型的复算只能校核数值一致性。",
+  "scope": {
+    "model": "paired_simulation",
+    "quantity": "Scd21Magnitude",
+    "unit": "1",
+    "conditions": [
+      "固定频率、激励、端口、参考面和局部模型。",
+      "分开记录幅值变化与复数网格差异。"
+    ],
+    "exclusions": [
+      "两档网格差不能当作严格误差界。",
+      "同一理想模型的两种实现不构成独立实测。"
+    ]
+  },
+  "variables": [],
+  "sourceRefs": [
+    {
+      "sourceId": "pair",
+      "workId": "agent-rf",
+      "sha256": "d91955e77f11641d692914c15ff95a067f5e91af5e7d533875bfdbe63bedf101",
+      "section": "电气证据, RF16/RF21 and PDN numerical cross-check",
+      "lines": [
+        32,
+        49
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "agent-rf"
+  ],
+  "expectedEvidence": [
+    "comparableInputs",
+    "gridSensitivity",
+    "comparisonResolution",
+    "modelScope"
+  ],
+  "tags": [
+    "task:si",
+    "task:dc_ir",
+    "task:thermal",
+    "phase:compare",
+    "operation:refine"
+  ],
+  "example": "对相同端口保留网格精化前后的复数结果，记录何时无法分辨候选差异。",
+  "counterexample": "把低于网格变化量的差异宣称为改进，或把同模型复算作为实板测量。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_comparison_resolution"
+  ]
+}

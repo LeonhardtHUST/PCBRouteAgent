@@ -1,0 +1,142 @@
+{
+  "schemaVersion": 1,
+  "id": "POWER.BUCK.VALLEY.001",
+  "version": 1,
+  "author": "K8-power-extraction",
+  "status": "candidate",
+  "domain": "power",
+  "kind": "derivation",
+  "statement": "评估带续流二极管的降压级时，先核对电感电流能否逐周期重复。两段线性波形的谷值等于平均电流减去峰峰值的一半。谷值接近零时，需复查导通区间。",
+  "scope": {
+    "model": "buck_periodic_triangle",
+    "quantity": "inductorValleyCurrent",
+    "unit": "A",
+    "conditions": [
+      "理想降压级固定频率工作，输出电压在一周期内近似恒定，电感未饱和。电流以流向负载为正。先假设两段线性斜坡，核实上升量等于下降量。",
+      "用同一周期的电感平均电流和峰峰值。只有在计入估算与测量误差后谷值仍为正，才能据此支持正向连续导通假设。"
+    ],
+    "exclusions": [
+      "谷值恰为零是两段模型的边界。预测值为负时，单向续流路径不能实现这段反向电流，需重新求解开关状态。模型未给出断续导通波形。",
+      "启动、跳脉冲或逐周期漂移时不使用本估算。同步整流允许反向电流时另核控制方式。估算峰值不含换向尖峰。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "I",
+      "unit": "A",
+      "meaning": "假设两段导通时的电感周期平均电流"
+    },
+    {
+      "name": "deltaIpp",
+      "unit": "A",
+      "meaning": "一周期内电感电流的最大值与最小值之差"
+    },
+    {
+      "name": "Ipeak",
+      "unit": "A",
+      "meaning": "线性斜坡的上端电流"
+    },
+    {
+      "name": "Ivalley",
+      "unit": "A",
+      "meaning": "线性斜坡的下端电流"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§2.2，式2.4至2.7，小纹波近似的适用量。",
+      "physicalPages": [
+        35
+      ],
+      "printedPages": [
+        19
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§2.2，图2.9至2.10、式2.14至2.15。开关两段的电感电压、平均电流与峰值。",
+      "physicalPages": [
+        37
+      ],
+      "printedPages": [
+        21
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§2.2，图2.11至2.12、式2.17至2.21。区分启动漂移与稳态伏秒平衡。",
+      "physicalPages": [
+        38,
+        39
+      ],
+      "printedPages": [
+        22,
+        23
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§3.4，图3.16、式3.25。电感平均电流与负载电流。",
+      "physicalPages": [
+        69
+      ],
+      "printedPages": [
+        54
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "习题3.5，图3.32，只核对单向续流路径。本卡按理想器件计算。",
+      "physicalPages": [
+        77
+      ],
+      "printedPages": [
+        62
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "power"
+  ],
+  "expectedEvidence": [
+    "switchConductionPaths",
+    "periodicEndpoints",
+    "inductorVoltSeconds",
+    "currentSlopeSegments",
+    "averageInductorCurrent",
+    "inductorRipplePeakToPeak",
+    "valleyUncertainty"
+  ],
+  "tags": [
+    "task:power_ripple",
+    "phase:model",
+    "operation:check_conduction",
+    "risk:zero_current"
+  ],
+  "example": "合成降压级输入 8 V，假设输出 3 V，电感 15 μH。导通 3 μs、续流 5 μs，电流各升降 1 A。若平均为 0.75 A，谷值为 0.25 A，峰值为 1.25 A。",
+  "counterexample": "相同斜坡下，假设平均电流分别为 0.5 A 和 0.4 A，谷值为零和 −0.1 A。后一个结果与单向续流矛盾。若一周期内输出暂为 2 V，电流净增 8/15 A，不能套用稳态公式。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_buck_periodic_valley"
+  ],
+  "derivation": {
+    "start": "对给定的两段线性周期波形，上升段与下降段有相同的两个端点。",
+    "steps": [
+      "各段平均值都为 (Ipeak + Ivalley)/2，与两段时长之比无关。",
+      "因此 I = (Ipeak + Ivalley)/2，且 deltaIpp = Ipeak − Ivalley。"
+    ],
+    "result": "Ivalley = I − deltaIpp/2，Ipeak = I + deltaIpp/2。",
+    "errorKind": "approximation_without_bound"
+  }
+}

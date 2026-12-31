@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "tags": {
+    "PI.PDN.PATH.001": ["task:power_ripple", "task:load_step", "task:impedance"],
+    "PI.PDN.BAND.001": ["task:impedance"]
+  },
+  "related": [
+    ["PI.PDN.BAND.001", "PI.PDN.PATH.001", "same_work_distinct_conditions"],
+    ["PI.PDN.BAND.001", "POWER.RIPPLE.BUCK.001", "load_step_vs_steady_state"],
+    ["SI.RETURN.REFERENCE.001", "INSULATION.COVERAGE.001", "isolation_exclusion"],
+    ["PI.PDN.PATH.001", "INGEST.OCR.001", "same_edition_separate_claims"]
+  ],
+  "conflicts": []
+}

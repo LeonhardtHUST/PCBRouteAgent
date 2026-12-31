@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "id": "NUM.ECFDTD.SAMPLING.001",
+  "version": 1,
+  "author": "K2-field-extraction",
+  "status": "candidate",
+  "domain": "numerics",
+  "kind": "model",
+  "statement": "用原始交错采样的电压和电流求端口阻抗时，按各自的实际时刻提取同频相量。若先把前后两个半步电流平均到整步，检查这一步是否压低了电流幅值、抬高了阻抗峰。",
+  "scope": {
+    "model": "ec_fdtd_staggered_port",
+    "quantity": "impedancePeak",
+    "unit": "ohm",
+    "conditions": [
+      "限固定时间步、稳态单频或逐频稳态对照。端口电压与电流已按同一截面和参考方向分别从主网格与对偶网格构造。",
+      "确认原始电压取整步、电流取半步。以同一时间原点、覆盖完整周期的样本分别取复相量，再以电压除以非零电流。",
+      "核对各频点的复阻抗后，在声明的采样带内取最大幅值。"
+    ],
+    "exclusions": [
+      "边电流未必等于端口总电流。需先核对积分路径与空间采样。",
+      "已作时间对齐的端口数据不再补偿半步。仅错开时间标签会改变相位，和两点平均造成的幅值误差要分开查。",
+      "近零电流、非稳态短窗或采样不足时不据此判断峰值。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "dt",
+      "unit": "s",
+      "meaning": "相邻整步之间的时间"
+    },
+    {
+      "name": "Vport",
+      "unit": "V",
+      "meaning": "按实际整步时刻提取的端口电压相量"
+    },
+    {
+      "name": "Iport",
+      "unit": "A",
+      "meaning": "按实际半步时刻提取的端口电流相量"
+    },
+    {
+      "name": "Zport",
+      "unit": "ohm",
+      "meaning": "同频、同参考方向的端口复阻抗"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "liebig",
+      "workId": "liebig",
+      "sha256": "35dba9882b01ac67600c4aee08d1f43ac82616413b04ff06c49c42db928adf8b",
+      "section": "§2 图1、式(5a–b)及式(10)前的电压和电流采样时刻。两点平均的幅值对照为自制算例。",
+      "physicalPages": [
+        3,
+        4
+      ],
+      "printedPages": [
+        682,
+        683
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "liebig"
+  ],
+  "expectedEvidence": [
+    "portOrientation",
+    "spatialIntegration",
+    "sampleTimes",
+    "timeAlignment",
+    "complexVoltage",
+    "complexCurrent",
+    "impedanceSpectrum"
+  ],
+  "tags": [
+    "task:si",
+    "phase:model",
+    "operation:extract_impedance",
+    "risk:staggered_sampling"
+  ],
+  "example": "合成 8 Ω 电阻的正弦稳态数据，每周期 8 步。按各自时间取相量得到 8 Ω，半步电流两点平均后约为 8.66 Ω。",
+  "counterexample": "按数组下标直接配对整步电压和半步电流，因幅值比仍为 8 Ω 就认定相位也正确。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_ecfdtd_staggered_sampling"
+  ]
+}

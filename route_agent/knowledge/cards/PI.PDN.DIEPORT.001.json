@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.DIEPORT.001",
+  "version": 1,
+  "author": "K6-pdn8-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "comparative_method",
+  "statement": "比较板端供电方案时，把各自的复阻抗接回同一封装与片上电容模型，再从芯片焊盘比较频带内的峰值。即使把板端理想短接，封装电感与片上电容形成的峰也可能高于有阻尼的方案。",
+  "scope": {
+    "model": "die_port_board_termination",
+    "quantity": "impedancePeak",
+    "unit": "ohm",
+    "conditions": [
+      "取同一电源与回流参考、偏置和小信号工况。Zb 是从封装板端向外看的复阻抗，Zp 是封装供电回路串联阻抗，Zd 是片上电容支路阻抗。",
+      "对每个频点先将 Zp 与 Zb 串联，再与 Zd 并联，取端口阻抗幅值。除板端负载外保持各模型不变。记录峰位、峰高和较低频段的代价。"
+    ],
+    "exclusions": [
+      "板端短路仅为仿真对照。在同一频带下比较实际方案需使用各自的频变复阻抗，不能把电阻示例直接作为串阻建议。",
+      "支路相互耦合、封装内另有去耦或出现分布效应时，改用相应多端口模型。还需核对直流压降、稳压器动态和未采样频段。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Zb",
+      "unit": "ohm",
+      "meaning": "板端向电源方向所见的复阻抗"
+    },
+    {
+      "name": "Zp",
+      "unit": "ohm",
+      "meaning": "同一供电与回流路径的封装串联复阻抗"
+    },
+    {
+      "name": "Zd",
+      "unit": "ohm",
+      "meaning": "片上电容含损耗的复阻抗"
+    },
+    {
+      "name": "Zin",
+      "unit": "ohm",
+      "meaning": "从芯片焊盘看的并联等效复阻抗"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§8.3至8.4，图8-8至8-9，板端短接边界与芯片端等效电路。",
+      "physicalPages": [
+        262
+      ],
+      "printedPages": [
+        246
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§8.8，图8-17至8-18，板端模型替换和芯片端响应。",
+      "physicalPages": [
+        274
+      ],
+      "printedPages": [
+        258
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§8.14，式8-71前后，阻尼与低频阻抗的折中。本卡直接计算复数并联，不采用近似峰高。",
+      "physicalPages": [
+        289
+      ],
+      "printedPages": [
+        273
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "dieAndBoardPorts",
+    "boardTerminations",
+    "packagePath",
+    "dieBranch",
+    "complexSweep",
+    "peakSearch",
+    "lowFrequencyCost"
+  ],
+  "tags": [
+    "task:impedance",
+    "phase:model",
+    "operation:compare_terminations",
+    "risk:port_mismatch"
+  ],
+  "example": "自制模型中，Zp 由 1 nH 与 10 mΩ 串联，Zd 由 100 nF 与 10 mΩ 串联。角频率为 10⁷ rad/s 时，板端短接与 80 mΩ 纯阻端接的 |Zin| 依次约为 14.3 和 91.0 mΩ。",
+  "counterexample": "角频率升至 10⁸ rad/s，两者依次为 505 和约 135.2 mΩ，排序反转。若从 10⁷ 扫至 2×10⁸ rad/s，二者最大样本分别约 505 和 139.1 mΩ，后一条曲线的峰位更低。两档角频率步长为 10⁵ 和 10⁴ rad/s。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_die_port_termination_ranking"
+  ]
+}

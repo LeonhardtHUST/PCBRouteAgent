@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "K8-20261230-B",
+  "role": "B",
+  "reviewer": "k2_pages_b",
+  "scope": "第 2、3 章物理 31–81 页，另查 8、9、30、82、149–153 页，共 60 页。第 51–53 页已在 K1 登记。新增 48 页，提取 19 页，查阅 29 页。物理 57 和 58 对应印刷 41 和 43，未见独立印刷第 42 页。",
+  "notes": [
+    "保留第 36、42、49、62、75、80 页的 6 项数值疑点。内部增益峰要求绕组电阻与负载电阻之比大于 0 且小于 1。第 75 页图例为降压级，升压导通路径另见第 71–72 页。",
+    "每周期 12 万步积分，独立复核电流过零和导通损耗。第 52 页的峰峰值不能直接对半当作相对周期均值的单侧偏差。",
+    "功率平衡求得相同输出的两组占空比分别为 0.6 和 0.9。独立积分的开关导通损耗为 60 和 65 mW。没有核验真实器件、闭环、板级波形或稳态温升。"
+  ],
+  "claims": {
+    "POWER.BOOST.COPPER.001": {
+      "sha256": "a13013b0d9ebbac4d263ac7896ff0f0637188a43becdf20e89735a1dfc7de97c",
+      "decision": "advisory_only"
+    },
+    "POWER.BOOST.EXTREMA.001": {
+      "sha256": "30e501ee5715cf9bdca2f2d53653c2b390d0d0ff96f9aa3720255d3efe67fddb",
+      "decision": "advisory_only"
+    },
+    "POWER.BUCK.VALLEY.001": {
+      "sha256": "149de62e74abaaf2c5a29e9e564b1c096dc152b197f6b0b4552e6bdfb8aea30c",
+      "decision": "advisory_only"
+    },
+    "POWER.SWITCH.RMS.001": {
+      "sha256": "a5138a6bc8028d181f5566b0313e277b6cc4a8c268d976a1471370c9fc7211eb",
+      "decision": "advisory_only"
+    }
+  }
+}

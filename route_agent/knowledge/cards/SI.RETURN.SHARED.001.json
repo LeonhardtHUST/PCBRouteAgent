@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "id": "SI.RETURN.SHARED.001",
+  "version": 1,
+  "author": "K3-pi-extraction",
+  "status": "candidate",
+  "domain": "si",
+  "kind": "measurement",
+  "statement": "排查静态控制脚的毛刺时，同时观察发送端和接收端的地电位。共用导体上的电流变化能让信号和发送端地一起移动，发送端本地测量可能看不到接收端实际承受的扰动。",
+  "scope": {
+    "model": "shared_return_reference",
+    "quantity": "transientVoltageDeviation",
+    "unit": "V",
+    "conditions": [
+      "确认两个端点、共用回路及可能同时切换的负载。用同一时间基准记录负载电流、信号和两端参考电位。",
+      "分别求两端信号相对各自参考地的电压。保留接收引脚处的波形，与该器件的输入阈值和持续时间条件比较。",
+      "固定测点、带宽与接线，比较干扰负载静止和切换时的结果。只用适合各端共模范围与隔离要求的探测方式。"
+    ],
+    "exclusions": [
+      "两端参考可能同时移动。共模变化不能直接当作接收端差模噪声。",
+      "测量不能额外短接原来的回流路径。存在走线传播、串扰或探头拾取时，需分别排查，不能只按公共电阻估算。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Vtx",
+      "unit": "V",
+      "meaning": "发送脚相对发送端地的电压"
+    },
+    {
+      "name": "Vrx",
+      "unit": "V",
+      "meaning": "接收脚相对接收端地的电压"
+    },
+    {
+      "name": "groundShift",
+      "unit": "V",
+      "meaning": "发送端地电位减去接收端地电位"
+    },
+    {
+      "name": "sharedCurrent",
+      "unit": "A",
+      "meaning": "流过共用导体的电流，方向按选定端点记录"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "ti",
+      "workId": "ti",
+      "sha256": "317f4cb67ff85ae16c769592cabc0128e69f1eaff6a98747ef77be217564e6d2",
+      "section": "§§1.1、1.3、1.5 与图3，静态脚、共用阻抗及共模扰动",
+      "physicalPages": [
+        5,
+        7,
+        8
+      ],
+      "printedPages": [
+        1,
+        3,
+        4
+      ]
+    },
+    {
+      "sourceId": "ti",
+      "workId": "ti",
+      "sha256": "317f4cb67ff85ae16c769592cabc0128e69f1eaff6a98747ef77be217564e6d2",
+      "section": "§§2.2.1–2.2.2 图6 与§2.6.2，公共支路和接收端参考偏移。同步测量为本卡的核对方法。",
+      "physicalPages": [
+        11,
+        20
+      ],
+      "printedPages": [
+        7,
+        16
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "ti"
+  ],
+  "expectedEvidence": [
+    "driverGround",
+    "receiverGround",
+    "sharedSegments",
+    "switchingCurrent",
+    "synchronousWaveforms",
+    "probeLoading",
+    "receiverLimits"
+  ],
+  "tags": [
+    "task:si",
+    "phase:measure",
+    "operation:compare_references",
+    "risk:ground_bounce"
+  ],
+  "example": "在自制纯电阻模型中，2 A 电流流过 25 mΩ 共用段使发送端地升高 50 mV。若接收端地不动且信号线理想，发送端的本地低电平仍为 0 V，接收端读到 50 mV。",
+  "counterexample": "接收端地也升高 50 mV 时，两个引脚相对各自地的读数均为 0 V。只看相对外部参考的信号变化会误报。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_shared_return_reference"
+  ]
+}

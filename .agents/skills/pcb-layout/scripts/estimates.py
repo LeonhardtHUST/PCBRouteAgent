@@ -47,6 +47,14 @@ def target_mohm(noise_mv: float, step_a: float) -> float:
     return noise_mv / step_a
 
 
+def ccm_buck_capacitive_vpp(ripple_pp_a: float, period_s: float, effective_f: float) -> float:
+    """POWER.RIPPLE.BUCK.001. Ideal capacitor only, triangular ripple, steady CCM."""
+    _positive(ripple_pp_a, period_s, effective_f)
+    ripple = ripple_pp_a * period_s / (8 * effective_f)
+    _positive(ripple)
+    return ripple
+
+
 def srf_mhz(loop_nh: float, effective_nf: float) -> float:
     """P2 2.18. Series resonance of one mounted RLC branch."""
     _positive(loop_nh, effective_nf)

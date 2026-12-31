@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "K5-20261230-B",
+  "role": "B",
+  "reviewer": "k2_pages_b",
+  "scope": "核对中文全本第 215–250 页及第 14、251 页，共 38 页。第 220–221 页已收入 K1。本批新增 34 页，其中提取 9 页，查阅 25 页。",
+  "notes": [
+    "保留 24 处原有疑点，另列第 243 页的峰值比较基准。文中的数值均不作默认约束。",
+    "三张卡分别检查共用回路的电抗、两路复传递量的合成和重复激励下的振铃。复算只用独立设定的参数。"
+  ],
+  "claims": {
+    "PI.CAVITY.PARALLEL.001": {
+      "sha256": "5148fe85fe02cabf6b1ac205cb1e5cec13faa059d03eb6dc94e8089c3fa24410",
+      "decision": "advisory_only"
+    },
+    "SI.CAVITY.BALANCE.001": {
+      "sha256": "e9b1906cda5b2113ef6cd96be44b258fc83ed974f18efe486d88065590563081",
+      "decision": "advisory_only"
+    },
+    "SI.CAVITY.RING.001": {
+      "sha256": "c161d23d16a1c789582d1e94f3a71f9ece5e7fb1666647b655c95bd0e0709913",
+      "decision": "advisory_only"
+    }
+  }
+}

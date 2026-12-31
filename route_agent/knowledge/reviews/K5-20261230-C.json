@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "K5-20261230-C",
+  "role": "C",
+  "reviewer": "k2_claims_c",
+  "scope": "反查中文全本第 215、226–230、237、243、249 页及上下文第 225、231、235–236、238–240、250 页，共 17 页。",
+  "notes": [
+    "20 MHz 下五支路独立时为 20 mΩ。共用部分占 25% 时，五支路为 40 mΩ，一百支路也有 25.75 mΩ。未把 11.25 MHz 当作实物谐振频率。",
+    "平衡、激励不对称、传递路径不对称和两者并存时分别为 0、40、40、78 mΩ。两路相位差 90° 时约为 565.69 mΩ。",
+    "同极性的六个脉冲在整周期和半周期后分别按 0.81 和 −0.9 递推，末次到达后为 3.7766866501 和 0.24661 mV。"
+  ],
+  "claims": {
+    "PI.CAVITY.PARALLEL.001": {
+      "sha256": "5148fe85fe02cabf6b1ac205cb1e5cec13faa059d03eb6dc94e8089c3fa24410",
+      "decision": "advisory_only"
+    },
+    "SI.CAVITY.BALANCE.001": {
+      "sha256": "e9b1906cda5b2113ef6cd96be44b258fc83ed974f18efe486d88065590563081",
+      "decision": "advisory_only"
+    },
+    "SI.CAVITY.RING.001": {
+      "sha256": "c161d23d16a1c789582d1e94f3a71f9ece5e7fb1666647b655c95bd0e0709913",
+      "decision": "advisory_only"
+    }
+  }
+}

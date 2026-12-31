@@ -1,0 +1,114 @@
+{
+  "schemaVersion": 1,
+  "id": "SI.CAVITY.RING.001",
+  "version": 1,
+  "author": "K5-pdn7-extraction",
+  "status": "candidate",
+  "domain": "si",
+  "kind": "comparative_method",
+  "statement": "检查跨参考面的回流噪声时，保留边沿的极性、相对时刻和重复次数。若后续激励与残余振铃同相，受扰端电压可超过单次激励的峰值。只检查孤立边沿会漏掉这种累积。",
+  "scope": {
+    "model": "cavity_ringdown_superposition",
+    "quantity": "transientVoltageDeviation",
+    "unit": "V",
+    "conditions": [
+      "固定换层注入位置、受扰端口、平面边界和终端。在线性时不变范围取得单个已知回流脉冲在该端口的电压响应，记录时间基准和激励极性。",
+      "对形状相同的激励，按各自起点平移响应，再按实际幅度和符号加总。比较孤立脉冲和脉冲列时，保留每次到达前的残余响应。",
+      "实测或仿真时覆盖足够多的周期及末次激励后的衰减。分别报告相对静态参考的最大偏差、峰峰值和采样时刻。还需检查采样分辨率。"
+    ],
+    "exclusions": [
+      "自制算例只看每次脉冲刚到达后的采样值。它们不能证明整个波形的极值。方波的上升沿和下降沿可能激起相反响应，不能一概按同极性累加。",
+      "多模态时保留完整波形。若端口、脉冲形状或工作状态改变，需按新条件重新求解。线性叠加不含器件饱和或调节环路的状态切换。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "V0",
+      "unit": "V",
+      "meaning": "自制单模脉冲响应的起始电压"
+    },
+    {
+      "name": "period",
+      "unit": "s",
+      "meaning": "阻尼振铃的一个周期"
+    },
+    {
+      "name": "retention",
+      "unit": "1",
+      "meaning": "每经过一个周期保留的振幅比例"
+    },
+    {
+      "name": "spacing",
+      "unit": "s",
+      "meaning": "相邻脉冲起点的时间差"
+    },
+    {
+      "name": "count",
+      "unit": "1",
+      "meaning": "等幅同极性脉冲数"
+    },
+    {
+      "name": "samplePeak",
+      "unit": "V",
+      "meaning": "脉冲到达后各采样电压相对静态参考的最大绝对偏差"
+    },
+    {
+      "name": "u",
+      "unit": "1",
+      "meaning": "自各脉冲起点算起的时间除以振铃周期"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§7.8 图7-16，孤立边沿和周期激励的受扰电压。",
+      "physicalPages": [
+        237
+      ],
+      "printedPages": [
+        221
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§7.12及§7.16第2项，激励频谱与腔体响应要一起核对。等幅脉冲列与衰减余弦为自制对照。",
+      "physicalPages": [
+        243,
+        249
+      ],
+      "printedPages": [
+        227,
+        233
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "injectionLocation",
+    "victimPort",
+    "singlePulseResponse",
+    "polarities",
+    "pulseTimes",
+    "timeResolution",
+    "observationWindow",
+    "sampledDeviation"
+  ],
+  "tags": [
+    "task:si",
+    "phase:model",
+    "operation:check_repetition",
+    "risk:coherent_ringing"
+  ],
+  "example": "自制脉冲响应为 V0 × retention^u × cos(2πu)，u 为脉冲到达后经过的周期数。V0 = 1 mV，周期 10 ns，每周期保留 81% 振幅。六次同极性激励相隔 10 ns，第六次到达后读到约 3.777 mV。",
+  "counterexample": "相同六次激励改为相隔 5 ns，前一响应到下次脉冲时反相。六个到达后采样值的最大绝对值只有 1 mV，第六次为 0.24661 mV。仅凭脉冲数量或重复率无法判断累积程度。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_cavity_repeated_pulse_phase"
+  ]
+}

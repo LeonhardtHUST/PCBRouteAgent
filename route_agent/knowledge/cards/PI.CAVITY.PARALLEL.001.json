@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.CAVITY.PARALLEL.001",
+  "version": 1,
+  "author": "K5-pdn7-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "derivation",
+  "statement": "估算跨面电容阵列的并联数量时，先分清各支路独有的路径和共同路径。共用段的串联感抗不会随并联数等比例降低，可能使阵列始终达不到单孔基准的感抗。",
+  "scope": {
+    "model": "cavity_return_parallel_paths",
+    "quantity": "impedancePeak",
+    "unit": "ohm",
+    "conditions": [
+      "只在仿真中比较回流路径。单孔基准连接同一网络的两个参考面。跨面电容仅用于设计允许的交流回流，保留直流隔断。不得为比较而短接不同网络。",
+      "在远高于各安装支路自谐振频率、远离腔体模态且电长度很小的频段，确认容性分量、损耗和支路间互感均可忽略，再用等值纯感性支路初估。",
+      "固定端口和频点，核对安装回路、过孔及平面扩散路径的模型范围。共用段只计一次。改动布局后复查支路电流是否仍接近均分。"
+    ],
+    "exclusions": [
+      "独立支路等效只能初筛感抗。面阵列的边界、位置、耦合和损耗仍会改变模态频率与阻抗峰，不能据此指定电容数或孔距。",
+      "若支路间存在明显互感、局部激励或不均匀分流，需按实际多端口结构求解。单端口总感抗不能单独确定其中多少来自共用段。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Xvia",
+      "unit": "ohm",
+      "meaning": "同频点单孔基准回路的正感抗"
+    },
+    {
+      "name": "Xlocal",
+      "unit": "ohm",
+      "meaning": "单条跨面支路独有的感抗"
+    },
+    {
+      "name": "Xshared",
+      "unit": "ohm",
+      "meaning": "全部回流共同经过的串联感抗"
+    },
+    {
+      "name": "N",
+      "unit": "1",
+      "meaning": "相同独立支路的正整数个数"
+    },
+    {
+      "name": "Zpeak",
+      "unit": "ohm",
+      "meaning": "所选频点中该感性回路的最大阻抗幅值"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§7.5，式7-20及图7-9至7-10，安装回路与感性近似。",
+      "physicalPages": [
+        227,
+        228
+      ],
+      "printedPages": [
+        211,
+        212
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§7.6，式7-21至7-25，单孔参照、等值支路数量和面积密度。共用段为本卡的失效对照。",
+      "physicalPages": [
+        229,
+        230
+      ],
+      "printedPages": [
+        213,
+        214
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "allowedConnectivity",
+    "portPair",
+    "samplingBand",
+    "installedResonances",
+    "loopPartitions",
+    "sharedSegments",
+    "mutualCoupling",
+    "branchCurrents",
+    "sampledPeak"
+  ],
+  "tags": [
+    "task:impedance",
+    "operation:decouple",
+    "operation:change_via",
+    "phase:model",
+    "risk:shared_inductance"
+  ],
+  "example": "自制纯感性模型在 10 MHz 和 20 MHz 的单孔基准感抗分别为 10 和 20 mΩ。各独立支路的感抗为 50 和 100 mΩ，无共用段时五支并联，采样最大值为 20 mΩ。",
+  "counterexample": "若每支单独测量的结果不变，但四分之一的感抗来自同一共用段，五支并联的最大值为 40 mΩ。较高频点仅共用段就有 25 mΩ，再加支路也达不到 20 mΩ。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_cavity_parallel_floor"
+  ],
+  "derivation": {
+    "start": "在每个正频率采样点，以同一端口的 Xvia 作比较基准。取 N 条相同的独立感性支路，共用段串在并联组合之外。",
+    "steps": [
+      "若 Xshared 为零，N 条支路合成的感抗是 Xlocal/N。要使它不高于 Xvia，N 至少为 Xlocal/Xvia 向上取整。",
+      "若有固定共用段，则总感抗为 Xshared + Xlocal/N。只要 Xlocal 为正且 Xshared 不小于 Xvia，就没有满足该点比较条件的有限 N。"
+    ],
+    "result": "用相同 N 逐点比较总感抗与基准，另取总感抗的采样最大值 Zpeak。该结果不能保证抑制平面谐振。",
+    "errorKind": "approximation_without_bound"
+  }
+}

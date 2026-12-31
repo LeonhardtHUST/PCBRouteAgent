@@ -1,0 +1,171 @@
+{
+  "schemaVersion": 1,
+  "id": "POWER.DCM.IDLE.001",
+  "version": 1,
+  "author": "K10-dcm-extraction",
+  "status": "candidate",
+  "domain": "power",
+  "kind": "derivation",
+  "statement": "降压级进入断续导通后，开关关断期分成二极管续流和电感零电流两段。用负载电流核对电流脉冲的面积，再求出零电流段占比。只在周期末触零属于临界状态。",
+  "scope": {
+    "model": "buck_dcm_zero_interval",
+    "quantity": "zeroCurrentFraction",
+    "unit": "1",
+    "conditions": [
+      "理想单向续流降压级，周期稳态，0 < D < 1，Ts、L、Vin 和 R 均为有限正值。假设输出电压纹波足够小，电感电流从零线性上升、下降至零，再保持零。",
+      "先核 K = 2L/(R Ts) < 1−D，再用三段模型求解。D2 和 D3 必须为正。用电感电流面积复算负载电流 Vout/R，核对伏秒平衡。",
+      "第三段主开关和二极管都截止，理想电感电压与电流为零，输出电容仍向负载供电。实测需核对续流路径、栅极时序、测量带宽和零点误差。"
+    ],
+    "exclusions": [
+      "若求得 D3 为负，弃用断续解，不能把它裁成零。D3 为零时单列临界。有限采样无法分辨零电流持续时间时，不确认断续导通。",
+      "寄生振铃或单个零交点都不足以判定导通模式。强制双向同步整流、跳脉冲、多电感或明显非线性斜坡需另算。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "D",
+      "unit": "1",
+      "meaning": "主开关导通比例"
+    },
+    {
+      "name": "D2",
+      "unit": "1",
+      "meaning": "二极管续流时间占比"
+    },
+    {
+      "name": "D3",
+      "unit": "1",
+      "meaning": "电感电流持续为零的第三段时间占比"
+    },
+    {
+      "name": "Ts",
+      "unit": "s",
+      "meaning": "开关周期"
+    },
+    {
+      "name": "L",
+      "unit": "H",
+      "meaning": "电感量"
+    },
+    {
+      "name": "Vin",
+      "unit": "V",
+      "meaning": "输入直流电压"
+    },
+    {
+      "name": "Vout",
+      "unit": "V",
+      "meaning": "输出电压周期平均值"
+    },
+    {
+      "name": "R",
+      "unit": "ohm",
+      "meaning": "负载电阻"
+    },
+    {
+      "name": "K",
+      "unit": "1",
+      "meaning": "负载参数"
+    },
+    {
+      "name": "Ipk",
+      "unit": "A",
+      "meaning": "电感电流斜坡峰值"
+    },
+    {
+      "name": "M",
+      "unit": "1",
+      "meaning": "输出与输入直流电压之比"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§5.1，图5.3至5.4、式5.3至5.6，区分周期末触零和持续零电流。",
+      "physicalPages": [
+        151,
+        152
+      ],
+      "printedPages": [
+        137,
+        138
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§5.2，图5.7、式5.11至5.17，降压级三段电流路径及寄生振铃限制。",
+      "physicalPages": [
+        155,
+        156
+      ],
+      "printedPages": [
+        141,
+        142
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§5.2，图5.8至5.10、式5.18至5.28，伏秒平衡与电流三角形面积。",
+      "physicalPages": [
+        157,
+        158
+      ],
+      "printedPages": [
+        143,
+        144
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§5.2，图5.11、式5.29，降压变比的模式边界和负载依赖。",
+      "physicalPages": [
+        159
+      ],
+      "printedPages": [
+        145
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "power"
+  ],
+  "expectedEvidence": [
+    "unidirectionalFreewheel",
+    "dutyCycle",
+    "loadResistance",
+    "switchingPeriod",
+    "inductorSlope",
+    "pulseArea",
+    "diodeTurnOff",
+    "zeroIntervalResolution"
+  ],
+  "tags": [
+    "task:power_conversion",
+    "phase:model",
+    "operation:resolve_zero_interval",
+    "risk:zero_current"
+  ],
+  "example": "合成降压级取 Vin=6 V、D=0.25、L=4 μH、Ts=8 μs、R=8 Ω。Vout 为 3 V，电感峰值为 1.5 A。开关导通 2 μs，二极管续流 2 μs，余下 4 μs 电感电流为零。负载平均电流为 0.375 A。",
+  "counterexample": "保持其他参数，R 降至 4/3 Ω 时 D3=0。若 R 再降至 1 Ω，硬套断续解会得到 D3≈−0.133。此时应回到连续导通模型，理想平均输出为 1.5 V。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_dcm_buck_zero_interval_rejection"
+  ],
+  "derivation": {
+    "start": "伏秒平衡给出 M = Vout/Vin = D/(D + D2)。电感电流从零升至 Ipk = (Vin−Vout) D Ts/L。",
+    "steps": [
+      "将三角形面积除以完整周期得 Vout/R = Ipk (D + D2)/2。不能只除以两个导通段的总时长。",
+      "代入 K = 2L/(R Ts) 并消去 D2，得 K M² = D²(1−M)。取正根 M = 2/(1 + √(1 + 4K/D²))。"
+    ],
+    "result": "D2 = D(1−M)/M，D3 = 1−D−D2 = 1−D/M。",
+    "errorKind": "approximation_without_bound"
+  }
+}

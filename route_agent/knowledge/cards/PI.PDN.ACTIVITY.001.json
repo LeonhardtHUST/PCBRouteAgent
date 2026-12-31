@@ -1,0 +1,111 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.ACTIVITY.001",
+  "version": 1,
+  "author": "K6-pdn8-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "derivation",
+  "statement": "用每个开关沿同时接入的负载电容估算局部压降，保留最大值。相同的平均开关活动可以对应不同的瞬时取电量，仅凭平均动态功耗难以确定片上储能需求。",
+  "scope": {
+    "model": "on_die_charge_sharing",
+    "quantity": "transientVoltageDeviation",
+    "unit": "V",
+    "conditions": [
+      "考察一次接通至局部电荷重新分配完成的短时间。外部补流和泄漏可忽略，片上储能电容已充电，新接入的负载电容初始为零电压。",
+      "电容用指定偏压和工作状态下可参与本次分配的有效值，暂按常数处理。比较多次事件时，每次接通前均恢复相同初始状态。"
+    ],
+    "exclusions": [
+      "这里估计电荷重新分配后的电压，不包含回路电感、阻尼和传播产生的尖峰。其他初始电压需重新列电荷守恒式。",
+      "平均开关功耗换算还要求已知时钟、摆幅与充放电模式，并分离静态损耗。仅给出均值时不能据此报最坏压降。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "V0",
+      "unit": "V",
+      "meaning": "片上储能电容的初始电压"
+    },
+    {
+      "name": "Cs",
+      "unit": "F",
+      "meaning": "本次可参与分配的片上储能电容，取正值"
+    },
+    {
+      "name": "Cx",
+      "unit": "F",
+      "meaning": "同一沿接入的已放电负载电容总和"
+    },
+    {
+      "name": "V1",
+      "unit": "V",
+      "meaning": "接通后局部电压的均衡值"
+    },
+    {
+      "name": "drop",
+      "unit": "V",
+      "meaning": "本次电压下降量"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§8.2，图8-3、式8-1至8-7及图8-4。区分开关沿的电荷分配与平均活动估计。",
+      "physicalPages": [
+        254,
+        255
+      ],
+      "printedPages": [
+        238,
+        239
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§8.2，式8-8前后，局部与横向供电路径。两种开关序列为本卡自制对照。",
+      "physicalPages": [
+        257
+      ],
+      "printedPages": [
+        241
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "diePort",
+    "biasAndActivity",
+    "edgeCapacitances",
+    "initialVoltages",
+    "redistributionWindow",
+    "rechargeHistory",
+    "largestStep"
+  ],
+  "tags": [
+    "task:load_step",
+    "operation:estimate_die_droop",
+    "phase:model",
+    "risk:simultaneous_switching"
+  ],
+  "example": "自制两周期对照中，每周期开始前 Cs 为 18 nF，V0 为 1 V。若每次都接入 1 nF，均衡后的压降均约 52.63 mV。",
+  "counterexample": "若两周期分别接入 0 和 2 nF，平均每周期仍是 1 nF，第二次压降却达 100 mV。按平均电容计算会低估最坏一次。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_die_charge_sharing_peak_activity"
+  ],
+  "derivation": {
+    "start": "局部初始总电荷为 Cs × V0。接通后，两组电容共享电压 V1。",
+    "steps": [
+      "忽略外部电荷交换，由 (Cs + Cx) × V1 = Cs × V0 求得 V1。",
+      "计算 drop = V0 − V1。对逐沿得到的 drop 取最大值。"
+    ],
+    "result": "drop = V0 × Cx / (Cs + Cx)。当 V0 与 Cs 为固定正值时，最大的 Cx 对应最大的均衡压降。",
+    "errorKind": "approximation_without_bound"
+  }
+}

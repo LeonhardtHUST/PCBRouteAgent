@@ -1,0 +1,139 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.EDGEBALANCE.001",
+  "version": 1,
+  "author": "K7-pdn9-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "derivation",
+  "statement": "从 CMOS 输出活动估计供电纹波时，区分沟道电流和电源两轨间的净电流。负载电容在两条参考轨间的分配决定各沿取电量。即使周期平均电流相同，时钟基波上的电压摆幅也可能不同。",
+  "scope": {
+    "model": "dual_reference_clock_load",
+    "quantity": "transientVoltageDeviation",
+    "unit": "V",
+    "conditions": [
+      "单个理想输出在 Vss 和 Vdd 之间来回切换，每周期各一次。上升和下降起点相隔半周期，均按时长 w 的线性斜坡近似，0<w<T/2。",
+      "把两轨间的标称摆幅 V 作为取电估计的固定输入。输出只通过 Cg 和 Cp 耦合到两条参考轨，忽略漏电、短路电流、相邻线耦合和其他开关活动。",
+      "由近似电流和线性供电阻抗计算时钟基波电压的单侧振幅。供电变化很小时才可忽略负载与供电之间的反馈。"
+    ],
+    "exclusions": [
+      "占空、斜率或时序不对称时需按各沿实际波形求复频谱。一个周期内切换次数不同的逻辑不能沿用本例。",
+      "基波相消不能排除二倍频、其他谐波和启动瞬态。仅凭基波幅值无法判断时域总峰或电压是否越限。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Cg",
+      "unit": "F",
+      "meaning": "输出与 Vss 间的电容"
+    },
+    {
+      "name": "Cp",
+      "unit": "F",
+      "meaning": "输出与 Vdd 间的电容"
+    },
+    {
+      "name": "V",
+      "unit": "V",
+      "meaning": "电源轨间标称电压，取正值"
+    },
+    {
+      "name": "T",
+      "unit": "s",
+      "meaning": "输出波形完整周期"
+    },
+    {
+      "name": "w",
+      "unit": "s",
+      "meaning": "单次上升或下降持续时间"
+    },
+    {
+      "name": "a",
+      "unit": "1",
+      "meaning": "πw/T"
+    },
+    {
+      "name": "Zm",
+      "unit": "ohm",
+      "meaning": "供电端口在 1/T 处的阻抗幅值"
+    },
+    {
+      "name": "V1",
+      "unit": "V",
+      "meaning": "供电电压基波的单侧振幅"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§9.4，图9-2至9-3，单参考负载的充放电路径。",
+      "physicalPages": [
+        323
+      ],
+      "printedPages": [
+        307
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§§9.5至9.6，图9-8、式9-10，双参考负载及周期取电。等宽斜坡及谐波计算为本卡另设。",
+      "physicalPages": [
+        327,
+        329
+      ],
+      "printedPages": [
+        311,
+        313
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§9.13，式9-41，正弦分量的电流与电压幅值换算。",
+      "physicalPages": [
+        347
+      ],
+      "printedPages": [
+        331
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "referenceCapacitances",
+    "channelAndRailCurrents",
+    "swing",
+    "edgeTimes",
+    "netChargePerEdge",
+    "clockSpectrum",
+    "impedanceAtClock"
+  ],
+  "tags": [
+    "task:impedance",
+    "phase:model",
+    "operation:estimate_clock_ripple",
+    "risk:edge_imbalance"
+  ],
+  "example": "自制例取 V=1 V、T=1 ns、w=0.2 ns、Zm=1 Ω。Cg、Cp 各为 1 pF 时，两沿的净取电量各为 1 pC，平均电流 2 mA，时钟基波相消。",
+  "counterexample": "将 Cg 和 Cp 改成 1.5 pF 和 0.5 pF，平均电流仍为 2 mA，基波电压振幅变为约 1.871 mV。交换两只电容，基波幅值不变，复系数反号。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_pdn_edge_capacitance_harmonic"
+  ],
+  "derivation": {
+    "start": "输出上升时，上拉管提供两只电容的电流，但经 Cp 返回 Vdd 的部分应扣除。下降时，Vdd 经 Cp 向节点供电。",
+    "steps": [
+      "上升、下降两沿从 Vdd 到 Vss 的净取电量分别为 Cg×V 和 Cp×V，平均电流为 (Cg+Cp)×V/T。",
+      "线性斜坡给出两个矩形取电脉冲。基波上相隔半周期的两项相位相反，有限宽度使各自的幅值乘以 sin(a)/a。"
+    ],
+    "result": "V1 = 2×Zm×V×|Cg−Cp|×sin(a)/(a×T)。系数 2 把正频率复系数的模换为实正弦的单侧振幅。",
+    "errorKind": "approximation_without_bound"
+  }
+}

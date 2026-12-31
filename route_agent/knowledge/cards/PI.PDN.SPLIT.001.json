@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.SPLIT.001",
+  "version": 1,
+  "author": "K6-pdn8-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "comparative_method",
+  "statement": "增减同型号 MLCC 时，分别跟踪芯片端阻抗曲线凹口两侧的峰。并联会同时改变电容、安装电感和损耗。低频峰下降时，高频峰可能因阻尼减弱而升高，原峰频点的阻抗不足以比较方案。",
+  "scope": {
+    "model": "die_port_split_resonances",
+    "quantity": "impedancePeak",
+    "unit": "ohm",
+    "conditions": [
+      "在同一小信号工况下，用 Zu 表示从板上接入点看向上游的阻抗，Zm 表示单颗已安装 MLCC 的阻抗。仅在各支路等同且可忽略互耦时用 Zm/N 表示阵列。",
+      "先将 Zu 与 Zm/N 并联，再串入共用封装阻抗 Zp，最后与片上支路 Zd 并联。按相同端口和频带比较幅值，细化峰附近步长，保留各峰频率与高度。"
+    ],
+    "exclusions": [
+      "共用走线、过孔与扩散路径不能随颗数均分。器件偏压、容差和安装差异需另扫，支路耦合时按实际网络重算。",
+      "未出现两个分离峰时按实际峰数记录，检查频带边缘。有限网格的结果只比较样本，不能证明全带达标或器件数量最优。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "N",
+      "unit": "1",
+      "meaning": "相同 MLCC 支路的正整数数量"
+    },
+    {
+      "name": "Zu",
+      "unit": "ohm",
+      "meaning": "上游小信号复阻抗"
+    },
+    {
+      "name": "Zm",
+      "unit": "ohm",
+      "meaning": "单颗 MLCC 含安装路径的复阻抗"
+    },
+    {
+      "name": "Zp",
+      "unit": "ohm",
+      "meaning": "共用封装回路复阻抗"
+    },
+    {
+      "name": "Zd",
+      "unit": "ohm",
+      "meaning": "片上储能支路复阻抗"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§8.9，图8-21至8-22，封装与片上支路接入板端网络的拓扑。本卡改用自制的上游串联支路。",
+      "physicalPages": [
+        277
+      ],
+      "printedPages": [
+        261
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§8.16，图8-37至8-38，同值并联时的阻尼变化与封装限制。",
+      "physicalPages": [
+        297
+      ],
+      "printedPages": [
+        281
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§8.18，图8-43，独立电容阵列与组合后的端口响应。扫频参数为本卡自选。",
+      "physicalPages": [
+        301
+      ],
+      "printedPages": [
+        285
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "componentCounts",
+    "assembledBranches",
+    "sharedPath",
+    "upstreamNetwork",
+    "dieBranch",
+    "frequencyGrid",
+    "localExtrema",
+    "refinedSweep"
+  ],
+  "tags": [
+    "task:impedance",
+    "operation:decouple",
+    "phase:model",
+    "risk:split_resonances"
+  ],
+  "example": "自制串联支路参数依次为电阻、电感、电容。Zu 取 10 mΩ、6 nH、10 µF，Zm 取 40 mΩ、1 nH、400 nF。Zp 取 10 mΩ 和 1 nH，Zd 取 5 mΩ 和 100 nF。角频率从 10⁶ 扫至 2×10⁸ rad/s，N 从 1 增至 8，低频峰约从 321 降到 104 mΩ。",
+  "counterexample": "同一扫描中，高频峰从约 350 升至 555 mΩ，峰位也向高频移动。若只把封装串联电阻改为零，高频峰则从约 432 升至 1109 mΩ。两档角频率步长为 10⁵ 和 10⁴ rad/s。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_parallel_mlcc_split_peak_tradeoff"
+  ]
+}

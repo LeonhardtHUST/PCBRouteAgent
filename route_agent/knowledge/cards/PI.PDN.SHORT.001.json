@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.SHORT.001",
+  "version": 1,
+  "author": "K4-pdn4-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "comparative_method",
+  "statement": "用过孔对的双端口数据提取回路阻抗时，先在仿真模型中短接远端口。原始双端口 S11 默认另一端匹配，直接换算会把端接影响带入结果。低阻抗还需检查复反射系数的保留位数。",
+  "scope": {
+    "model": "short_terminated_via_pair",
+    "quantity": "impedancePeak",
+    "unit": "ohm",
+    "conditions": [
+      "两端口均跨接电源和对应回流导体。冻结几何、端口方向和参考面，采用相同正实参考阻抗 Rref。几何改变后重新求解。",
+      "在模型中短接端口 2，重新求得端口 1 的复反射 Γ。等价的波变量消元为 Γ = S11 − S12 S21/(1 + S22)。分母接近零时先复查数值稳定性。",
+      "逐点算 Zin = Rref (1 + Γ)/(1 − Γ)。记录复数精度和频带，比较同一组频点的最大幅值。按 exp(+jωt) 约定，仅在正频率感性区检查 Im(Zin)/(2πf) 能否视为常量，f 以 Hz 计。"
+    ],
+    "exclusions": [
+      "Γ 接近 −1 时，量化可能抹掉 1 + Γ 的小残量。Γ 接近 +1 时，分母过小也会放大误差。仅有幅值或回波损耗 dB 值时不能反演复阻抗。",
+      "短路端接限于仿真，不可据此短接实板电源。模型未含真实电容端接。参考面、短路寄生或测量误差未确认时，不能把结果归因于孔壁本身。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Rref",
+      "unit": "ohm",
+      "meaning": "两端口共同的实参考阻抗"
+    },
+    {
+      "name": "Sij",
+      "unit": "1",
+      "meaning": "其余端口匹配时，从端口 j 到端口 i 的复散射系数"
+    },
+    {
+      "name": "Gamma",
+      "unit": "1",
+      "meaning": "远端短路后的近端复反射系数 Γ"
+    },
+    {
+      "name": "Zin",
+      "unit": "ohm",
+      "meaning": "近端电源对回流端的复输入阻抗"
+    },
+    {
+      "name": "Zpeak",
+      "unit": "ohm",
+      "meaning": "所选频点中 Zin 幅值的最大值"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§4.16 图4-22至4-23，孔对两端的端口和几何适用范围。",
+      "physicalPages": [
+        123,
+        124
+      ],
+      "printedPages": [
+        107,
+        108
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§4.16 图4-24至4-26、式4-73至4-75，短路反射、输入阻抗与表观电感。双端口消元和量化误差为本卡的自制对照。",
+      "physicalPages": [
+        125,
+        126
+      ],
+      "printedPages": [
+        109,
+        110
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "geometryRevision",
+    "portPairs",
+    "referencePlanes",
+    "referenceImpedance",
+    "termination",
+    "complexS",
+    "precisionCheck",
+    "sampledPeak",
+    "apparentInductance"
+  ],
+  "tags": [
+    "task:impedance",
+    "operation:change_via",
+    "phase:model",
+    "risk:port_termination",
+    "risk:roundoff"
+  ],
+  "example": "自制双端口内串联 10 mΩ 和 100 pH，参考阻抗为 50 Ω。角频率取 10⁷ 和 10⁸ rad/s，短路换算恢复 100 pH，两个采样点的最大阻抗幅值约为 14.14 mΩ。",
+  "counterexample": "保留匹配负载直接换算 S11，得到的最大幅值约为 50.01 Ω。若已正确短接却把 Γ 的实部和虚部分别四舍五入到小数点后三位，两点均会误算成 0 Ω。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_short_port_reflection_resolution"
+  ]
+}

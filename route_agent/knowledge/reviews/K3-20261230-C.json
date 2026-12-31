@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "id": "K3-20261230-C",
+  "role": "C",
+  "reviewer": "k2_claims_c",
+  "scope": "从五张卡反查全部 12 个引用页、4 页上下文和 4 个独立补查页。TI 1、5–13、18–20 及 Smith 1–7，共 20 页。",
+  "notes": [
+    "分段电容算例为 20 mV 和 40 mV。建议补查段内穿零的中途 5 mV 偏差。",
+    "并联模型 404、802 mΩ 只限特定频点。两组安装支路可有相同的约 79.58 MHz 谐振频率，带外净电抗有差异。",
+    "连通性应区分所查地铜与另一条旁路。共用阻抗算例不含感性、传播和探头拾取。五张卡均未作真实测量。"
+  ],
+  "claims": {
+    "PI.PDN.CHARGE.001": {
+      "sha256": "84452020335a44d8c6a8301859b82e0e9ca641690aa72267f4c3daa2fd45559f",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.FIXTURE.001": {
+      "sha256": "ecec5990ec93aaea7b373367418db4c4ea0a8b12d13b0389d4e080a2a4b1f8ba",
+      "decision": "advisory_only"
+    },
+    "PI.PDN.MOUNT.001": {
+      "sha256": "5e8b593490505611e8bb64ea3776d07f3656fdb1d21427a3e130ddde82bf5c80",
+      "decision": "advisory_only"
+    },
+    "SI.RETURN.GRID.001": {
+      "sha256": "05a232aad30637a988f96e84c3b554688a2c689027c0282179b761b5d69ce3b7",
+      "decision": "advisory_only"
+    },
+    "SI.RETURN.SHARED.001": {
+      "sha256": "95c7cd19fc2442a2414cd9edf225e6e4919c32d70416264e55b3ea71ab847fd9",
+      "decision": "advisory_only"
+    }
+  }
+}
