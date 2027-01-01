@@ -55,7 +55,8 @@ class BacktrackTests(unittest.TestCase):
         self.enterContext(patch.object(multi, "layout_score"))
         self.enterContext(patch.object(multi, "_ordinary", self.ordinary))
 
-    def ordinary(self, board, project, geometry, route, stage, *, paired=None, tried=None):
+    def ordinary(self, board, project, geometry, route, stage, *, paired=None, tried=None, conflicts=()):
+        self.assertFalse(conflicts)
         target = route["net"]
         self.calls.append(target)
         self.assertFalse(self.final.exists())
@@ -155,7 +156,8 @@ class CongestionTests(unittest.TestCase):
         geom = dict(electricalIntent=dict(nets={"C": dict(role="clock"), "V": dict(role="power")}))
         calls = []
 
-        def solve(board, project, geometry, route, stage, paired, seen):
+        def solve(board, project, geometry, route, stage, paired, seen, *, conflicts):
+            self.assertFalse(conflicts)
             name = route["net"]
             calls.append(name)
             if name == "V" and seen:
