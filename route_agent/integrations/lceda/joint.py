@@ -45,15 +45,17 @@ def _estimate(plan, geometry, targets, fast, power):
     return costs, report
 
 
-def _feedback(rows, digests):
+def _feedback(rows, digests, *, iterative):
     if type(rows) is not dict or rows.keys() != digests.keys():
         raise ValueError("missing or unexpected feedback candidate")
     json.dumps(rows, allow_nan=False)
     costs, intervals, models = {}, {}, set()
     weights = dict(si=1, pdn=1)
+    if iterative:
+        weights["thermal"] = 1
     unresolved = []
     for name, row in sorted(rows.items()):
-        if (type(row) is not dict or row.keys() - {"evidence"} != {"inputDigest", "modelDigest", "si", "pdn"}
+        if (type(row) is not dict or row.keys() - {"evidence"} != {"inputDigest", "modelDigest", *weights}
                 or row["inputDigest"] != digests[name]):
             raise ValueError(f"unbound or incomplete feedback for {name}")
         if type(row["modelDigest"]) is not str or not re.fullmatch("[0-9a-f]{64}", row["modelDigest"]):
@@ -87,6 +89,9 @@ def choose(plans: dict[str, dict], geometry: dict, *, evaluate=None) -> dict:
 
     A trusted Python evaluate(plans, geometry) receives copies once. For each key
     it returns inputDigest, modelDigest, si and pdn, plus optional raw evidence.
+    If evaluate.iterative is True, the router calls choose after each distinct
+    completion. Each row also requires thermal. The callback may nominate a
+    fast or power target for the next retry via evaluate.priority_net.
     The shared model SHA-256 freezes ports, stack, materials, band, operating
     conditions, objectives and error definitions. Each cost is a nonnegative
     normalized worst-case [lower, upper] interval, or None if unresolved.
@@ -123,10 +128,16 @@ def choose(plans: dict[str, dict], geometry: dict, *, evaluate=None) -> dict:
     if evaluate is None:
         estimates = optimize(costs, weights=dict.fromkeys(next(iter(costs.values())), 1))
         return dict(estimates, **base, mode="estimate", scope="added-copper", simulation=False, evidence=reports)
+    iterative = getattr(evaluate, "iterative", False) is True
     rows = evaluate(deepcopy(plans), deepcopy(geometry))
     try:
         rows = deepcopy(rows)
-        result = _feedback(rows, digests)
+        result = _feedback(rows, digests, iterative=iterative)
     except (TypeError, OverflowError) as exc:
         raise ValueError("invalid feedback data") from exc
+    if iterative:
+        target = getattr(evaluate, "priority_net", None)
+        if target is not None and (type(target) is not str or target not in fast | power):
+            raise ValueError("invalid feedback priority net")
+        base["priorityNet"] = target
     return dict(result, **base, mode="feedback", simulation=None, evidence=rows)

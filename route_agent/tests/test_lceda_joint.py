@@ -157,6 +157,136 @@ class JointTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 choose(plans, self.geom, evaluate=lambda *_: rows)
 
+    def iterative_search(self, evaluate, *, retries=2):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        board = root / "base.kicad_pcb"
+        board.write_text("[]")
+        self.final = root / "routed.kicad_pcb"
+        geometry = root / "geometry.json"
+        geometry.write_text(json.dumps(self.geom))
+        prepared = dict(geometry=geometry, baseline="base", mapping="mapping")
+        self.stages = []
+
+        def route_stage(current, project, geometry, route, stage, paired, seen, *, conflicts):
+            net = route["net"]
+            self.stages.append(net)
+            line = next(r for r in self.plan["lines"] if r["net"] == net)
+            line = dict(line, x2=line["x2"] + len(seen))
+            seen.add(line["x2"])
+            path = stage / net
+            path.write_text(json.dumps([*json.loads(current.read_bytes()), line]))
+            return path, dict(lines=[line], vias=[])
+
+        def extract(baseline, path, mapping, nets):
+            return dict(plan=dict(unit="mil", lines=json.loads(path.read_bytes()), vias=[]))
+
+        evaluate.iterative = True
+        api = SimpleNamespace(extract_delta=extract)
+        with patch.dict(sys.modules, {"route_agent.integrations.lceda.world_api": api}), \
+                patch.object(multi, "_route_stage", route_stage), patch.object(multi, "_MAX_BACKTRACKS", retries), \
+                redirect_stdout(io.StringIO()) as log:
+            multi.route_multi(prepared, board, root / "rules", self.geom["netRoutes"], evaluate=evaluate)
+        return json.loads(log.getvalue())["jointRouting"]
+
+    def test_iterative_priority_changes_replay_and_thermal_breaks_tie(self):
+        calls = []
+
+        def evaluate(plans, geometry):
+            calls.append((list(plans), self.stages.copy()))
+            evaluate.priority_net = "C"
+            self.assertEqual(geometry, self.geom)
+            self.assertEqual(plans["0"], self.plan)
+            rows = self.feedback(plans, geometry)
+            for key, row in rows.items():
+                row.update(si=[1, 1], pdn=[1, 1], thermal=[len(plans) - 1 - int(key)] * 2)
+            plans["0"].clear()
+            geometry.clear()
+            return rows
+
+        result = self.iterative_search(evaluate)
+        # A persistent clock hint wins the first tie. The rail still gets a turn.
+        self.assertEqual(calls, [(["0"], list("CV")), (["0", "1"], list("CVCV")),
+                                 (["0", "1", "2"], list("CVCVV"))])
+        self.assertEqual([r["costs"]["0"]["thermal"] for r in result["iterations"]], [0, 1, 2])
+        self.assertEqual(result["winner"], "2")
+        self.assertEqual(result["evidence"]["2"]["evidence"], dict(refinements=1))
+        self.assertEqual([r["x2"] for r in json.loads(self.final.read_bytes())], [110, 111])
+
+    def test_iterative_duplicate_paths_preserve_hint_and_completion_budget(self):
+        def search(directory, *args):
+            for i in range(4):
+                path = directory / str(i)
+                path.write_text(json.dumps(self.variant(100 + i, 10)["lines"]))
+                if i < 3:
+                    self.assertEqual((yield path), "V")
+                    self.assertEqual((yield path), "V")
+                else:
+                    yield path
+            self.fail("exceeded completion budget")
+
+        calls = []
+
+        def evaluate(plans, geometry):
+            calls.append(len(plans))
+            evaluate.priority_net = "V"
+            return {key: dict(row, si=[0, 0], pdn=[0, 0], thermal=[int(key)] * 2)
+                    for key, row in self.feedback(plans, geometry).items()}
+
+        with patch.object(multi, "_search", search):
+            result = self.iterative_search(evaluate)
+        self.assertEqual(calls, [1, 2, 3, 4])
+        self.assertEqual(result["winner"], "0")
+
+    def test_iterative_contradiction_or_uncertainty_blocks_publication(self):
+        def evaluate(plans, geometry):
+            rows = self.feedback(plans, geometry)
+            rows["0"].update(si=[1, 1], pdn=[1, 1], thermal=[0, 0])
+            if "1" in rows:
+                rows["1"]["thermal"] = thermal
+            return rows
+
+        for thermal in ([1, 1], None, [0, 1]):
+            with self.subTest(thermal=thermal), self.assertRaisesRegex(multi.RouteRejected, "inconclusive"):
+                self.iterative_search(evaluate, retries=1)
+            self.assertEqual(self.stages, list("CVV"))
+            self.assertFalse(self.final.exists())
+
+    def test_iterative_rejects_bad_feedback_before_next_replay(self):
+        def evaluate(plans, geometry):
+            rows = self.feedback(plans, geometry)
+            for row in rows.values():
+                row["thermal"] = [1, 1]
+            if len(plans) == 2:
+                edit(rows)
+            return rows
+
+        def exhausted(rows):
+            raise multi.SearchExhausted("callback failed")
+
+        def switch_model(rows):
+            for row in rows.values():
+                row["modelDigest"] = "b" * 64
+
+        for edit, error in (
+            (lambda rows: rows["0"].pop("thermal"), "incomplete"),
+            (lambda rows: rows["1"].update(thermal=[2, 1]), "invalid thermal"),
+            (lambda rows: rows["0"].update(inputDigest="b"*64), "unbound"),
+            (lambda rows: rows.pop("0"), "missing"),
+            (switch_model, "model changed"),
+            (exhausted, "callback failed"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                self.iterative_search(evaluate)
+            self.assertEqual(self.stages, list("CVV"))
+            self.assertFalse(self.final.exists())
+
+        for target in ("GND", "unknown", False, ["C"]):
+            evaluate.priority_net = target
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, "priority net"):
+                self.iterative_search(evaluate)
+            self.assertEqual(self.stages, list("CV"))
+            self.assertFalse(self.final.exists())
+
     def test_publish_only_a_bound_completion_and_propagate_integrity_failures(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         board = root / "base.kicad_pcb"

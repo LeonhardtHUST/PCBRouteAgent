@@ -793,6 +793,7 @@ def _search(directory, board, project, geometry, routes, joint):
     conflicts = [[] for _ in routes]
     retries = Counter()
     prefix = []
+    priority_net = None
     for retry in range(_MAX_BACKTRACKS + 1):
         current, paired = (prefix[-1][0], prefix[-1][2].copy()) if prefix else (board, {})
         start_index = len(prefix)
@@ -811,7 +812,7 @@ def _search(directory, board, project, geometry, routes, joint):
                 raise
             reason = failure
         else:
-            yield current
+            priority_net = yield current
             if not joint:
                 return
             corridors = ()
@@ -837,12 +838,13 @@ def _search(directory, board, project, geometry, routes, joint):
             if reason is not None:
                 raise reason
             return
-        # Give each implicated net a turn, even if another net blocks more
-        # corridors or has just acquired a fresh prefix.
+        # Congestion comes first. Rotate retries before breaking ties by
+        # feedback, so even a persistent hint cannot monopolize the budget.
         def priority(start):
             pressure, previous = pending[start]
             i = len(previous)
-            return pressure > 0, -retries[i] if pressure else 0, pressure, -len(tried[start]), i
+            turns = retries[i] if pressure or priority_net is not None else 0
+            return pressure > 0, -turns, pressure, routes[i]["net"] == priority_net, -len(tried[start]), i
 
         start = max(pending, key=priority)
         _, prefix = pending.pop(start)
@@ -859,23 +861,47 @@ def _select(candidates, prepared, geometry, evaluate):
         return delta["plan"]
 
     paths, plans, seen = {}, {}, set()
-    try:
-        for path in candidates:
-            plan = extract(path)
-            signature = _route_signature(plan)
-            if signature not in seen:
-                key = str(len(paths))
-                paths[key], plans[key] = path, plan
-                seen.add(signature)
-                if len(paths) == _MAX_COMPLETIONS:
-                    break
-    except SearchExhausted:
-        if not paths:
-            raise
-    decision = choose(plans, geometry, evaluate=evaluate)
+    iterative = getattr(evaluate, "iterative", False) is True
+    iterations, decision, priority_net = [], None, None
+    while len(paths) < _MAX_COMPLETIONS:
+        try:
+            path = next(candidates) if priority_net is None else candidates.send(priority_net)
+        except StopIteration:
+            break
+        except SearchExhausted:
+            if not paths:
+                raise
+            break
+        plan = extract(path)
+        signature = _route_signature(plan)
+        if signature in seen:
+            continue
+        key = str(len(paths))
+        paths[key], plans[key] = path, plan
+        seen.add(signature)
+        if iterative:
+            # Relative bounds can change as the common baseline improves.
+            # Only previously bound inputs and the model must remain fixed.
+            previous = decision
+            decision = choose(plans, geometry, evaluate=evaluate)
+            if "priorityNet" not in decision:
+                raise ValueError("feedback mode changed during search")
+            if previous is not None:
+                if previous["evidence"]["0"]["modelDigest"] != decision["evidence"]["0"]["modelDigest"]:
+                    raise ValueError("feedback model changed during search")
+                if not previous["inputDigests"].items() <= decision["inputDigests"].items():
+                    raise ValueError("feedback inputs changed during search")
+            priority_net = decision["priorityNet"]
+            iterations.append(dict(candidate=key, priorityNet=priority_net, winner=decision["winner"],
+                                   frontier=decision["frontier"], costs=decision["costs"]))
+    if decision is None:
+        decision = choose(plans, geometry, evaluate=evaluate)
+    else:
+        decision["iterations"] = iterations
     print(json.dumps(dict(jointRouting=decision), allow_nan=False))
     if decision["winner"] is None:
-        raise RouteRejected("inconclusive joint SI/PDN feedback")
+        domains = "SI/PDN/thermal" if iterative else "SI/PDN"
+        raise RouteRejected(f"inconclusive joint {domains} feedback")
     winner = decision["winner"]
     path = paths[winner]
     if evaluate is not None and input_digest(extract(path), geometry) != decision["inputDigests"][winner]:
