@@ -101,9 +101,10 @@ def execute(driver, request, solver=solve):
                         a, b, width, _ = pending[j]
                     if b in available and a not in available:
                         a, b = b, a
-                    driver.set_track_width(width/1e6)
                     if not driver.start_route(a[0]/1e6, a[1]/1e6, layer)["ok"]:
                         raise ValueError("PNS rejected route start")
+                    # PNS imports net-class dimensions at start_route.
+                    driver.set_track_width(width/1e6)
                     if not driver.route_to(b[0]/1e6, b[1]/1e6, MODE_WALKAROUND)["ok"]:
                         raise ValueError("PNS rejected proposed segment")
                     available.add(b)

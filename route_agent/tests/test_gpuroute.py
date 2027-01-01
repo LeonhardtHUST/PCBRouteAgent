@@ -96,6 +96,11 @@ class ReplayStandIn(SimDriver):
         self._board_path = "input.kicad_pcb"
         self.make_solution = make_solution
 
+    def set_track_width(self, width_mm):
+        if not self.is_routing():
+            raise RuntimeError("PNS imports the net class at route start")
+        super().set_track_width(width_mm)
+
     def save(self, target):
         text = "(kicad_pcb (version 1) (footprint keep)" + "".join(f'(net {c} "{n}")' for c, n in self.nets().items())
         for t in self.tracks():
