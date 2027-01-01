@@ -87,6 +87,8 @@ python -m scripts.lceda_coupon_feedback --run "$COUPON" --report "$REVIEWED_REPO
 
 在同一几何上另做离线对照。用模拟的 PDN 占比 1.05 和温升占比 1.10 触发 V_LED 重布，把孔数上限从 2 降至 1，试用 12 mil。实际从 8 线 2 孔变为 5 线 0 孔，指定孔链不变，工作板飞线及 DRC 均从 3 降到 0。此对照未写入宿主。上面的顶层试片电气模型不覆盖盲埋孔。
 
+后续[带盲埋孔、回流及偏置器件的联合复算](lceda-hdi-feedback.md)已用求解结果驱动重布。原厂重开的供电网为 30 mil、5 线 0 孔，LED_X 两盲一埋保留。新模型与上面的顶层试片有不同的端口和参考铜。
+
 ### RF24 电源输入磁珠
 
 `python -m scripts.lceda_gtr_bead --root "$RF24" --folder "$PIN_AUDIT" --out "$NEW_DIR"` 核对 RF24 的 FB13、FB14 和原理图引脚，再用解析式与 ngspice 计算单颗 MPZ1608S221ATA00 的零偏置阻抗。按 [TDK 参数表](https://product.tdk.com/system/files/dam/technicalsupport/tvcl/pdf/emc_beads_com_power_mpz1608_ecm.pdf#page=1)取值，假设 R1、L1、C1 并联后串联 R2，未独立核对原图。85 个频点的最大相对差为 4.68 × 10⁻¹³。模型在 100 MHz 为 247.74 Ω，直流为 39 mΩ，落在 [TDK 规格](https://product.tdk.com/system/files/dam/doc/product/emc/emc/beads/catalog/beads_commercial_power_mpz1608_en.pdf#page=2)内。
