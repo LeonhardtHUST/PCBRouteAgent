@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 from xml.etree import ElementTree
 
 import numpy as np
@@ -49,6 +50,11 @@ class Waves(unittest.TestCase):
         a, b = [(t, u), (current_time, current)], [(t, u), (current_time, -current)]
         s, _ = hdi.transform([a+b, b+a], 1)
         np.testing.assert_allclose(s, np.tile([[0, 1], [1, 0]], (len(hdi.FREQ), 1, 1)), atol=1e-12)
+        short = [(x[:600], y[:600]) for x, y in a+b]
+        matched = hdi.matched_window([a+b, b+a], [short, short[2:]+short[:2]], [a+b, b+a])
+        self.assertEqual(matched["cutoffS"], t[599])
+        self.assertEqual(matched["coarseToFineDelta"], 0)
+        self.assertEqual(matched["laserDelta"], 0)
         with self.assertRaisesRegex(ValueError, "short"):
             hdi.transform([a+b, b+a], .5)
 
@@ -99,6 +105,161 @@ class Waves(unittest.TestCase):
         log.write_text(f"Excitation signal length is: {steps-1} timesteps")
         with self.assertRaisesRegex(ValueError, "incomplete Gaussian"):
             hdi.recorded_samples(root, model, 0)
+
+
+class Laser(unittest.TestCase):
+    def setUp(self):
+        self.model = dict(z={1: 0, 15: -.1, 32: -1, 2: -1.1},
+                          vias=[dict(span=[1, 15], net="LED_X", radius=.0508, xy=[1, 3]),
+                                dict(span=[32, 2], net="LED_X", radius=.0508, xy=[2, 4])])
+        self.fine = [[0, 1, 2, 3], [2, 3, 4, 5], [-1.1, -1.05, -1, -.1, -.05, 0]]
+
+    def test_nested_radial_grid_and_axial_metal(self):
+        lines = hdi.refine_laser(self.fine, self.model)
+        self.assertEqual(lines[2], self.fine[2])
+        for axis, old in zip(lines[:2], self.fine[:2], strict=True):
+            self.assertEqual(len(axis), len(old)+8)
+            self.assertTrue(set(old).issubset(axis))
+        visited = set()
+
+        def metal(point):
+            visited.add(tuple(point))
+            return SimpleNamespace(GetName=lambda: "LED_X")
+
+        cs = SimpleNamespace(GetPropertyByCoordPriority=metal)
+        result = hdi.laser_resolution(lines, self.model, cs)
+        self.assertEqual(len(visited), 36)
+        for via in result:
+            self.assertEqual(via["diameterCellsXY"], [4, 4])
+            self.assertEqual(via["axialCells"], 2)
+            np.testing.assert_allclose(via["pitchMm"], [.0254, .0254, .05])
+        cs.GetPropertyByCoordPriority = lambda p: None if p[0] > 2 and p[2] < -1.05 else metal(p)
+        with self.assertRaisesRegex(ValueError, "missing laser metal"):
+            hdi.laser_resolution(lines, self.model, cs)
+
+    def test_missing_or_shifted_line_and_bad_drill(self):
+        for axis, point in ((0, 1.0254), (1, 4.0508), (2, -1.05), (2, -.05)):
+            lines = hdi.refine_laser(self.fine, self.model)
+            lines[axis].remove(point)
+            with self.subTest(axis=axis, point=point), self.assertRaisesRegex(ValueError, "diameter or depth"):
+                hdi.laser_resolution(lines, self.model)
+        lines = hdi.refine_laser(self.fine, self.model)
+        lines[1][lines[1].index(3)] += .001
+        with self.assertRaisesRegex(ValueError, "mesh outside budget"):
+            hdi.laser_resolution(lines, self.model)
+        self.model["vias"][1]["xy"][0] += .01
+        with self.assertRaisesRegex(ValueError, "center off grid"):
+            hdi.refine_laser(self.fine, self.model)
+        self.model["vias"][0]["radius"] = .04
+        with self.assertRaisesRegex(ValueError, "laser vias"):
+            hdi.refine_laser(self.fine, self.model)
+
+    def test_raw_staggered_excitation_changed_or_cut(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        dt = 1e-11
+        n = math.ceil(9/(math.pi*hdi.CUTOFF*dt))
+        for name, shift in (("et", 0), ("ht", .5)):
+            t = (np.arange(n)+shift)*dt
+            v = np.cos(2*np.pi*hdi.CENTER*(t-9/(2*np.pi*hdi.CUTOFF)))*np.exp(-(2*np.pi*hdi.CUTOFF*t/3-3)**2)
+            v[0] = 0
+            np.savetxt(root/name, np.column_stack([t, v]), fmt="%.6g")
+        hdi.check_pulse(root, dt, n)
+        (root/"ht").write_bytes((root/"et").read_bytes())
+        with self.assertRaisesRegex(ValueError, "Gaussian pulse"):
+            hdi.check_pulse(root, dt, n)
+        with self.assertRaisesRegex(ValueError, "Gaussian pulse"):
+            hdi.check_pulse(root, dt, n+1)
+
+    def test_reused_process_fixed_precision_log_requires_exact_nyquist(self):
+        dt = 1.146301385796091e-13
+        size = [69, 148, 38]
+        normal = ("FDTD simulation size: 69x148x38 --> 388056 FDTD cells\n"
+                  "FDTD timestep is: 1.1463e-13 s; Nyquist rate: 2295 timesteps @1.90059e+09 Hz")
+        fixed = ("FDTD simulation size: 69x148x38 --> 388056.00 FDTD cells\n"
+                 "FDTD timestep is: 0.00 s; Nyquist rate: 2295 timesteps @1900590250.00 Hz")
+        for log in (normal, fixed):
+            hdi.check_timestep(log, size, dt)
+        for log in (normal.replace("1.1463e-13", "0.00"), fixed.replace("2295", "2294"),
+                    fixed.replace("0250.00", "0251.00"), fixed.replace("388056", "388057")):
+            with self.subTest(log=log), self.assertRaisesRegex(ValueError, "Nyquist"):
+                hdi.check_timestep(log, size, dt)
+
+    def test_reuse_requires_pinned_identical_model_raw_files_and_verified_rebinding(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = root/"original"
+        source.mkdir()
+        model = dict(inputDigest="a"*64)
+        baseline = source/"model.json"
+        baseline.write_text(json.dumps(model, indent=2))
+        for level in ("coarse-1", "coarse-2", "fine-1", "fine-2"):
+            folder = source/level
+            folder.mkdir()
+            for name in ("et", "ht", "geometry.xml", "solver.log", "openEMS_stats.txt", "openEMS_run_stats.txt",
+                         "port_ut_1", "port_ut_2", "port_it_1", "port_it_2"):
+                (folder/name).write_text(level+name)
+        levels = dict(coarse={"cells": 10}, fine={"cells": 20})
+        summary = source/"summary.json"
+        summary.write_text(json.dumps(dict(model, **levels, status="HOLD", productAcceptance=None, refinements=1,
+                                           maxSteps=hdi.STEPS, rawSha256=hdi.raw_hashes(source), reportSha256="b"*64,
+                                           repairSha256="c"*64, diagnostics={})))
+        args = SimpleNamespace(laser=True, report_sha256="b"*64, repair_sha256="c"*64, repair=None,
+                               reuse_sweeps=[summary, hashlib.sha256(summary.read_bytes()).hexdigest()])
+
+        def replay():
+            out = Path(self.enterContext(tempfile.TemporaryDirectory()))
+            with patch.object(hdi, "analyze", return_value=(levels, {})) as analyze:
+                manifest = hdi.reuse_sweeps(out, model, args)
+                analyze.assert_called_once_with(out, model, False, audit=True)
+            self.assertEqual(manifest, hdi.raw_hashes(source))
+            self.assertEqual(manifest, hdi.raw_hashes(out))
+
+        replay()
+        args.report_sha256 = "d"*64
+        with self.assertRaisesRegex(ValueError, "independent readback"):
+            replay()
+        args.repair = root/"verified.json"
+        args.repair.write_text(json.dumps(dict(readbackSha256="e"*64)))
+        args.repair_sha256 = hashlib.sha256(args.repair.read_bytes()).hexdigest()
+        replay()
+        (source/"fine-1"/"port_it_2").write_bytes(b"changed probe")
+        with self.assertRaisesRegex(ValueError, "raw evidence"):
+            replay()
+        baseline.write_text(json.dumps(model))
+        with self.assertRaisesRegex(ValueError, "incompatible two-level"):
+            replay()
+        args.reuse_sweeps[1] = "0"*64
+        with self.assertRaisesRegex(ValueError, "digest"):
+            replay()
+
+    def test_third_mesh_cannot_confer_convergence_or_mask_nonpassivity(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        args = SimpleNamespace(laser=True, report_sha256="a"*64, repair=None, repair_sha256=None)
+        model = dict(inputDigest="b"*64, vias=[])
+        (root/"model.json").write_text(json.dumps(model))
+        levels = []
+        for i, value in enumerate((.97, .99, 1.000001)):
+            sample = dict(windowDelta=.0001, maxSingularValue=value, reciprocityResidual=0, incidentRatio=.9)
+            drive = dict(cells=100+i, durationS=8e-9, energyDecayed=i != 2)
+            levels.append((dict(samples=[sample], drives=[drive, drive]), np.eye(2)*value, []))
+        with (patch.object(hdi, "read_inputs", return_value=()), patch.object(hdi, "model", return_value=model),
+              patch.object(hdi, "read_network", side_effect=levels*3), patch.object(hdi, "matched_window", return_value={}),
+              patch.object(hdi, "audit_network", return_value=0.), patch("builtins.print")):
+            drive["durationS"] = 7e-9
+            with self.assertRaisesRegex(ValueError, "window insufficient"):
+                hdi.summarize(root, model, args)
+            drive["durationS"] = 8e-9
+            with patch.object(hdi, "raw_hashes", side_effect=[{}, {"laser-1/port_ut_1": "c"*64}]), \
+                    self.assertRaisesRegex(ValueError, "raw data changed"):
+                hdi.summarize(root, model, args)
+            hdi.summarize(root, model, args)
+        report = json.loads((root/"summary.json").read_bytes())
+        self.assertEqual((report["refinements"], report["status"]), (2, "HOLD"))
+        diag = report["diagnostics"]
+        self.assertTrue(diag["decreasingDelta"])
+        self.assertAlmostEqual(diag["meshDelta"], .02)
+        self.assertAlmostEqual(diag["laserDelta"], .010001)
+        for key in ("sampledPassive", "energyDecayed", "convergenceEstablished"):
+            self.assertFalse(diag[key])
 
 
 class Copper(unittest.TestCase):
