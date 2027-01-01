@@ -41,3 +41,4 @@ var/
 
 # Local agent instructions
 /AGENTS.local.md
+/.local/
