@@ -269,6 +269,20 @@ def _rescore(rank, measured):
     return failures, None if failures else optimize(costs, weights=rank["weights"], limits=rank["limits"])
 
 
+def _readback_anchors(anchors, candidate, via_id, vias):
+    """Use the reopened barrel coordinate in every mesh, never move physical copper."""
+    planned = [candidate["xMil"], candidate["yMil"]]
+    matches = [v for v in vias if v["PrimitiveId"] == via_id]
+    require(anchors.count(planned) == 1 and len(matches) == 1 and matches[0]["Net"] == "GND",
+            "missing or ambiguous return anchor")
+    actual = [matches[0]["X"], matches[0]["Y"]]
+    # The editor can serialize a decimal coordinate as the adjacent binary64.
+    # Keeping both would insert a zero-width cell at the same physical site.
+    require(all(math.isfinite(a) and math.isfinite(b) and math.nextafter(a, b) == b
+                for a, b in zip(planned, actual)), "return anchor moved")
+    return [actual if xy == planned else xy for xy in anchors]
+
+
 def verify(before, routed, final, folder, expected, review, out, *, check_margin_mm):
     """Compare original, pair-only and repoured copper under common physical assumptions."""
     modules = (feedback, transition, native, native.geometry, native.returns, pdn, pdn.dc,
@@ -286,6 +300,11 @@ def verify(before, routed, final, folder, expected, review, out, *, check_margin
     anchors = decision.get("referenceAnchorsMil", ())
     require(not anchors or check_margin_mm == model["checkMarginMm"], "changed PEEC margin")
     power = pdn.compare(routed, review, cfg["return"]["calibrationVia"], cfg["return"]["windowMil"], final)
+    if anchors:
+        _, snapshot = read(final)
+        require(sha(snapshot) == power["after"]["snapshot"], "changed return snapshot")
+        anchors = _readback_anchors(anchors, rebound["candidate"], power["binding"]["viaId"],
+                                    json.loads(snapshot)["state"]["Via"])
     out.mkdir(parents=True, exist_ok=False)
     via._write(out / "pdn.json", power)
     stages = {}
