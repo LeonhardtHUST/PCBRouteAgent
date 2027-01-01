@@ -20,7 +20,7 @@ Allegro 的板子，或者你自己接入的工具里的板子布线。
 
 本仓库延续了论文
 [PCBRouteAgent: How Close Are LLM Agents to Becoming PCB Routing Engineers?](https://arxiv.org/abs/2611.08175)
-所发布的代码。论文实验运行在 KiCad 引擎上，用同样的命令即可复现（见[复现论文](#复现论文)）。
+所发布的代码。[基准脚本](#运行论文测试集)沿用论文的 KiCad 数据集。更换模型或使用无模型基线不能视为复现论文中的模型成绩。
 
 ## 嘉立创工程
 
@@ -50,7 +50,7 @@ python -m route_agent.cli.pipeline status       # 本机装了什么
 这一步不需要任何 EDA 工具。需要 Python 3.12 或更新版本。
 
 ```bash
-git clone -b multi-engine https://github.com/chip-ai-agent/PCBRouteAgent.git && cd PCBRouteAgent
+git clone -b lceda https://github.com/LeonhardtHUST/PCBRouteAgent.git && cd PCBRouteAgent
 pip install -e .
 python -m route_agent.cli.pipeline bench examples/demo.simboard.json --out runs/demo
 ```
@@ -75,21 +75,21 @@ mkdir -p ~/.config/routeagent && cp .env.example ~/.config/routeagent/env && chm
 # 把你的 key 写进这个文件，然后：
 python -m route_agent.cli.pipeline status --probe
 python -m route_agent.cli.pipeline bench examples/demo.simboard.json --out runs/demo-llm \
-    --provider anthropic --model claude-opus-5-5
+    --provider openai --model gpt-4o
 ```
 
-`--provider` 可选 `anthropic`、`openai` 或 `none`（默认）。模型调用由服务商计费；
-`scripts/api_spend.py RUN_DIR` 可以报告一次运行的用量。
+`--provider` 可选 `openai` 或 `none`（默认）。模型调用由服务商计费；
+`scripts/api_spend.py RUN_DIR` 报告记录的用量。兼容 API 并不能证明后端模型的身份；请先确认实际模型及回退目标均不属于受限模型。
 
 ## KiCad
 
 ```bash
-git clone -b multi-engine --recurse-submodules https://github.com/chip-ai-agent/PCBRouteAgent.git && cd PCBRouteAgent
-(cd third_party/PCBWorld && bash tools/setup/setup_all.sh)      # 构建引擎；见其 docs/QUICKSTART.md
+export PCBWORLD_ROOT=/path/to/PCBWorld
+(cd "$PCBWORLD_ROOT" && bash tools/setup/setup_all.sh)      # 构建引擎；见其 docs/QUICKSTART.md
 conda activate pcbworld
 pip install -e ".[llm]"
 python -m route_agent.cli.pipeline bench BOARD_unrouted.kicad_pcb --out runs/one \
-    --provider anthropic --model claude-opus-5-5 --reward-config drc_dense_errors_only_eval
+    --provider openai --model gpt-4o --reward-config drc_dense_errors_only_eval
 ```
 
 已有 PCBWorld 检出时，设置 `PCBWORLD_ROOT=/path/to/PCBWorld`。保存的板子用 PCBWorld 官方评估器评分。
@@ -108,12 +108,12 @@ Allegro 支持目前是实验性的，详见 [docs/engines/allegro_zh.md](docs/e
 
 注意：Allegro 的 API 经常不稳定。如果运行超时，可能需要重试；这是 Allegro 一侧的问题，我们这边无法优化。
 
-## 复现论文
+## 运行论文测试集
 
 ```bash
 export PCBWORLD_DATA_ROOT=/path/to/datasets       # PCBWorld-Bench 测试集，用 PCBWorld 的工具准备
-scripts/run_pcbworld.sh -m claude-opus-5-5                # D2、D3-A、D3-B、D3-C
-scripts/run_pcbworld.sh -m claude-haiku-5-5 -s d3b        # 单个数据集
+scripts/run_pcbworld.sh                                   # D2、D3-A、D3-B、D3-C
+scripts/run_pcbworld.sh -m gpt-4o -s d3b                  # 单个数据集
 scripts/run_pcbworld.sh -m none -s "d3b d3c"              # 不调用模型
 python scripts/summarize.py runs/<run>                    # 已完成运行的结果表
 ```

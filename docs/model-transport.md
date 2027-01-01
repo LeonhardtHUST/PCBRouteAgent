@@ -2,6 +2,8 @@
 
 以下设置只影响 OpenAI-compatible Global 请求和可选的 `LLMDetailed` 工具回执。模型名称、参数量和供应商并不决定这些设置；先用非私密样本核实端点能力。默认脚本执行器、候选排序、原生引擎和宿主验收流程均不变。
 
+本分支不提供 Anthropic SDK、模型列表探测或 Claude 重规划入口。OpenAI 兼容链路也会在发送前拒绝可识别的 Claude 模型名或 Anthropic 官方端点；这不是对代理后端的身份认证。使用自定义网关前须确认实际模型以及所有回退目标。无法确认时保持默认的无模型执行；需要重放已有计划时使用 `file`。
+
 **Global 输入输出**。环境变量 `ROUTEAGENT_GLOBAL_TRANSPORT` 或 `make_global_provider("openai", transport=...)` 指定协议，默认 `vision-json`。四种组合：
 
 | 设置 | 输入 | 向接口发送 JSON object 模式 |

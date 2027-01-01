@@ -35,18 +35,18 @@ referenced as an independent Action, not vendored or relicensed.
 
 ## Third-party notices retained
 
-PCBRouteAgent depends on, and in one file derives from, the following work.
+PCBRouteAgent depends on the following work. Historical patch attribution is retained below.
 
 ## PCBWorld
 
-- Source: https://github.com/LGAI-Research/PCBWorld (pinned as the submodule `third_party/PCBWorld`, v1.0.1)
+- Source: https://github.com/LGAI-Research/PCBWorld (historical integration: `third_party/PCBWorld`, v1.0.1)
 - License: BSD 3-Clause, Copyright (c) 2026, LG Management Development Institute Co., Ltd. (LG AI Research)
 - Use: PCBRouteAgent imports `pcb_world` (engine wrapper, action primitives, layer mapping, DRC helper)
   and `eval.metrics` (official evaluator) from a PCBWorld checkout. No PCBWorld source file is
   copied into this repository.
-- `patches/pcbworld-anthropic-claude5-provider.patch` is a modification of PCBWorld's
-  `methods/llm_agent/policy/model_provider.py` and contains context lines of that file. It is
-  provided under PCBWorld's BSD 3-Clause License with the copyright notice above.
+- Earlier revisions included `patches/pcbworld-anthropic-claude5-provider.patch`, a modification of
+  PCBWorld's `methods/llm_agent/policy/model_provider.py` containing context lines of that file.
+  The patch is not shipped in this revision; previously distributed copies remain under PCBWorld's BSD 3-Clause License with the copyright notice above.
 
 ## PCBWorld-Engine and KiCad
 
