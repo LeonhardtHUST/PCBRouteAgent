@@ -314,4 +314,7 @@ class ConstraintTests(unittest.TestCase):
         with patch.object(planning, "_prepare", return_value={"geometry": fresh}), patch.object(planning, "_extract") as read:
             with self.assertRaisesRegex(ValueError, "archived electrical geometry"):
                 planning.verify_plan(request, root)
+            with patch.object(planning, "hard_reference", return_value=False):
+                with self.assertRaisesRegex(ValueError, "study geometry"):
+                    planning.verify_plan(request, root, geometry_sha256=planning._digest(archive))
             read.assert_not_called()

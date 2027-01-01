@@ -12,6 +12,14 @@ from .constraints import _conductors, _covers, _grounded, _planes, _point, _retu
 from .electrical import _positive, _reference_areas, validate_intent
 
 
+class ReferenceGap(ValueError):
+    """Reference copper is missing beyond the allowed transition approximation."""
+
+    def __init__(self, net, layer, reference, missing):
+        super().__init__("missing reference away from a transition")
+        self.details = dict(net=net, layer=layer, referenceLayer=reference, uncoveredAreaMm2=missing.area/1e12)
+
+
 def _stack(geometry, ids):
     stack = geometry.get("stackup", [])
     if (len(stack) != 2 * len(ids) - 1 or geometry["rules"].get("copper_stack", ids) != ids
@@ -109,7 +117,7 @@ def projection(plan, geometry, net, *, aperture_mm):
         if not missing.is_empty:
             windows = union_all([p.buffer(aperture_mm*1e6) for p in sites])
             if not windows.covers(missing) or any(not any(g.covers(p) for p in sites) for g in get_parts(missing)):
-                raise ValueError("missing reference away from a transition")
+                raise ReferenceGap(net, layer, ref, missing)
         sections.append(dict(layer=layer, referenceLayer=ref, uncoveredAreaMm2=missing.area/1e12,
                              uncoveredAxisMm=union_all(axes).difference(islands[ref]).length/1e6))
     return sections

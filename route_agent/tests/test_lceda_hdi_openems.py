@@ -1,0 +1,216 @@
+"""CPU controls for two-drive recovery, probe integrity and the HDI repair boundary."""
+import hashlib
+import json
+import math
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from xml.etree import ElementTree
+
+import numpy as np
+
+from scripts import lceda_hdi_openems as hdi
+
+
+def ground_xml(m):
+    root = ElementTree.fromstring('<Properties><Metal Name="GND"><Primitives/></Metal></Properties>')
+    for layer, points in hdi.ground_strips(m):
+        polygon = ElementTree.SubElement(root.find(".//Primitives"), "Polygon", NormDir="2", Priority="10",
+                                        Elevation=str(m["z"][layer]), QtyVertices=str(len(points[0])))
+        for x, y in zip(*points, strict=True):
+            ElementTree.SubElement(polygon, "Vertex", X1=f"{x:.6e}", X2=f"{y:.6e}")
+    return ElementTree.tostring(root, encoding="unicode")
+
+
+class Waves(unittest.TestCase):
+    def test_complex_two_port_with_unequal_coupled_drives(self):
+        incident = np.tile([[1j, .1], [.03, .8]], (len(hdi.FREQ), 1, 1))
+        expected = np.tile([[.01, .7j], [-.81j, .1]], (len(hdi.FREQ), 1, 1))
+        actual, ratio = hdi.scattering(incident, expected @ incident)
+        np.testing.assert_allclose(actual, expected, atol=1e-14)
+        np.testing.assert_allclose(ratio, 1)
+
+    def test_weak_nonfinite_or_duplicate_drives(self):
+        for value, reason in ((0, "vanishing"), (.01, "weak"), (np.nan, "invalid"), (np.inf, "invalid")):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, reason):
+                wave = np.tile(np.eye(2), (len(hdi.FREQ), 1, 1))
+                wave[-1, 1, 1] = value
+                hdi.scattering(wave, wave)
+        wave = np.ones((len(hdi.FREQ), 2, 2))
+        with self.assertRaisesRegex(ValueError, "nonisolated"):
+            hdi.scattering(wave, wave)
+
+    def test_staggered_sampling_of_a_matched_through(self):
+        t = np.arange(800)*5e-12
+        u = np.exp(-((t-1e-9)/1e-10)**2)
+        current_time = t+2e-13
+        current = np.exp(-((current_time-1e-9)/1e-10)**2)/50
+        a, b = [(t, u), (current_time, current)], [(t, u), (current_time, -current)]
+        s, _ = hdi.transform([a+b, b+a], 1)
+        np.testing.assert_allclose(s, np.tile([[0, 1], [1, 0]], (len(hdi.FREQ), 1, 1)), atol=1e-12)
+        with self.assertRaisesRegex(ValueError, "short"):
+            hdi.transform([a+b, b+a], .5)
+
+    def test_chopped_pulse_swapped_probe_and_incomplete_traces(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        model = dict(pads=[dict(x=1, y=-1, layer=1), dict(x=2, y=-1, layer=2)],
+                     z={1: 0, 16: -1, 31: -2, 2: -3}, vias=[],
+                     strips=[dict(layer=31, ends=[[15, -5], [21, -5]], width=.6)])
+        dt = 1e-13
+        steps = math.ceil(9/(math.pi*hdi.CUTOFF*dt))
+        (root/"openEMS_stats.txt").write_text(f"125\n{dt}\n{hdi.STEPS}\n0\n1\n")
+        (root/"geometry.xml").write_text(f"""
+<openEMS>
+<FDTD><Excitation f0="{hdi.CENTER}" fc="{hdi.CUTOFF}"/></FDTD>
+<XLines Qty="5"/><YLines Qty="5"/><ZLines Qty="5"/>
+{ground_xml(model)}<Properties><Excitation Name="port_excite_1"/></Properties>
+</openEMS>""")
+        for i, z in enumerate(((-1, 0), (-2, -3)), 1):
+            for kind, shift in (("ut", 0), ("it", .5)):
+                header = "\n".join(f"% coordinates: ({i/1000},-0.001,{h/1000}) m" for h in z)
+                if kind == "it":
+                    header = "\n".join(f"% coordinates: ({x/1000},{y/1000},{sum(z)/2000}) m"
+                                       for x, y in ((i-.1, -1.1), (i, -1)))
+                np.savetxt(root/f"port_{kind}_{i}", np.column_stack(((np.arange(641)*100+shift)*dt, np.ones(641))),
+                           header=header, comments="")
+        log = root/"solver.log"
+        log.write_text(f"Excitation signal length is: {steps} timesteps")
+        _, stats = hdi.recorded_samples(root, model, 0)
+        self.assertFalse(stats["energyDecayed"])
+        self.assertEqual(stats["maxTailRatio"], 1.)
+        with self.assertRaisesRegex(ValueError, "drive"):
+            hdi.recorded_samples(root, model, 1)
+        model["z"][16] = 0
+        with self.assertRaisesRegex(ValueError, "coordinates"):
+            hdi.recorded_samples(root, model, 0)
+        model["z"][16] = -1
+        current = root/"port_it_2"
+        raw = current.read_text()
+        current.write_text((root/"port_it_1").read_text())
+        with self.assertRaisesRegex(ValueError, "current probe"):
+            hdi.recorded_samples(root, model, 0)
+        current.write_text(raw.replace("-0.0025", "-0.0045"))
+        with self.assertRaisesRegex(ValueError, "current probe"):
+            hdi.recorded_samples(root, model, 0)
+        current.write_text("\n".join(raw.splitlines()[:-1]))
+        with self.assertRaisesRegex(ValueError, "sampling"):
+            hdi.recorded_samples(root, model, 0)
+        log.write_text(f"Excitation signal length is: {steps-1} timesteps")
+        with self.assertRaisesRegex(ValueError, "incomplete Gaussian"):
+            hdi.recorded_samples(root, model, 0)
+
+
+class Copper(unittest.TestCase):
+    def test_identical_mesh_cannot_substitute_missing_or_shifted_ground(self):
+        strip = dict(layer=16, ends=[[15, -6], [21, -6]], width=.6)
+        model = dict(strips=[strip], vias=[], z={16: -.3, 31: -1.3})
+        doc = ElementTree.fromstring(f"<openEMS>{ground_xml(model)}</openEMS>")
+        hdi.check_ground(doc, model)
+        model["strips"].append(dict(strip, layer=31))
+        with self.assertRaisesRegex(ValueError, "GND polygon count"):
+            hdi.check_ground(doc, model)
+        model["strips"].pop()
+        polygon = doc.find(".//Polygon")
+        for node, key, value in ((polygon, "Elevation", "-1.3"), (polygon, "Priority", "20"),
+                                 (polygon.find("Vertex"), "X1", "20.999")):
+            previous = node.get(key)
+            node.set(key, value)
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "GND polygon mismatch"):
+                hdi.check_ground(doc, model)
+            node.set(key, previous)
+
+    def test_stack_landings_return_and_antipad(self):
+        stack = []
+        for i, layer in enumerate(hdi.ORDER):
+            if i:
+                stack.append(dict(type="dielectric", thickness_mm=.08, zIndex=2*i-1, permittivity=4.5, lossTangent=0))
+            stack.append(dict(type="copper", id=layer, thickness_mm=.02, zIndex=2*i))
+        intent = dict(referenceLayers=[16, 31], referenceNet="GND", impedanceOhm=50)
+        pads = [dict(layer=i, reference=name, number=number, x=18, y=y, net="LED_X", shape="RECT", rotation=0)
+                for i, name, number, y in ((1, "R1", "2", -4), (2, "D2", "1", -15))]
+        lines = [dict(layer=layer, net="GND", width=.6, start=dict(x=15, y=y), end=dict(x=21, y=y))
+                 for layer in (16, 31) for y in (-4, -6, -15)]
+        g = dict(units="mm", stackup=stack, copper_layers=stack[::2], electricalIntent=dict(nets={"LED_X": intent}),
+                 pads=pads, lines=lines, vias=[dict(net="GND", x=16, y=-6, drill=.2, diameter=.6)],
+                 rules=dict(safe_clearance_mm=.2, hole_clearance_mm=.2))
+        plan = dict(unit="mil", lines=[], vias=[])
+        spans = [[1, 15], [15, 32], [32, 2]]
+        for y, span in zip((7, 9, 11), spans, strict=True):
+            plan["vias"].append(dict(net="LED_X", layers=span, x=18/.0254, y=y/.0254, diameter=24, drill=4))
+        for layer, start, end, n in ((1, 4, 7, 2), (15, 7, 9, 2), (32, 9, 11, 2), (2, 11, 15, 5)):
+            for i in range(n):
+                plan["lines"].append(dict(net="LED_X", layer=layer, width=10, x1=18/.0254, x2=18/.0254,
+                                          y1=(start+(end-start)*i/n)/.0254, y2=(start+(end-start)*(i+1)/n)/.0254))
+        self.assertAlmostEqual(hdi.model(plan, g)["z"][32], -1.81)
+        stack[1]["permittivity"] = None
+        with self.assertRaisesRegex(ValueError, "stack"):
+            hdi.model(plan, g)
+        stack[1]["permittivity"] = 4.5
+        plan["vias"][0]["x"] += 1
+        with self.assertRaisesRegex(ValueError, "landing"):
+            hdi.model(plan, g)
+        plan["vias"][0]["x"] -= 1
+        g["vias"][0]["y"] = -8
+        with self.assertRaisesRegex(ValueError, "return"):
+            hdi.model(plan, g)
+        g["vias"][0]["y"] = -6
+        lines.append(dict(layer=31, net="GND", width=.6, start=dict(x=15, y=-9), end=dict(x=21, y=-9)))
+        with self.assertRaisesRegex(ValueError, "antipad"):
+            hdi.model(plan, g)
+
+    def test_round_ends_and_layer_specific_bridge(self):
+        strips = [dict(layer=k, width=.6, ends=[[1, 1], [2, 1]]) for k in (16, 31)]
+        self.assertAlmostEqual(hdi.gap(strips, 16, [2.3, 1.4]), .2)
+        strips.append(dict(layer=16, width=.6, ends=[[2, 1], [4, 1]]))
+        self.assertAlmostEqual(hdi.gap(strips, 16, [3, 1]), -.3)
+        self.assertAlmostEqual(hdi.gap(strips, 31, [3, 1]), .7)
+
+    def test_only_append_gnd_to_the_frozen_input(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        run = root/"run"
+        agent = run/"agent"
+        baseline = agent/"conversion/baseline"
+        baseline.mkdir(parents=True)
+        (root/"1").mkdir()
+        g = dict(lines=[{"layer": 2}], vias=[{"x": 1}])
+        plan = dict(unit="mil")
+        original = hdi.input_digest(plan, g)
+        (baseline/"board.geometry.json").write_text(json.dumps(g))
+        delta = dict(plan=plan, report=dict(sourceDigest="a"*64, protected=dict(lines=1, vias=1)))
+        (agent/"delta.json").write_text(json.dumps(delta))
+        (root/"1"/"result.json").write_text(json.dumps(dict(plan=plan)))
+        receipt = dict(run="run", status="verified", independentReopen=True, fullBoardConnected=True,
+                       reopened=dict(drc={}), layerOrder=hdi.ORDER, sourceDigest="a"*64, savedDigest="b"*64,
+                       blindViasAdded=2, buriedViasAdded=1)
+        report = dict(receipt=receipt, receiptSha256="c"*64, reopenedCandidate="1",
+                      decision=dict(winner="1", inputDigests={"1": original}))
+        args = SimpleNamespace(run=run, report=root/"report.json", geometry=None, repair=None, repair_sha256=None)
+        args.report.write_text(json.dumps(report))
+        args.report_sha256 = hashlib.sha256(args.report.read_bytes()).hexdigest()
+        self.assertEqual(hdi.read_inputs(args), (plan, g))
+        args.geometry, args.repair = root/"geometry.json", root/"repair.json"
+        line = dict(layer=16, net="GND", width=1, x1=1, x2=2, y1=3, y2=3)
+        patch = dict(net="GND", layer=16, width=.0254, start=dict(x=.0254, y=-3*.0254), end=dict(x=.0508, y=-3*.0254))
+        changed = dict(g, lines=[*g["lines"], patch])
+
+        def replay():
+            repair = dict(unit="mil", net="LED_X", lines=[line], originalInputDigest=original,
+                          originalSavedDigest=receipt["savedDigest"], receiptSha256=report["receiptSha256"],
+                          inputDigest=hdi.input_digest(plan, changed))
+            args.repair.write_text(json.dumps(repair))
+            args.repair_sha256 = hashlib.sha256(args.repair.read_bytes()).hexdigest()
+            args.geometry.write_text(json.dumps(changed))
+            return hdi.read_inputs(args)
+
+        self.assertEqual(replay(), (plan, changed))
+        patch["layer"] = 31
+        with self.assertRaisesRegex(ValueError, "coordinates"):
+            replay()
+        patch["layer"] = 16
+        changed["vias"] = []
+        with self.assertRaisesRegex(ValueError, "scope"):
+            replay()
+        args.report_sha256 = "0"*64
+        with self.assertRaisesRegex(ValueError, "digest"):
+            replay()
