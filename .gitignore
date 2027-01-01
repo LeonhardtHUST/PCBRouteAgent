@@ -38,3 +38,6 @@ var/
 /third_party/PCBWorld/
 *.epcb2
 *.eprj3
+
+# Local agent instructions
+/AGENTS.local.md

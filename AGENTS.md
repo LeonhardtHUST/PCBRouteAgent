@@ -2,6 +2,7 @@
 
 ## 开始任务
 
+- 若仓库根目录存在 `AGENTS.local.md`，开始工作前读取并遵循其中的本地约定。该文件由 `.gitignore` 排除，可按各自的开发环境维护。
 - 先运行 `git status --short --branch`，确认基线与已有改动。只处理本任务范围的文件。开发环境、命令和故障排查见 [docs/development.md](docs/development.md)。
 - 阅读涉及模块的测试。对可独立验证的大任务，可以并行安排只读调查和互不重叠的实现，明确文件归属并由主负责人复验。存在前后依赖时顺序执行。
 - 本分支的嘉立创决策及四仓交接见 [doc/lceda/PCBRouteAgent.md](doc/lceda/PCBRouteAgent.md)。该目录记录方案，当前可用接口以代码和开发指南为准。World 与 Engine 位于相邻的 lceda-connect/modules 下，跨仓改动单独协调。
