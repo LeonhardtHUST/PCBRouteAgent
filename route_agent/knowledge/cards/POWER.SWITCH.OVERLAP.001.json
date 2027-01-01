@@ -1,0 +1,151 @@
+{
+  "schemaVersion": 1,
+  "id": "POWER.SWITCH.OVERLAP.001",
+  "version": 1,
+  "author": "K12-switch-extraction",
+  "status": "candidate",
+  "domain": "power",
+  "kind": "derivation",
+  "statement": "降压级带钳位感性负载时，关断时先由主开关两端电压上升，再由二极管接手电流。按这一顺序积分可估算单次关断能量。若有拖尾，需积分至尾流结束。",
+  "scope": {
+    "model": "clamped_buck_turnoff_overlap",
+    "quantity": "switchingEnergy",
+    "unit": "J",
+    "conditions": [
+      "正向电感电流连续，理想续流二极管从下母线指向开关节点。母线电压 Vin 为正常数，边沿内电感电流近似不变。忽略通态压降、反向恢复和寄生储能。",
+      "关断时电压由零线性升至 Vin，耗时 tv。随后电流由 Ioff 线性降至零，耗时 ti。若另计一次开通，先在 Vin 下将电流由零线性增至 Ion，再保持 Ion 将电压线性降至零，两段合计 ton。各时长为正，开通与关断电流分别取值。",
+      "按被动符号约定，在同一器件、同一时基核对完整边沿。按实际开通、关断次数加总互不重叠的各次能量，再除以完整周期 Ts 得到平均功率。"
+    ],
+    "exclusions": [
+      "存在拖尾、软开关、输出电容换能、反向恢复或钳位变化时，弃用三角形近似。改按实际电流路径分段积分，并单列储能变化。",
+      "若开通或关断能量已包括同一边沿的重叠损耗，不重复累加。单个边沿不能替代整周期损耗，估算也不代表实测温升。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Vin",
+      "unit": "V",
+      "meaning": "固定输入电压"
+    },
+    {
+      "name": "Ioff",
+      "unit": "A",
+      "meaning": "关断开始时的正向电感电流"
+    },
+    {
+      "name": "Ion",
+      "unit": "A",
+      "meaning": "开通时的正向电感电流"
+    },
+    {
+      "name": "tv",
+      "unit": "s",
+      "meaning": "关断时主开关电压上升时间"
+    },
+    {
+      "name": "ti",
+      "unit": "s",
+      "meaning": "关断时主开关电流下降时间"
+    },
+    {
+      "name": "ton",
+      "unit": "s",
+      "meaning": "开通时增流与降压合计时长"
+    },
+    {
+      "name": "Ts",
+      "unit": "s",
+      "meaning": "开关周期"
+    },
+    {
+      "name": "Eoff",
+      "unit": "J",
+      "meaning": "单次主开关关断重叠能量"
+    },
+    {
+      "name": "Eon",
+      "unit": "J",
+      "meaning": "单次主开关开通重叠能量"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§4.2.2，图4.24至4.25、式4.4至4.6。钳位负载下的换流顺序与边沿积分。",
+      "physicalPages": [
+        95,
+        96,
+        97
+      ],
+      "printedPages": [
+        80,
+        81,
+        82
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§4.5.2正文及图4.65至4.69。绝缘栅双极型晶体管的电流拖尾及关断损耗。",
+      "physicalPages": [
+        131,
+        132,
+        133
+      ],
+      "printedPages": [
+        116,
+        117,
+        118
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§4.6.3，式4.50至4.53。由每周期各项能量换算平均开关损耗。",
+      "physicalPages": [
+        141
+      ],
+      "printedPages": [
+        126
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "power"
+  ],
+  "expectedEvidence": [
+    "clampedInductiveLoad",
+    "alignedEdgeTraces",
+    "freewheelCurrent",
+    "turnOffCurrent",
+    "turnOnCurrent",
+    "tailWindow",
+    "switchingPeriod",
+    "eventCount"
+  ],
+  "tags": [
+    "task:power_conversion",
+    "phase:model",
+    "operation:integrate_turnoff_overlap",
+    "risk:truncated_tail"
+  ],
+  "example": "合成边沿取 Vin=6 V、Ioff=1.2 A、tv=10 ns、ti=20 ns，关断一次为 108 nJ。取 Ion=0.8 A、ton=15 ns，开通一次为 36 nJ。若每 8 μs 各一次，两项共 144 nJ，平均为 18 mW。",
+  "counterexample": "保持升压段不变，电流随后用 20 ns 仅降至 0.3 A，再用 40 ns 线性降至零。钳位维持 6 V，单次关断共 162 nJ。若在 30 ns 截断积分，漏掉 36 nJ。若仍按原三角形只计 108 nJ，还会低估前一段。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_switch_overlap_sequence_and_tail"
+  ],
+  "derivation": {
+    "start": "主开关电压未升至 Vin 前，续流二极管反偏，主开关仍承受 Ioff。电压达到 Vin 后，电感电流由两支路分担。",
+    "steps": [
+      "升压段的瞬时功率从零线性升至 Vin Ioff，面积为 Vin Ioff tv/2。接着电压保持 Vin，主开关电流降至零，面积为 Vin Ioff ti/2。",
+      "开通的两段线性斜坡分别积分得 Eon = Vin Ion ton/2。每周期各一次时，两项平均功率为 (Eoff + Eon)/Ts。"
+    ],
+    "result": "单次关断重叠能量 Eoff = Vin Ioff (tv + ti)/2。",
+    "errorKind": "approximation_without_bound"
+  }
+}

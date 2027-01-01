@@ -1,6 +1,6 @@
 # 维护 pcb-layout 知识库
 
-运行时只读取随 Agent 分发的[知识包](../route_agent/knowledge/manifest.json)。`K1-20261229` 至 `K10-20261230` 共 43 张卡，42 张仅供提示，绝缘卡保留人工复核。卡片不授予执行权限，也不给项目设限值。使用方法见[证据要求](../.agents/skills/pcb-layout/references/evidence-policy.md)和[离线物理评估](physics-studies.md)。
+运行时只读取随 Agent 分发的[知识包](../route_agent/knowledge/manifest.json)。`K1-20261229` 至 `K12-20261230` 共 51 张卡，50 张仅供提示，绝缘卡保留人工复核。卡片不授予执行权限，也不给项目设限值。使用方法见[证据要求](../.agents/skills/pcb-layout/references/evidence-policy.md)和[离线物理评估](physics-studies.md)。
 
 ## 复验与定位
 
@@ -60,6 +60,14 @@ python -m unittest route_agent.tests.test_lceda_layout_sources route_agent.tests
 | [POWER.DCM.BOUNDARY.001](../route_agent/knowledge/cards/POWER.DCM.BOUNDARY.001.json) | `test_dcm_critical_load_interior_minimum` | 只查占空比两端会漏掉中间断续区 |
 | [POWER.DCM.IDLE.001](../route_agent/knowledge/cards/POWER.DCM.IDLE.001.json) | `test_dcm_buck_zero_interval_rejection` | 拒绝零宽和负宽的零电流段 |
 | [POWER.DCM.RIPPLE.001](../route_agent/knowledge/cards/POWER.DCM.RIPPLE.001.json) | `test_dcm_buck_ripple_same_peak` | 电流峰值相同时，电容纹波随总导通占比先增后减 |
+| [PI.PDN.ASYMMETRY.001](../route_agent/knowledge/cards/PI.PDN.ASYMMETRY.001.json) | `test_pdn_change_one_branch_inductance` | 同样降低一条支路的电感，换一只电容后并联峰可能反向变化 |
+| [PI.PDN.BIASCURVE.001](../route_agent/knowledge/cards/PI.PDN.BIASCURVE.001.json) | `test_pdn_differential_bias_discharge` | 起点容值相同的两条偏压曲线，放出相同电荷后压降分处阈值两侧 |
+| [PI.PDN.CAPTOP.001](../route_agent/knowledge/cards/PI.PDN.CAPTOP.001.json) | `test_pdn_cap_top_transfer_not_driving_point` | 分别核对板端的驱动点阻抗与器件顶部探测的转移阻抗 |
+| [PI.PDN.LADDERLOSS.001](../route_agent/knowledge/cards/PI.PDN.LADDERLOSS.001.json) | `test_pdn_ladder_section_loss_scaling` | 增加模型段数时核对整件损耗，避免每段重复使用整件电阻 |
+| [POWER.SWITCH.CAPACITANCE.001](../route_agent/knowledge/cards/POWER.SWITCH.CAPACITANCE.001.json) | `test_switch_capacitance_energy_and_discharge_boundary` | 积分非线性电容的储能，并区分放电、回收和耗散 |
+| [POWER.SWITCH.DEADTIME.001](../route_agent/knowledge/cards/POWER.SWITCH.DEADTIME.001.json) | `test_switch_deadtime_clamp_and_polarity` | 根据电流方向与实际关断窗口判断触轨时刻及二极管续流电荷 |
+| [POWER.SWITCH.OVERLAP.001](../route_agent/knowledge/cards/POWER.SWITCH.OVERLAP.001.json) | `test_switch_overlap_sequence_and_tail` | 分段积分开通与关断能量，核对周期平均功率及截断尾流的漏计量 |
+| [POWER.SWITCH.RECOVERY.001](../route_agent/knowledge/cards/POWER.SWITCH.RECOVERY.001.json) | `test_switch_recovery_area_and_energy_balance` | 按恢复窗口与周期能量差交叉检查，避免漏计或重复计算恢复损耗 |
 
 ## 私有来源与覆盖
 
@@ -80,10 +88,10 @@ python -m scripts.lceda_layout_catalog "$BOOK_DIR" --legacy-index "$LEGACY_INDEX
 | --- | --- |
 | 文本层或旧索引有文本 | 12,671 页，含 DjVu 的 357 页 |
 | 无文本 | 75 页待看图，其中 DjVu 第 242、314、352 页无文本层。另有旧索引认定的 3 张封面和 9 页空白或页眉线 |
-| 已核对原页 | 441 页。147 页提取了相关内容，282 页仅查阅，11 页无新增方法，1 页因截断受阻 |
-| 未读 | 12,317 页，按文件查看 `--index` 的 `unreadRanges` |
+| 已核对原页 | 544 页。181 页提取了相关内容，351 页仅查阅，11 页无新增方法，1 页因截断受阻 |
+| 未读 | 12,214 页，按文件查看 `--index` 的 `unreadRanges` |
 
-解析成功不计入阅读覆盖。[原页记录](../route_agent/knowledge/index/readings.json)共 445 页，其中 4 页用于核对英文 PDN 第 5 章的重复与缺口。中文译本第 4、7、8、9、10 章已逐页核对，第 5 章只核对了若干位置，式 5-9 的符号仍待查。表 10-19 的文本层把阻抗单位读成 mQ、mH，页图核对为 mΩ。保留冲突历史，禁止自动替换或导入示例数值。ASME V&V 20 文件止于印刷第 1 页未完句。旧五书复审台账、原 71 条书目及待补规范见 `pending`，不并入本批覆盖。
+解析成功不计入阅读覆盖。[原页记录](../route_agent/knowledge/index/readings.json)共 548 页，其中 4 页用于核对英文 PDN 第 5 章的重复与缺口。中文译本第 4、5、7、8、9、10 章已逐页核对。式 5-9 的符号仍待查。表 10-19 的文本层把阻抗单位读成 mQ、mH，页图核对为 mΩ。保留冲突历史，禁止自动替换或导入示例数值。ASME V&V 20 文件止于印刷第 1 页未完句。旧五书复审台账、原 71 条书目及待补规范见 `pending`，不并入本批覆盖。
 
 ## 从原页到准入
 
@@ -99,6 +107,8 @@ python -m scripts.lceda_layout_catalog "$BOOK_DIR" --legacy-index "$LEGACY_INDEX
    第八批 [B](../route_agent/knowledge/reviews/K8-20261230-B.json) 核对《Fundamentals of Power Electronics》第三版第 2、3 章与上下文 60 页，新增 48 页。[C](../route_agent/knowledge/reviews/K8-20261230-C.json) 反查 30 页。6 处疑点单列。第 57、58 个 PDF 页面分别对应印刷第 41、43 页。四个例子检验连续导通、升压纹波极值与绕组损耗、开关有效值。
    第九批 [B](../route_agent/knowledge/reviews/K9-20261230-B.json) 核对中文 PDN 第 10 章与上下文 77 页，新增 71 页。[C](../route_agent/knowledge/reviews/K9-20261230-C.json) 反查 12 页。43 项正文疑点、两项上下文疑点和复核新增的两项均保留。用合成例子验证供回针排列、电流斜率、负载路径和通道时延。
    第十批 [B](../route_agent/knowledge/reviews/K10-20261230-B.json) 核对断续导通章节和上下文 34 页，新增 28 页。[C](../route_agent/knowledge/reviews/K10-20261230-C.json) 反查 19 页。两张初稿未纳入建议。重新核对导言定位，修订了“导通时长不同必然导致纹波不同”的概括，并补上两种不同占比产生相同纹波的反例。两位复核人均重新核验了修订版原始字节。
+   第十一批 [B](../route_agent/knowledge/reviews/K11-20261230-B.json) 核对中文 PDN 第 5 章及中英文旁证 100 页，新增 36 页。[C](../route_agent/knowledge/reviews/K11-20261230-C.json) 反查 52 页。补测两种容值曲线精确达到可用电荷上限与相邻浮点值的情况。图 5-30 有三列无法按列示尺寸复算，保留数值限制。
+   第十二批 [B](../route_agent/knowledge/reviews/K12-20261230-B.json) 核对开关器件章节及上下文 70 页，新增 67 页。[C](../route_agent/knowledge/reviews/K12-20261230-C.json) 反查 32 页。开通能量的推导补入两段线性斜坡条件，并将符号、量纲和器件额定条件等七处疑点单列。印刷页 133 后为 135，未补记第 134 页。
 
 4. 协调人按[准入记录](../route_agent/knowledge/reviews/admission.json)选取两人均对同一字节摘要给出 `advisory_only` 的候选卡。首批保留原格式。新批次依次加入 `additionalBatches`，按批号和卡片字节独立核验。拒绝跨批冒用、重复准入及作者自审。合规条款、绝缘卡、已作废或暂缓的卡不得进入提示清单。风险判定仍需项目证据和有权限的人员复核。
 5. 原件、解析器、卡片或复审有变更时保留旧版本，定位受影响的测试和决策。更换原件后从未读状态开始。修改卡片后重新独立复审，不能沿用旧摘要。完成核对后执行 `python -m scripts.lceda_layout_knowledge --write-manifest`，再复跑本页检查及 `python scripts/verify.py core`。仅在全部通过后固定新版本，重新评估依赖旧版本的任务。

@@ -5489,6 +5489,1345 @@
       ],
       "scope": "习题5.19续。要求在输入电压与功率变化范围内核查导通边界和占空比极值。未把图5.30的刻度扩展为题设工作范围。第5章至此结束。",
       "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        129
+      ],
+      "printedPages": [
+        null
+      ],
+      "scope": "§5.1，图5-1、式5-1至5-2。目录标为印刷113，本章首页未单独印号。理想电容的阻抗幅值随角频率和容值的乘积增大而下降。实际器件在高频还受等效串联电感限制。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        130
+      ],
+      "printedPages": [
+        114
+      ],
+      "scope": "§5.2，图5-2。比较测试板上多层陶瓷电容和串联 RLC 拟合的阻抗幅度、相位。特定端子并接的多端器件才可按该二端接法简化。拟合的串联电感含安装条件。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        131
+      ],
+      "printedPages": [
+        115
+      ],
+      "scope": "§§5.2至5.3，图5-3至5-4、式5-3至5-5。检查多端电容特定接法和多个相同串联 RLC 支路并联的区别。支路各自独立时，等效电容相加，电阻、电感分别除以支路数。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        132
+      ],
+      "printedPages": [
+        116
+      ],
+      "scope": "§§5.3至5.4，式5-6至5-8。核对相同独立支路并联后的自谐振频率、品质因数以及异值支路的高低频极限。实际扩散路径会随端口分布变化，共用电感不能按支路数均分。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        134
+      ],
+      "printedPages": [
+        118
+      ],
+      "scope": "§§5.4至5.5，图5-6、式5-11至5-12。先按低、高自谐振频率辨认两支路，核对环路组合下的频点估算。峰高比例式假定容值相差很大且电感相同，不能推断任一电感单独变化的结果。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        135
+      ],
+      "printedPages": [
+        119
+      ],
+      "scope": "§5.5，图5-7至5-8。固定两支路相同的电感及电阻，只扫其中一支路的容值。记录容值比与合成峰的关系。有损支路并联后的谷底位置和深度应由合成曲线复算。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        136
+      ],
+      "printedPages": [
+        120
+      ],
+      "scope": "§5.5，图5-9至5-10。比较随容值改变的实际损耗与常数电阻模型。区分改变一条支路的电阻、改变一条支路的电感、同步改变两支路电感的实验条件。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        137
+      ],
+      "printedPages": [
+        121
+      ],
+      "scope": "§§5.5至5.6，图5-11至5-12、式5-13至5-15。图中两电感同步变化。转入器件结构后核对平行板叠层的介电常数、重叠面积、层间距和有效介质层数。单位面积近似限于指定材料与几何。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        138
+      ],
+      "printedPages": [
+        122
+      ],
+      "scope": "§§5.6至5.7。板对电容估算取决于材料与间距，面积乘面密度得到总量。高介电常数陶瓷的极化随温度和偏压变化，材料分类与温度代码各自有适用范围。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        139
+      ],
+      "printedPages": [
+        123
+      ],
+      "scope": "§5.7，图5-13至5-15。温度代码规定温区和容值变化范围。直流偏压下的容值变化还要看具体料号。图示材料曲线不能代替待选器件在工作点附近的实测值。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        140
+      ],
+      "printedPages": [
+        124
+      ],
+      "scope": "§§5.7至5.8，图5-16、式5-16至5-17。按工作偏压确认容值。以稳压器输出阻抗越过目标的频率和电容阻抗幅值估算初始容量，仍需检查完整网络与稳压器反馈。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        142
+      ],
+      "printedPages": [
+        126
+      ],
+      "scope": "§5.9，图5-17、式5-24至5-25。介质损耗用与角频率、容值和损耗因数成正比的并联电导表示。另以直流电阻和频率平方根项近似导体损耗。并联损耗电阻不能直接当串联电阻。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        143
+      ],
+      "printedPages": [
+        127
+      ],
+      "scope": "§5.9，图5-18至5-19。分别核对低频介质损耗与高频导体损耗对阻抗实部的影响。模型拟合需保留器件、测试条件及有效频段，同标称值的供应品也有差别。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        144
+      ],
+      "printedPages": [
+        128
+      ],
+      "scope": "§§5.9至5.10，图5-20至5-21、式5-26至5-27。以 1 Ω 为参考读阻抗幅值的分贝刻度。区分实部和幅度。核对用常数电阻替代频变损耗的频段及按封装拟合的经验指数。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        145
+      ],
+      "printedPages": [
+        129
+      ],
+      "scope": "§5.10，图5-22。核对厂商工具数据、封装分组、以 nF 计的容值与对数坐标下的损耗拟合。工具生成曲线可能依赖同类公式，不能据此当作一次独立测量。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        146
+      ],
+      "printedPages": [
+        130
+      ],
+      "scope": "§§5.10至5.11，图5-23、式5-28至5-29。将串联回路的阻抗尺度除以串联损耗得到品质因数。以较大的指定损耗换取更强的组合阻尼，同时检查单件阻抗谷底升高。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        147
+      ],
+      "printedPages": [
+        131
+      ],
+      "scope": "§§5.11至5.12，图5-24至5-26。定电感与电阻时，容值上升使单件品质因数降低。选受控损耗器件还须核对封装和有效容量。区分局部安装、平面扩散及封装过孔三段路径。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        148
+      ],
+      "printedPages": [
+        132
+      ],
+      "scope": "§5.12，图5-27至5-28、式5-30至5-32。核对从电容经走线和孔对接入平面的位置。孔轴间距远大于半径时可用对数近似比较局部环路。近距离耦合、共用段和夹具寄生须另计。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        149
+      ],
+      "printedPages": [
+        133
+      ],
+      "scope": "§5.12，式5-33至5-35。按线宽、长度及参考面间距估计表面走线回路。器件内电流的等效高度还受焊料与填充层影响。仅在近似式适用的宽高比下比较。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        150
+      ],
+      "printedPages": [
+        134
+      ],
+      "scope": "§5.12，图5-29、式5-36。背装时须计入贯穿板厚的孔对。反向长宽比器件可能同时降低电阻和电感，组合阻尼取决于实际扇出与几何。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        151
+      ],
+      "printedPages": [
+        135
+      ],
+      "scope": "§5.12，图5-30。分项检查五种安装方式的走线、器件本体与孔对电感。比较正面与背面方案时应把正面方案到封装的扩散和过孔路径一并补齐。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        152
+      ],
+      "printedPages": [
+        136
+      ],
+      "scope": "§5.12，图5-31至5-32。多端电容的 A、B 两端都接电源，核对屏蔽电极与回流端。比较短宽引线与多个孔对的位置，保留端子接法、叠层和回流路径。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        153
+      ],
+      "printedPages": [
+        137
+      ],
+      "scope": "§§5.12至5.13，图5-33。比较焊盘引出与盘中孔安装的细部差异。小寄生方案对路径变化敏感。引入供应商串接双端口模型，保留测试参考面与回流条件。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        154
+      ],
+      "printedPages": [
+        138
+      ],
+      "scope": "§5.13，图5-34至5-35。双端口感性响应含微带过渡和夹具回流。两端反射数据完全一致时核查测量、对称性和后处理记录，仅凭数据相同无法认定文件被改写。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        155
+      ],
+      "printedPages": [
+        139
+      ],
+      "scope": "§§5.13至5.14，图5-36至5-37。核查供应商测量数据的异常曲线以及提取容值和标称值的差别。比较前对齐频率、偏压、器件与测试方法。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        156
+      ],
+      "printedPages": [
+        140
+      ],
+      "scope": "§5.14，图5-38至5-39、式5-37至5-39。端口二短接后，以端口一的复反射系数换算夹具中阻抗。容性段提取容值的分子为负一，感性段估计的是含夹具的等效电感。核对串接说明和图注用词。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        157
+      ],
+      "printedPages": [
+        141
+      ],
+      "scope": "§§5.14至5.15，图5-40。比较阻抗幅值和实部在自谐振附近及以上的差异。以谷底拟合的定值电阻不足以描述频变阻尼。低安装电感会显出器件内部的分布效应。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        158
+      ],
+      "printedPages": [
+        142
+      ],
+      "scope": "§5.15，图5-41。低电感夹具下，集总拟合在容性段和谷底附近吻合仍可能偏离高频响应。内部载流路径随频率变化，等效电感、损耗应一起检查。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        159
+      ],
+      "printedPages": [
+        143
+      ],
+      "scope": "§5.15，图5-42。核对从焊盘到内部极板的串联电感分段和跨接的串联 RC 支路，最远端开路。接入端安装电感、底部填充区和内部梯形网络分别处理。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        160
+      ],
+      "printedPages": [
+        144
+      ],
+      "scope": "§5.15，式5-40至5-46。均匀分段时总电容平分，各支路电阻须考虑并联关系。核对自谐振频率反推的串联电感中，安装、填充层和极板三段如何划分。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        161
+      ],
+      "printedPages": [
+        145
+      ],
+      "scope": "§5.15，图5-43至5-44、式5-47。相同总电感和电容不保证开路传输线与单个串联 LC 在同一频率出现首个极小值。核对单程延时、开路端电压和电流分布。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        162
+      ],
+      "printedPages": [
+        146
+      ],
+      "scope": "§5.15，式5-48至5-54。区分开路均匀线首个四分之一波长模态、集总拟合和分段模型。安装电感未去除时，不能直接由实测首个谷底反推内部总电感。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        163
+      ],
+      "printedPages": [
+        147
+      ],
+      "scope": "§5.15，图5-45。比较宽带拟合曲线时要核对阻抗幅值、实部和等效电感。右图纵轴与图注不合。单段电阻与介质损耗的分配也需补充条件。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        164
+      ],
+      "printedPages": [
+        148
+      ],
+      "scope": "§5.15，图5-46。比较装板实测、集总和有损分布模型的峰高、峰位。区分两只电容相互作用、与平面电容相互作用以及更高频的平面模态。嵌入式器件两端电压可不同。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        165
+      ],
+      "printedPages": [
+        149
+      ],
+      "scope": "§§5.15至5.16。比较从板侧看到的串联支路和从器件顶部观察的电压。电容顶部的谐振放大可能使板侧噪声被高估。更换探点或拆件会改变测量边界。章末复查简化模型条件。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "physicalPages": [
+        166
+      ],
+      "printedPages": [
+        150
+      ],
+      "scope": "§5.16及参考文献。复查电感、容值间隔、损耗对并联峰的影响与低安装电感下的模型选择。总结中的经验数值依赖结构和频带。六条书目仅作章尾定位。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        82
+      ],
+      "printedPages": [
+        67
+      ],
+      "scope": "第4章起页，图4.1。用两个独立开关替代理想换向开关时，允许出现同时导通、同时关断等新状态，需结合端口极性和实际器件判断。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        83
+      ],
+      "printedPages": [
+        68
+      ],
+      "scope": "图4.2至4.3。核对降压级上下两条支路的电流与电压参考方向，区分单向导电和单向阻断两个条件。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        84
+      ],
+      "printedPages": [
+        69
+      ],
+      "scope": "§4.1.1，图4.4。理想二极管的电压和电流约束彼此关联，不能仅由外部控制量决定导通状态。实际开关能量还可能来自存储电荷与寄生元件。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        85
+      ],
+      "printedPages": [
+        70
+      ],
+      "scope": "§4.1.1，图4.5至4.6。比较受控开关的理想导电方向。MOSFET 允许反向沟道电流，不能据此直接推定关断时也能反向阻断。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        86
+      ],
+      "printedPages": [
+        71
+      ],
+      "scope": "§4.1.1，图4.7至4.8。降压主开关关断后，正向电感电流促使下方二极管续流。该路径要求相容的电压极性和电流方向。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        87
+      ],
+      "printedPages": [
+        72
+      ],
+      "scope": "§4.1.2，图4.9至4.10。反并联支路允许双向电流。核对 MOSFET 体二极管及外部支路，关断控制信号不能消除二极管电流。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        88
+      ],
+      "printedPages": [
+        73
+      ],
+      "scope": "§4.1.2，图4.11至4.12、式4.1。分裂母线的半桥两臂各有反并联二极管。输出平均值依赖占空比及母线参考点。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        89
+      ],
+      "printedPages": [
+        74
+      ],
+      "scope": "§4.1.2，图4.13至4.14、式4.2至4.3。电感电流极性决定哪个开关与哪条二极管支路交替导通。滤波器相移可能使电流符号与瞬时调制指令不同。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        90
+      ],
+      "printedPages": [
+        75
+      ],
+      "scope": "§4.1.2至4.1.3，图4.15至4.16。双向供能回路在母线极性不变时能改变电流方向。与只能单向通流、可双向阻断的开关作区分。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        91
+      ],
+      "printedPages": [
+        76
+      ],
+      "scope": "§4.1.3至4.1.4，图4.17至4.18。串联二极管与晶体管分担两种极性的阻断。四象限开关还要检查两种电流方向。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        92
+      ],
+      "printedPages": [
+        77
+      ],
+      "scope": "§4.1.4，图4.19至4.21。比较四象限开关的三种实现及矩阵变换器中的支路。相同端口特性不保证相同的换流过程。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        93
+      ],
+      "printedPages": [
+        78
+      ],
+      "scope": "§4.1.5，图4.22至4.23。同步整流利用沟道反向导电。对照上下管控制极性、沟道电流和二极管反向阻断的要求。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        94
+      ],
+      "printedPages": [
+        79
+      ],
+      "scope": "§4.1.5至4.2.1。同步整流通态损耗取决于有效值与通态电阻。比较阻断能力、通态压降与换流速度时还需考虑储存电荷。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        95
+      ],
+      "printedPages": [
+        80
+      ],
+      "scope": "§4.2.1至4.2.2。钳位感性负载的简化开关模型只处理有限的换流时间，假设二极管理想、边沿内电感电流近似不变，忽略反向恢复与寄生储能。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        96
+      ],
+      "printedPages": [
+        81
+      ],
+      "scope": "§4.2.2，图4.24至4.25、式4.4。关断时晶体管电压先上升，续流二极管可导通后电流再转移。用节点电流和二极管极性判断波形是否自洽。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        97
+      ],
+      "printedPages": [
+        82
+      ],
+      "scope": "§4.2.2至4.3.1，式4.5至4.6。对开关器件瞬时功率分段积分得单次能量，按一个周期的开通和关断事件求和再除以周期才得到平均功率。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        98
+      ],
+      "printedPages": [
+        83
+      ],
+      "scope": "§4.3.1，图4.26至4.27。核对结区电荷与内建电场的方向，反向偏置下耗尽区变化对应结电容。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        99
+      ],
+      "printedPages": [
+        84
+      ],
+      "scope": "§4.3.1，图4.28至4.30。对照正反偏置时耗尽层、载流子注入方向和少数载流子浓度，区分结电容与复合过程。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        100
+      ],
+      "printedPages": [
+        85
+      ],
+      "scope": "§4.3.1，式4.7至4.9。区分平衡态电流和瞬态储存电荷的变化率。指数表达式有量纲疑点，未用来估算关断电流。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        101
+      ],
+      "printedPages": [
+        86
+      ],
+      "scope": "§4.3.1，图4.31、式4.10。反向电流可以早于二极管电压反向。按有符号电流曲线辨认负向面积，另查电压与电流是否重叠。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        102
+      ],
+      "printedPages": [
+        87
+      ],
+      "scope": "§4.3.1至4.3.2，式4.11。恢复电荷可能同时含少数载流子与结电容的贡献。核对恢复时间定义、负向面积边界和软度，三者含义不同。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        103
+      ],
+      "printedPages": [
+        88
+      ],
+      "scope": "§4.3.2，图4.32。漂移区的电导调制与储存电荷相关。即使少数载流子影响很小，肖特基结电容也会参与换流。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        104
+      ],
+      "printedPages": [
+        89
+      ],
+      "scope": "§4.3.2，表4.1。比较器件类型和测试口径。并联电流还受温度特性影响，示例器件参数未用作通用额定值。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        105
+      ],
+      "printedPages": [
+        90
+      ],
+      "scope": "§4.3.3，图4.33、式4.12至4.13。降压级采用突变恢复近似，控制占空比与按晶体管电压定义的有效占空比相差一段恢复时间占比。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        106
+      ],
+      "printedPages": [
+        91
+      ],
+      "scope": "§4.3.3，图4.34至4.35、式4.14。核对二极管反向电流面积与主开关超过电感电流的面积。伏秒平衡用有效占空比。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        107
+      ],
+      "printedPages": [
+        92
+      ],
+      "scope": "§4.3.3，图4.36至4.37、式4.15至4.18。对输入电流分段积分，恢复窗口内既有负载电流，又有反向恢复的附加电流。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        108
+      ],
+      "printedPages": [
+        93
+      ],
+      "scope": "§4.3.3，图4.38、式4.19至4.23。用输入与输出的能量差核对恢复损耗。突变恢复时该损耗归于晶体管，软恢复时分配不同。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        109
+      ],
+      "printedPages": [
+        94
+      ],
+      "scope": "§4.3.3至4.3.4，图4.39至4.40、式4.24。对照降压与升压电路的恢复过程。升压算例还包括电感串联电阻。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        110
+      ],
+      "printedPages": [
+        95
+      ],
+      "scope": "§4.3.4，图4.41至4.42、式4.25。按主开关电压确认升压级换流时承受的端电压。用伏秒平衡核对绕组压降。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        111
+      ],
+      "printedPages": [
+        96
+      ],
+      "scope": "§4.3.4，图4.43、式4.26至4.31。升压级向输出端送出的电荷受恢复时间和反向电流影响，反向面积取正值后从正向面积扣除。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        112
+      ],
+      "printedPages": [
+        97
+      ],
+      "scope": "§4.3.4，图4.44、式4.32至4.35。升压级恢复损耗按输出电压折算。扣除恢复时间后须仍有正向传能区间。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        113
+      ],
+      "printedPages": [
+        98
+      ],
+      "scope": "§4.3.4，图4.45、式4.36至4.37。核对变比和效率中的不同修正项。无开关动作的直通状态需单独分析。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        114
+      ],
+      "printedPages": [
+        99
+      ],
+      "scope": "§4.3.4至4.4.1，图4.46至4.47。对照效率与占空比的关系，辨认功率 MOSFET 的体区、栅极和源极接触。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        115
+      ],
+      "printedPages": [
+        100
+      ],
+      "scope": "§4.4.1，图4.48。区分栅控沟道、电压阻断时的耗尽层和体二极管路径。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        116
+      ],
+      "printedPages": [
+        101
+      ],
+      "scope": "§4.4.1。核对体二极管恢复与寄生双极器件的关系，区分栅极阈值、充分导通条件和通态电阻温度依赖。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        117
+      ],
+      "printedPages": [
+        102
+      ],
+      "scope": "§4.4.1，图4.49至4.50、式4.38。区分三个端间电容。漏源电容随电压变化，式中给出的是微分电容。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        118
+      ],
+      "printedPages": [
+        103
+      ],
+      "scope": "§4.4.1至4.4.2，式4.39、表4.2。反平方根简式要求高偏压。栅电荷取决于测试点，不能从通态电阻单独推出。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        119
+      ],
+      "printedPages": [
+        104
+      ],
+      "scope": "§4.4.2，式4.40、表4.3。核对漂移区电阻、芯片面积与材料参数，面积和介电常数的单位有疑点，未代入表值。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        120
+      ],
+      "printedPages": [
+        105
+      ],
+      "scope": "§4.4.2，表4.4、图4.51。多数载流子沟道不排除体二极管发生反向恢复。区分半导体材料与封装的散热条件。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        121
+      ],
+      "printedPages": [
+        106
+      ],
+      "scope": "§4.4.2，图4.52。无体二极管的高电子迁移率晶体管在负漏源电压下仍可能反向导电，导通条件与栅极电压有关。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        122
+      ],
+      "printedPages": [
+        107
+      ],
+      "scope": "§4.4.2至4.4.3，图4.53、表4.5。检查高侧浮动驱动参考点和自举充电条件，栅源电压应以本管源极为参考。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        123
+      ],
+      "printedPages": [
+        108
+      ],
+      "scope": "§4.4.3，图4.54至4.55。上下管均有反并联支路。区分逻辑驱动信号的间隔与实际两沟道均关断的时间。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        124
+      ],
+      "printedPages": [
+        109
+      ],
+      "scope": "§4.4.3，图4.56 只展开低侧电容。两臂电容及续流路径需与相邻页合读。低侧沟道刚关断、节点已接近低电位且电感电流为正时，低侧体二极管可接手续流。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        125
+      ],
+      "printedPages": [
+        110
+      ],
+      "scope": "§4.4.3，图4.57。低侧体二极管恢复后节点电压上升，栅漏电容耦合可能改变低侧实际导通状态。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        126
+      ],
+      "printedPages": [
+        111
+      ],
+      "scope": "§4.4.3至4.5.1，图4.58至4.59。核对不同方向的栅极充放电路径。电感电流反向时要重判换流顺序和导通支路。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        127
+      ],
+      "printedPages": [
+        112
+      ],
+      "scope": "§4.5.1，图4.60 画出电阻负载。与钳位感性负载的差别需跨页对照，注意饱和储存过程对换流的影响。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        128
+      ],
+      "printedPages": [
+        113
+      ],
+      "scope": "§4.5.1，图4.61。负向基极电流可以先于集电极电流下降出现。不能以驱动指令直接界定功率下降时段。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        129
+      ],
+      "printedPages": [
+        114
+      ],
+      "scope": "§4.5.1，图4.62至4.63。区分电荷储存期和电流下降期，核对电流在器件内部的分布变化。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        130
+      ],
+      "printedPages": [
+        115
+      ],
+      "scope": "§4.5.1至4.5.2。双极型晶体管阻断条件与基极状态相关。引入绝缘栅双极型晶体管的电导调制。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        131
+      ],
+      "printedPages": [
+        116
+      ],
+      "scope": "图4.64是双极型晶体管的静态特性。另核§4.5.2正文，绝缘栅双极型晶体管中的栅控部分截止后，双极型部分仍可能有余流。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        132
+      ],
+      "printedPages": [
+        117
+      ],
+      "scope": "§4.5.2，图4.65至4.67。等效电路的两部分分担电流。栅控部分截止时，双极型部分仍可能导电。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        133
+      ],
+      "printedPages": [
+        118
+      ],
+      "scope": "§4.5.2，图4.68至4.69。钳位感性负载关断时，电压已升至钳位值之后仍可有拖尾电流，积分需覆盖完整尾部。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        134
+      ],
+      "printedPages": [
+        119
+      ],
+      "scope": "§4.5.2至4.5.3，表4.6。电流拖尾与少数载流子复合有关。表中器件信息仅用于核对背景。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        135
+      ],
+      "printedPages": [
+        120
+      ],
+      "scope": "§4.5.3，图4.70至4.71。辨认可控硅的等效正反馈路径，触发后的导通状态可能自行维持。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        136
+      ],
+      "printedPages": [
+        121
+      ],
+      "scope": "§4.5.3，图4.72。区分触发条件与关断所需的电流换向和电荷清除过程。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        137
+      ],
+      "printedPages": [
+        122
+      ],
+      "scope": "§4.5.3至4.6.1，图4.73。核对门极关断的局限。引入并联电容、串联电感储能对开通与关断事件的不同影响。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        138
+      ],
+      "printedPages": [
+        123
+      ],
+      "scope": "§4.6.1，图4.74、式4.41至4.44。线性电容和电感可按初始状态计算储能，非线性微分电容需在电压区间积分。式4.44依赖高偏压模型。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        139
+      ],
+      "printedPages": [
+        124
+      ],
+      "scope": "§4.6.1至4.6.2，图4.75。能量等效电容取决于电压范围和微分电容曲线。二极管储存电荷清除后，串联电感和并联电容可能振铃。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        140
+      ],
+      "printedPages": [
+        125
+      ],
+      "scope": "§4.6.2，图4.76、式4.45至4.49。核对反向电流面积和振铃初始电感储能。在该模型中，按恢复电荷和按电感电流计算的是同一笔能量。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        141
+      ],
+      "printedPages": [
+        126
+      ],
+      "scope": "§4.6.3至4.7，式4.50至4.53。各项能量仅在边界无重叠时求和，再按频率换算平均功率。临界频率依赖其他损耗项固定的假设。",
+      "state": "extracted"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        142
+      ],
+      "printedPages": [
+        127
+      ],
+      "scope": "§4.7，图4.77。效率曲线依赖设定工况，核对简化边沿积分遗漏拖尾等情况。图示参数不作为设计限值。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        143
+      ],
+      "printedPages": [
+        128
+      ],
+      "scope": "§4.7及习题说明，图4.78。核开关实现题的端口约定，习题4.10的激励与后文不一致。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        144
+      ],
+      "printedPages": [
+        129
+      ],
+      "scope": "习题4.1至4.4，图4.79至4.81。按各拓扑复查支路位置、输出极性和开关承受的电压方向。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        145
+      ],
+      "printedPages": [
+        130
+      ],
+      "scope": "习题4.4至4.6，图4.82至4.84。对照多个开关的位置组合，核查换向时电感电流的连续路径。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        146
+      ],
+      "printedPages": [
+        131
+      ],
+      "scope": "习题4.7至4.11，图4.85。区分绕组电阻与恢复电荷的贡献。习题4.10要求交流输入，与总说明存在差异。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        147
+      ],
+      "printedPages": [
+        132
+      ],
+      "scope": "习题4.10至4.13，图4.86至4.87。核对交流端口、双降升压结构和不同器件损耗口径。",
+      "state": "inspected"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "physicalPages": [
+        148
+      ],
+      "printedPages": [
+        133
+      ],
+      "scope": "习题4.12至4.14，图4.88。复查开通与关断时段、反向恢复和寄生振铃的分项条件。第4章止于印刷页133。",
+      "state": "inspected"
     }
   ],
   "issues": [
@@ -7189,6 +8528,182 @@
       "physicalPage": 175,
       "location": "习题5.19正文输入电压上限为 70 V，图5.30横轴右侧刻度是 75 V。坐标可能留有余量，不能据图将上限改成 75 V。",
       "code": "BUCK_RANGE_AXIS_LIMIT",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "physicalPage": 129,
+      "location": "式5-2将 0.1 µF 在 1 MHz 的阻抗幅值约为 1 Ω，直接代入得 1.59155 Ω。仅作量级提示。",
+      "code": "REACTANCE_SCALE_ONLY",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "physicalPage": 131,
+      "location": "§5.3 中段把低频阻抗写成十倍，与图5-4和式5-3至5-5不符。英文分册物理14明确将十倍用于等效电容。",
+      "code": "PARALLEL_CAPACITANCE_OR_IMPEDANCE",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "physicalPage": 132,
+      "location": "式5-6中间项的电容因子印作 nCₙ，式5-3已定义 Cₙ=nC₁。英文分册物理19的相应位置是 nC₁。保留原页差异。",
+      "code": "PARALLEL_SRF_SUBSCRIPT",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "physicalPage": 134,
+      "location": "式5-11上方以大电容对应 C₁、小电容对应 C₂。物理133图5-5元件参数中 C₁ 较小。不能沿用图5-5的编号解释式5-12。",
+      "code": "BRANCH_INDEX_SCOPE",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "physicalPage": 136,
+      "location": "图5-10下正文说单独减小高自谐振频率支路的电感会使峰值增加，页末提示却包括任一支路均可降峰。物理137图5-11只展示两电感同步变化。",
+      "code": "ESL_SINGLE_BRANCH_DIRECTION",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "physicalPage": 137,
+      "location": "式5-13的间距位置印作 n，与紧接的厚度 h 定义不合。式5-13至5-14的面积位置只标 in，与正文的 in² 不合。",
+      "code": "PLATE_SPACING_AND_AREA",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "physicalPage": 138,
+      "location": "§5.7 标题前一段把实际值写为指定电容的 20%。缺少足以辨明是在说容差、偏压衰减还是容值占比的条件。",
+      "code": "CAPACITANCE_TOLERANCE_AMBIGUOUS",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "physicalPage": 146,
+      "location": "式5-29代入的指数是 0.44，化简为 −0.06。沿用物理144式5-26给出的 0.43 将得到 −0.07。英文分册物理52和57也有这一差异。",
+      "code": "EMPIRICAL_Q_EXPONENT",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "physicalPage": 150,
+      "location": "图5-29下的反向长宽比算例取走线高度 5 mil、宽度 60 mil。套用物理149式5-33时对数自变量为 0.625，得不到所列正电感。未提供适用于该几何的修正式。",
+      "code": "TRACE_LOG_OUTSIDE_RANGE",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "physicalPage": 151,
+      "location": "图 5-30 中差、好、反向三列的表面走线电感不能由第 149 页的对数式及列示尺寸复现。反向列用了两对过孔，不宜直接与第 150 页的孔对估算相加或互换。",
+      "code": "TRACE_MODEL_UNSPECIFIED",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "physicalPage": 156,
+      "location": "图5-38图注写分流模型，正文按串接双端口远端短接说明。英文分册物理119至120也有不同称谓。确认原始夹具接法前不转换该例。",
+      "code": "SERIES_OR_SHUNT_FIXTURE",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "physicalPage": 162,
+      "location": "式5-53显式减去安装电感，式5-54后文又假定它已从集总模型中去除。若未说明输入 ESL 的参考面和扣除历史，可能重复扣除。",
+      "code": "MOUNT_SUBTRACTION_REFERENCE",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "physicalPage": 163,
+      "location": "图5-45右图纵轴印为阻抗、单位 nF，名称与单位互不相容，也与图注中的电感不符。英文分册物理167相应纵轴为电感、单位 nH。保留差别，不作数值转换。",
+      "code": "INDUCTANCE_AXIS_DIMENSION",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "physicalPage": 163,
+      "location": "图5-45拟合例给出每段电阻，但未在本例一并列明段数及介质损耗如何分摊。不能直接与图5-39的单个集总电阻按式5-41互换。",
+      "code": "LADDER_RESISTANCE_FIT_UNSPECIFIED",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K11-20261230-A",
+      "sourceId": "pdncn",
+      "physicalPage": 141,
+      "location": "式 5-18 连写的电荷压降、严格纹波预算和最大电流推算值不一定相容。恒定满额取电且无补流时首尾相等，不能同时满足中间的严格不等式。",
+      "code": "RIPPLE_EQUALITY_SCOPE",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "physicalPage": 110,
+      "location": "式4.25首行第二段的符号与图4.42、次行及式4.31不一致。升压级须按各段电感电压独立核算，隔离首行。",
+      "code": "BOOST_VOLT_SECOND_SIGN",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "physicalPage": 120,
+      "location": "低压器件材料比较在器件电阻与比电阻之间切换，未建立可换算的面积条件。不能据此划分固定电压区间。",
+      "code": "DEVICE_AREA_COMPARISON",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "physicalPage": 130,
+      "location": "两种击穿条件使用同一标记。第131页图4.64b区分零基极电流与发射极开路，器件定额另查实际规格和试验条件。",
+      "code": "BJT_BREAKDOWN_CONDITION",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "physicalPage": 90,
+      "location": "图4.15用带发射极箭头的晶体管符号和反并联二极管，同页说明讨论 MOSFET 与体二极管。仅据该图不能确定沟道和二极管的实际器件模型。",
+      "code": "BIDIRECTIONAL_DEVICE_SYMBOL",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "physicalPage": 100,
+      "location": "式4.7及4.9将 λ 定义为 kT/qₑ，单位为 V，又在指数中写作 λv，所得量纲为 V²。未按原式计算，也未自行替换系数。",
+      "code": "DIODE_EXPONENT_UNITS",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "physicalPage": 119,
+      "location": "式4.40左端为面积乘电阻，正文却按每单位面积的电阻描述。表4.3也未明确介电常数取相对值还是绝对值。暂不据此换算。",
+      "code": "SPECIFIC_RESISTANCE_AREA",
+      "status": "hold_numeric_input"
+    },
+    {
+      "batch": "K12-20261230-A",
+      "sourceId": "power",
+      "physicalPage": 143,
+      "location": "图4.78前的说明把习题4.10归入正直流输入，但物理页146的题干和147的图4.86使用交流输入。未沿用总说明的极性限制。",
+      "code": "PROBLEM_INPUT_POLARITY",
       "status": "hold_numeric_input"
     }
   ]

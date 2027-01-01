@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.BIASCURVE.001",
+  "version": 1,
+  "author": "K11-pdn5-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "derivation",
+  "statement": "比较储能电容的短时压降时，核对沿放电路径的微分电容。两只器件在起始偏压下的微分电容相同，释放相同电荷后的压降仍可能分处限值两侧。",
+  "scope": {
+    "model": "quasistatic_differential_capacitance",
+    "quantity": "transientVoltageDeviation",
+    "unit": "V",
+    "conditions": [
+      "对每个候选料号固定温度、偏压历史和初始电压，已知整个电压区间内为正且单值的微分电容。负载持续取电，给定净取走的电荷。电场响应可视为准静态，本例忽略串联寄生、漏电和补流。",
+      "沿电压下降方向累计取出的电荷，直至满足需求。若曲线未覆盖所需区间，停止估算并记录数据缺口。"
+    ],
+    "exclusions": [
+      "温度代码、标称容量或某频率下一次小信号读数都不足以确定放电轨迹。使用厂商曲线前，确认它对应所需的微分量、偏压历史、扰动幅度和时间尺度。",
+      "存在滞回、显著弛豫或动态寄生压降时，改用相应的动态模型。算例限值仅用于区分模型。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "V0",
+      "unit": "V",
+      "meaning": "初始偏压"
+    },
+    {
+      "name": "v",
+      "unit": "V",
+      "meaning": "累计放电过程中的瞬时偏压"
+    },
+    {
+      "name": "Q",
+      "unit": "C",
+      "meaning": "从电容取走的净电荷，取正值"
+    },
+    {
+      "name": "Cd",
+      "unit": "F",
+      "meaning": "当前偏压下存储电荷对电压的导数"
+    },
+    {
+      "name": "C0",
+      "unit": "F",
+      "meaning": "起始偏压处的微分电容"
+    },
+    {
+      "name": "D",
+      "unit": "V",
+      "meaning": "最终压降，也是本例内的最大压降"
+    },
+    {
+      "name": "U",
+      "unit": "V",
+      "meaning": "自制线性变化曲线的电压尺度，取正值"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§5.7，图5-13至5-15。辨认温度代码和直流偏压曲线各自的含义。",
+      "physicalPages": [
+        139
+      ],
+      "printedPages": [
+        123
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§5.7 末，核实工作电压下的容值。下述微分电容积分与两条曲线为自制对照，未从图中取数。",
+      "physicalPages": [
+        140
+      ],
+      "printedPages": [
+        124
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "partIdentity",
+    "temperature",
+    "biasHistory",
+    "differentialCapacitanceCurve",
+    "voltageInterval",
+    "netChargeRemoved",
+    "voltageDropLimit",
+    "integratedVoltageDrop"
+  ],
+  "tags": [
+    "task:load_step",
+    "phase:model",
+    "operation:integrate_differential_capacitance",
+    "risk:voltage_dependent_capacitance"
+  ],
+  "example": "自制两条曲线仅在 1.8 至 2.0 V 定义。V0=2 V，C0=1 µF，U=1 V，Q=100 nC，压降上限 98 mV。若 Cd(v)=C0×[1+(V0−v)/U]，放电时微分电容增加，积分得到 D 约 95.445 mV。",
+  "counterexample": "另一条曲线在同一区间恒为 C0。相同起点和净取电量下 D=100 mV，越过限值。若只取起点数值将漏掉两条曲线的差别。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_pdn_differential_bias_discharge"
+  ],
+  "derivation": {
+    "start": "微分电容为正，电压单调下降时，净取走的电荷等于 Cd(v) 在 V0−D 至 V0 间的积分。",
+    "steps": [
+      "对示例的线性变化曲线积分，Q=C0×[D+D²/(2U)]。在曲线有效区间内右侧随 D 严格增加。",
+      "先检查总电荷裕量，再取非负根。恒定曲线的结果为 D=Q/C0。"
+    ],
+    "result": "线性变化曲线给出 D=U×[√(1+2Q/(C0×U))−1]。对正的取电量，它小于起点恒定模型给出的压降。",
+    "errorKind": "approximation_without_bound"
+  }
+}

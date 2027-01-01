@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "K12-20261230-B",
+  "role": "B",
+  "reviewer": "k2_pages_b",
+  "scope": "第 4 章物理 82–148 共 67 页，提取 25 页，查阅 42 页。另核 9、81、149 三页。印刷页 67–133 连续，下页直接为 135。初稿与修订稿分别验过。",
+  "notes": [
+    "非线性支路积分为 1.8 nC、2.4 nJ，相同端点电容的线性模型为 2.025 nJ。两个电流方向均在 20 ns 触轨，30 ns 时二极管承担 2 nC。",
+    "初稿 OVERLAP 的摘要 4a0dbe3c54a4683418969a78c12c38d49123d852f4b5dc73ad2d24c6c6c8c3b4 已停用。开通时需在恒压下线性增流、恒流下线性降压。关断 108 nJ、开通 36 nJ，平均 18 mW。拖尾例能量 162 nJ，截断少计 36 nJ。",
+    "按恢复窗口及整周期差值均得 120 nJ，单算反向电荷少计 80 nJ。第 110、120、130 页新增三项数值隔离，第 124、127 页的跨页推理已注明。"
+  ],
+  "claims": {
+    "POWER.SWITCH.CAPACITANCE.001": {
+      "sha256": "2cc0fe745040ecd748fb2f6beb2e74ee3f6e3b55a8b3df53e0981011e701c67c",
+      "decision": "advisory_only"
+    },
+    "POWER.SWITCH.DEADTIME.001": {
+      "sha256": "1547ff1900f7de2d422b4efe847e02bb07fe6d395e706f892592eec0ca402537",
+      "decision": "advisory_only"
+    },
+    "POWER.SWITCH.OVERLAP.001": {
+      "sha256": "af5ed50e0cc1c4f82d5f09807213681c03dce37a1a5f7d0d74f524c98d15ac06",
+      "decision": "advisory_only"
+    },
+    "POWER.SWITCH.RECOVERY.001": {
+      "sha256": "ce85640e2a0362c8dcf7d9275d5649552e60ebc347269c69083c87c542d2522b",
+      "decision": "advisory_only"
+    }
+  }
+}

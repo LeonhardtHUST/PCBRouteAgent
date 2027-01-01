@@ -130,6 +130,32 @@
         "K10-20261230-B",
         "K10-20261230-C"
       ]
+    },
+    {
+      "batch": "K11-20261230",
+      "advisories": [
+        "PI.PDN.ASYMMETRY.001",
+        "PI.PDN.BIASCURVE.001",
+        "PI.PDN.CAPTOP.001",
+        "PI.PDN.LADDERLOSS.001"
+      ],
+      "reviews": [
+        "K11-20261230-B",
+        "K11-20261230-C"
+      ]
+    },
+    {
+      "batch": "K12-20261230",
+      "advisories": [
+        "POWER.SWITCH.CAPACITANCE.001",
+        "POWER.SWITCH.DEADTIME.001",
+        "POWER.SWITCH.OVERLAP.001",
+        "POWER.SWITCH.RECOVERY.001"
+      ],
+      "reviews": [
+        "K12-20261230-B",
+        "K12-20261230-C"
+      ]
     }
   ]
 }
