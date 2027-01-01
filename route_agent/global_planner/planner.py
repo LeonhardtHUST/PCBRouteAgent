@@ -160,7 +160,7 @@ class GlobalPlanner:
         usage = copy.deepcopy(usage)
         replay = usage.get("provider") == "file"
         usage.update({"mode": "file_replay" if replay else "provider_generation",
-                      "provider_invoked": False if replay else usage.get("provider") in {"openai", "anthropic"} or None,
+                      "provider_invoked": False if replay else usage.get("provider") == "openai" or None,
                       "backend_invoked": True, "routing_executed": False,
                       "validation": report.to_dict(), "input_manifest": bundle["input_manifest"]})
         self.last_run = usage
