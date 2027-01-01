@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "route_agent/tests"
 CORE = ["conformance", "registry", "allegro", "netstage", "packaging", "kit", "kicad_paths", "observations", "gpuroute", "orthoroute", "solver_guide"]
 LINT = ["route_agent/" + name for name in ("core", "engines", "loop/netstage.py", "testing", "global_planner", "integrations")]
+LINT.extend(["route_agent/tests/lceda_crossing.py", "scripts/verify-adder-candidate.py"])
 
 
 def run(*args: str, **kwargs):
@@ -33,6 +34,7 @@ def exchange() -> None:
         replay = json.loads(run(cli, "verify-plan", request, "--run", str(out), stdout=subprocess.PIPE).stdout)
         if replay["status"] != "recomputed" or replay["report"] != planned["report"]:
             raise ValueError("independent delta check failed")
+    run("unittest", "-v", "route_agent.tests.lceda_crossing")
     controller = Path(os.environ["LCEDA_CONNECT_ROOT"]).resolve(strict=True) / "integrations/pcbworld-m1"
     # The controller starts its own Python with -I, so an editable install is required.
     installed = subprocess.check_output([sys.executable, "-I", "-c", "import route_agent; print(route_agent.__file__)"],

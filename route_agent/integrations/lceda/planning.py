@@ -11,6 +11,7 @@ from route_agent.engines.kicad.paths import require_pcbworld
 from .chain import ViaChain, check_chain, check_options, check_pad_order
 from .constraints import hard_reference
 from .electrical import layout_score, routing_options
+from .multi import check_uniform_rules
 from .request import RoutingRequest, load_request, parse_object, task_file
 from .runner import run_workboard, source_spacing_errors
 
@@ -179,6 +180,8 @@ def _check_net_routes(task: RoutingRequest, delta: dict, geometry: dict) -> None
     stack = [row["id"] for row in geometry["copper_layers"]]
     if delta["report"].get("copperLayers", [1, 2]) != stack:
         raise ValueError("multinet stack evidence mismatch")
+    if "template" not in geometry["rules"]:
+        check_uniform_rules(geometry, delta["plan"])
     auto = set(geometry["rules"]["routing_layers"])
     for route in task.net_routes:
         plan = {kind: [row for row in delta["plan"][kind] if row["net"] == route.net]

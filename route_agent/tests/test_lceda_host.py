@@ -299,7 +299,7 @@ class HostReviewTests(unittest.TestCase):
         offline = self.read("agent/routing/offline")
         offline.pop("net")
         self.write("agent/routing/offline", offline | dict(nets=["A", "B"], netRoutes=routes, perNet=per_net, added=8))
-        self.write("agent/conversion/baseline/board.geometry", dict(netRoutes=routes, rules=dict(routing_layers=[1, 2]),
+        self.write("agent/conversion/baseline/board.geometry", dict(netRoutes=routes, rules=dict(routing_layers=[1, 2], template="Default"),
                    copper_layers=[dict(id=i) for i in (1, 15, 16, 17, 18, 2)],
                    pads=[dict(net="A", layer=1, x=0, y=0), dict(net="A", layer=1, x=1.016, y=0)]))
         geometry = self.run / "agent/conversion/baseline/board.geometry.json"
