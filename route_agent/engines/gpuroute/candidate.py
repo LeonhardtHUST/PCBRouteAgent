@@ -26,12 +26,22 @@ def nm(value):
     if type(value) not in (float, int, str, Decimal):
         raise ValueError("invalid millimetre value")
     n = Decimal(str(value))
-    if not n.is_finite() or abs(n) > 100000:
+    if not n.is_finite() or n.copy_abs() > 100000:
         raise ValueError("invalid coordinate or dimension")
-    n *= 1000000
-    if n != n.to_integral_value():
-        raise ValueError("coordinate is not on the nm grid")
-    return int(n)
+    if not n:
+        return 0
+    # Decimal arithmetic can round excess digits onto the grid before validation.
+    sign, digits, exponent = n.as_tuple()
+    scale = exponent + 6
+    if scale < 0:
+        cut = -scale
+        if cut >= len(digits) or any(digits[-cut:]):
+            raise ValueError("coordinate is not on the nm grid")
+        digits, scale = digits[:-cut], 0
+    magnitude = 0
+    for digit in digits:
+        magnitude = magnitude * 10 + digit
+    return (-magnitude if sign else magnitude) * 10**scale
 
 
 def literal(name):

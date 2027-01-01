@@ -2,6 +2,7 @@
 import fnmatch
 import unittest
 from collections import Counter
+from decimal import Decimal, localcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -47,6 +48,15 @@ class TestGates(unittest.TestCase):
         for v in (float("inf"), float("nan"), True, 0.0000001):
             with self.subTest(v=v), self.assertRaises(ValueError):
                 nm(v)
+
+    def test_sub_nm_digits_never_round_onto_grid(self):
+        for value in ("1.00000000000000000000000000000001", "1e-10000000", "-100000.000000000000000000000001"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                proposals(solution(a=(Decimal(value), 2)), "N1", "TOP", None)
+        with localcontext() as ctx:
+            ctx.prec = 3
+            self.assertEqual(nm("-3.12112300"), -3121123)
+            self.assertEqual(nm("0e999999"), 0)
 
     def test_whole_saved_board_delta(self):
         base = '(kicad_pcb (version 1) (footprint "USB (locked)" (property "quoted" "a ; b")))'
