@@ -204,13 +204,8 @@ def extract(run, host):
     return params, loss, networks, intent
 
 
-def simulate(args):
-    run, out = args.run, args.out
-    evidence = ("request.json", "reopened.json", "verified.json", "agent/delta.json",
-                "agent/conversion/baseline/board.geometry.json", "agent/routing/offline.json")
-    hashes = {k: digest(run / k) for k in evidence}
-    host = verify(args)
-    params, loss, networks, intent = extract(run, host)
+def solve_networks(out, params, loss, networks, intent):
+    """Run both electrical models on one already checked coupon circuit."""
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     # Explicit lab terminations. This does not characterize the original LED board.
     load = dict(sourceOhm=.01, sourceH=1e-9, capF=10e-6, esrOhm=.01, eslH=.5e-9)
@@ -260,15 +255,28 @@ def simulate(args):
     targets["met"] = all(relative(v["impedanceOhm"], targets["impedanceOhm"]) <= targets["impedanceTolerance"]
                          and v["delayPs"] <= targets["delayPs"] and v["peakOhm"] <= targets["targetOhm"]
                          for v in values.values())
-    require(extract(run, host) == (params, loss, networks, intent)
-            and hashes == {k: digest(run / k) for k in evidence}, "coupon changed during solve")
-    report = dict(run=run.name, host=host, stack=loss, networks=networks, electricalIntent=intent,
+    return dict(stack=loss, networks=networks, electricalIntent=intent,
                   termination=load, scope="test ports, smooth quasi-TEM lines, approximate plane return, no packages",
                   fields=fields, fieldMeshChange=convergence, circuitRefinement=refinement, crossCheck=check,
                   values=values, targets=targets, ngspice=subprocess.check_output(["ngspice", "-v"], text=True).splitlines()[1],
-                  evidence=hashes, solvers={p.name: digest(p) for p in (
+                  solvers={p.name: digest(p) for p in (
                       Path(__file__), Path(lceda_ladder.__file__), Path(__file__).with_name("lceda_microstrip.py"))},
                   outputs={str(p.relative_to(out)): digest(p) for p in out.rglob("*") if p.is_file()})
+
+
+def simulate(args):
+    run, out = args.run, args.out
+    evidence = ("request.json", "reopened.json", "verified.json", "agent/delta.json",
+                "agent/conversion/baseline/board.geometry.json", "agent/routing/offline.json")
+    hashes = {k: digest(run / k) for k in evidence}
+    host = verify(args)
+    params, loss, networks, intent = extract(run, host)
+    report = solve_networks(out, params, loss, networks, intent)
+    require(extract(run, host) == (params, loss, networks, intent)
+            and hashes == {k: digest(run / k) for k in evidence}, "coupon changed during solve")
+    report.update(run=run.name, host=host, evidence=hashes)
+    values, targets, check = report["values"], report["targets"], report["crossCheck"]
+    convergence, refinement = report["fieldMeshChange"], report["circuitRefinement"]
     (out / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     print(json.dumps(dict(values=values, targets=targets, crossCheck=check, mesh=convergence, ladder=refinement)))
     if not check["passed"]:
