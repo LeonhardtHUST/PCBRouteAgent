@@ -7,8 +7,7 @@ exported by a shared ``~/.bashrc`` cannot shadow the valid one. Placeholder valu
 ``your-key``, ``<...>``) are skipped so an unedited template changes nothing. Only key NAMES are
 ever reported, never values.
 
-Recognised keys: ``OPENAI_API_KEY``, ``ANTHROPIC_API_KEY``, ``ROUTEAGENT_OPENAI_MODEL``,
-``ROUTEAGENT_ANTHROPIC_MODEL`` (provider defaults), plus anything else the user puts there.
+Model settings include ``OPENAI_API_KEY`` and ``ROUTEAGENT_OPENAI_MODEL``.
 """
 from __future__ import annotations
 
@@ -32,6 +31,9 @@ def parse_env(text: str) -> dict[str, str]:
         if "=" not in line:
             continue
         k, v = (part.strip() for part in line.split("=", 1))
+        # Stale installations may still have credentials for the removed backend.
+        if k.startswith(("ANTHROPIC_", "ROUTEAGENT_ANTHROPIC_")):
+            continue
         if v[:1] in ("'", '"') and v.find(v[0], 1) > 0:
             v = v[1:v.find(v[0], 1)]
         else:

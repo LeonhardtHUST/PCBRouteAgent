@@ -24,12 +24,12 @@ dependencies = [
 
 [project.optional-dependencies]
 kicad = ["gymnasium>=1,<2"]   # PCBWorld imports its environment when the native driver starts.
-llm = ["anthropic>=0.111,<1", "openai>=2.31,<3"]
+llm = ["openai>=2.31,<3"]
 native-views = ["cairosvg>=2.9,<3"]
 test = ["gymnasium>=1,<2", "ruff>=0.9,<1"]   # gymnasium: needed to import PCBWorld (KiCad engine tests)
 
 [project.urls]
-Repository = "https://github.com/chip-ai-agent/PCBRouteAgent/tree/multi-engine"
+Repository = "https://github.com/LeonhardtHUST/PCBRouteAgent/tree/lceda"
 
 [project.scripts]
 routeagent = "route_agent.cli.pipeline:main"

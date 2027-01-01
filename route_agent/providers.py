@@ -1,5 +1,5 @@
 """Global-role providers. ``FileGlobalProvider`` replays a guide from disk (the design example);
-``OpenAIGlobalProvider`` / ``AnthropicGlobalProvider`` send the multimodal bundle and parse
+``OpenAIGlobalProvider`` sends the multimodal bundle and parses
 JSON. Each returns ``(plan_dict, usage)`` and records tokens + wall time separately from
 the executor budget. The Detailed LLM loop (``LLMDetailed``) drives the tool gateway with
 function calling; it is optional — the scripted executor is the default Detailed role.
@@ -10,27 +10,14 @@ import base64
 import json
 import os
 import re
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from route_agent.exec.gateway import openai_tools
 from route_agent.exec.observation import PROFILE_LIMIT, render_observation
 from route_agent.global_planner.serialization import parse_plan
-
-
-def _strip_fences(text: str) -> str:
-    """Extract one fenced JSON object, including when the model adds prose around it.
-
-    Ambiguous replies with multiple code blocks still fail strict JSON parsing.
-    """
-    t = text.strip()
-    blocks = re.findall(r"^```(?:json)?[ \t]*\r?\n(.*?)\r?\n```[ \t]*$", t,
-                        flags=re.MULTILINE | re.DOTALL | re.IGNORECASE)
-    if len(blocks) == 1:
-        return blocks[0].strip()
-    return t.strip()
 
 
 def _extract_json(text: str) -> dict:
@@ -38,25 +25,33 @@ def _extract_json(text: str) -> dict:
     return parse_plan(text)
 
 
-def _keep_raw(text: str) -> str:
-    """Save a model response that could not be used, for inspection; returns the path."""
-    d = Path(os.environ.get("ROUTEAGENT_DEBUG_DIR") or tempfile.gettempdir())
-    d.mkdir(parents=True, exist_ok=True)
-    p = d / f"routeagent_global_raw_{int(time.time())}.txt"
-    p.write_text(text)
-    return str(p)
-
-
-def _data_uri(path: str) -> str:
-    b = Path(path).read_bytes()
-    return "data:image/png;base64," + base64.b64encode(b).decode()
-
-
 def _image_base64(image: dict) -> str:
     # GlobalPlanner supplies the verified bytes; legacy bundles can still use paths.
     if "data_base64" in image:
         return image["data_base64"]
     return base64.b64encode(Path(image["path"]).read_bytes()).decode()
+
+
+def check_model_route(model: str = "", base_url=None) -> None:
+    """Reject identifiable excluded routes. A compatible proxy cannot attest its upstream."""
+    if re.search(r"(?:^|[^a-z0-9])(?:claude|anthropic)(?![a-z])", model.casefold()):
+        raise ValueError("unsupported model: use a verified non-Anthropic backend")
+    url = base_url if base_url is not None else os.environ.get("OPENAI_BASE_URL")
+    if url:
+        host = (urlsplit(str(url)).hostname or "").lower().rstrip(".")
+        if any(host == domain or host.endswith("." + domain)
+               for domain in ("anthropic.com", "claude.ai", "claude.com")):
+            raise ValueError("unsupported endpoint: use a verified non-Anthropic backend")
+
+
+def checked_openai_client(model="", base_url=None, client=None):
+    # Validate before constructing the SDK and before using an already configured client.
+    check_model_route(model, base_url)
+    if client is None:
+        from openai import OpenAI
+        client = OpenAI(base_url=base_url) if base_url else OpenAI()
+    check_model_route(model, getattr(client, "base_url", None))
+    return client
 
 
 class FileGlobalProvider:
@@ -78,6 +73,7 @@ class FileGlobalProvider:
 class OpenAIGlobalProvider:
     def __init__(self, model: str = "gpt-4o", temperature: float = 0.0, max_tokens: int | None = None,
                  base_url: str | None = None, *, transport: str | None = None, client=None) -> None:
+        check_model_route(model, base_url)
         self.model, self.temperature, self.base_url = model, temperature, base_url
         self.transport = os.environ.get("ROUTEAGENT_GLOBAL_TRANSPORT", "vision-json") if transport is None else transport
         if self.transport not in ("vision-json", "vision-text", "text-json", "text"):
@@ -88,10 +84,7 @@ class OpenAIGlobalProvider:
     def _call(self, bundle: dict) -> tuple[dict, dict]:
         if bundle.get("images") and not self.transport.startswith("vision-"):
             raise ValueError("global bundle requires image input; route this task to a vision-capable endpoint")
-        if self.client is None:
-            from openai import OpenAI
-            self.client = OpenAI(base_url=self.base_url) if self.base_url else OpenAI()
-        client = self.client
+        client = self.client = checked_openai_client(self.model, self.base_url, self.client)
         content: list[dict[str, Any]] = [{"type": "text", "text": bundle["user"]}]
         for im in bundle.get("images", []):
             content.append({"type": "text", "text": f"[image {im['view_id']}]"})
@@ -115,69 +108,9 @@ class OpenAIGlobalProvider:
     replan = _call
 
 
-class AnthropicGlobalProvider:
-    def __init__(self, model: str = "claude-opus-5-5", max_tokens: int | None = None, client=None,
-                 temperature: float | None = None, effort: str | None = None) -> None:
-        # a whole-board plan (tens of nets, ~100 corridors) runs well past 8k tokens
-        self.model = model
-        self.max_tokens = int(max_tokens or os.environ.get("ROUTEAGENT_MAX_TOKENS", 32000))
-        # sampling temperature: NOT sent by default. Claude Haiku 5.5 (and the other current models)
-        # reject a non-default value with 400 "`temperature` is deprecated for this model", so every
-        # run samples at the API default and run-to-run spread is inherent; repeat runs and report
-        # mean / spread instead. ROUTEAGENT_TEMPERATURE (or the argument) sends a value anyway, for
-        # older models that still accept one.
-        env_t = os.environ.get("ROUTEAGENT_TEMPERATURE")
-        self.temperature = temperature if temperature is not None else (float(env_t) if env_t not in (None, "") else None)
-        self.effort = effort or os.environ.get("ROUTEAGENT_ANTHROPIC_EFFORT") or None
-        if self.effort not in (None, "low", "medium", "high", "xhigh", "max"):
-            raise ValueError(f"Invalid Anthropic effort: {self.effort}")
-        self.client = client
-
-    def _call(self, bundle: dict) -> tuple[dict, dict]:
-        if self.client is None:
-            import anthropic
-            self.client = anthropic.Anthropic()
-        client = self.client
-        content: list[dict[str, Any]] = []
-        for im in bundle.get("images", []):
-            content.append({"type": "text", "text": f"[image {im['view_id']}]"})
-            content.append({"type": "image", "source": {"type": "base64", "media_type": "image/png",
-                                                         "data": _image_base64(im)}})
-        content.append({"type": "text", "text": bundle["user"]})
-        t0 = time.time()
-        kw = dict(model=self.model, max_tokens=self.max_tokens, system=bundle["system"],
-                  messages=[{"role": "user", "content": content}])
-        if self.temperature is not None:
-            kw["temperature"] = self.temperature
-        if self.effort is not None:
-            kw["output_config"] = {"effort": self.effort}
-        if self.max_tokens > 8192 and hasattr(client.messages, "stream"):
-            # the SDK refuses long non-streaming requests; stream and keep the final message
-            with client.messages.stream(**kw) as stream:
-                resp = stream.get_final_message()
-        else:
-            resp = client.messages.create(**kw)
-        text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
-        usage = {"provider": "anthropic", "model": self.model, "temperature": self.temperature, "effort": self.effort,
-                 "prompt_tokens": resp.usage.input_tokens,
-                 "completion_tokens": resp.usage.output_tokens, "wall_s": round(time.time() - t0, 2), "raw": text,
-                 "stop_reason": getattr(resp, "stop_reason", None)}
-        if getattr(resp, "stop_reason", None) == "max_tokens":
-            raise ValueError(f"Global response truncated at max_tokens={self.max_tokens} "
-                             f"({resp.usage.output_tokens} output tokens); raise ROUTEAGENT_MAX_TOKENS; raw kept at {_keep_raw(text)}")
-        try:
-            return _extract_json(_strip_fences(text)), usage      # Claude tends to fence; the JSON itself stays strict
-        except ValueError as ex:
-            raise ValueError(f"Global response is not a JSON object ({type(ex).__name__}: {ex}); "
-                             f"stop_reason={getattr(resp, 'stop_reason', None)}, raw kept at {_keep_raw(text)}") from ex
-
-    plan = _call
-    replan = _call
-
-
 def make_global_provider(name: str, **kw):
     """``file`` replays ``guide_path`` for plan() and ``patch_path`` for replan() (either may be
-    omitted when that call is never made); ``openai`` / ``anthropic`` call the model named by
+    omitted when that call is never made); ``openai`` calls the model named by
     ``model`` or the provider default."""
     if name == "file":
         guide, patch = kw.get("guide_path"), kw.get("patch_path")
@@ -187,9 +120,7 @@ def make_global_provider(name: str, **kw):
     if name == "openai":
         return OpenAIGlobalProvider(model=kw.get("model") or os.environ.get("ROUTEAGENT_OPENAI_MODEL", "gpt-4o"),
                                     transport=kw.get("transport"), base_url=kw.get("base_url"))
-    if name == "anthropic":
-        return AnthropicGlobalProvider(model=kw.get("model") or os.environ.get("ROUTEAGENT_ANTHROPIC_MODEL", "claude-opus-5-5"))
-    raise ValueError(f"unknown provider {name!r} (expected file|openai|anthropic)")
+    raise ValueError(f"unknown provider {name!r} (expected file|openai)")
 
 
 class LLMDetailed:
@@ -207,6 +138,7 @@ class LLMDetailed:
     def __init__(self, gateway, bundle_fn, snapshot_id: str = "", guide_id: str = "", model: str = "gpt-4o",
                  max_rounds: int = 40, client=None, *, observation_profile: str | None = None) -> None:
         from route_agent.exec.executor import ScriptedDetailed
+        check_model_route(model)
         self.gw, self.bundle_fn, self.model, self.max_rounds = gateway, bundle_fn, model, max_rounds
         self.client = client
         self.observation_profile = (os.environ.get("ROUTEAGENT_OBSERVATION_PROFILE", "balanced")
@@ -217,9 +149,7 @@ class LLMDetailed:
         self._helper = ScriptedDetailed(gateway, snapshot_id, guide_id)   # packet / deviation builders
 
     def _client(self):
-        if self.client is None:
-            from openai import OpenAI
-            self.client = OpenAI()
+        self.client = checked_openai_client(self.model, client=self.client)
         return self.client
 
     def _tool_call(self, name: str, raw_args: str) -> tuple[dict, dict]:

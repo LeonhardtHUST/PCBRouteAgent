@@ -1413,39 +1413,10 @@ class TestProviders(unittest.TestCase):
         self.assertFalse(eng.is_routing()); self.assertIsNone(ad.current_net)
         self.assertEqual(rep.final["drc_errors"], 0)
 
-    def test_claude_fences_are_stripped_only_in_the_anthropic_provider(self):
-        from route_agent.providers import AnthropicGlobalProvider, _extract_json, _strip_fences
-        with self.assertRaises(ValueError):
-            _extract_json('```json\n{"a": 1}\n```')                        # shared boundary stays strict
-        self.assertEqual(_strip_fences('```json\n{"a": 1}\n```'), '{"a": 1}')
-        self.assertEqual(_strip_fences('{"a": 1}'), '{"a": 1}')
-        self.assertEqual(_strip_fences('Reasoning summary.\n\n```json\n{"a": 1}\n```'), '{"a": 1}')
-        with self.assertRaises(ValueError):
-            _extract_json(_strip_fences('```json\n{"a": 1}\n```\n```json\n{"b": 2}\n```'))
-
-        class FakeAnthropic:
-            def __init__(self):
-                self.messages = NS(create=self._create)
-            def _create(self, **kw):
-                self.kw = kw
-                return NS(content=[NS(type="text", text='```json\n{"plan_id": "p"}\n```')],
-                          usage=NS(input_tokens=10, output_tokens=5))
-
-        fake = FakeAnthropic()
-        prov = AnthropicGlobalProvider(model="claude-haiku-5-5", client=fake)
-        plan, usage = prov.plan({"system": "s", "user": "u", "images": []})
-        self.assertEqual((plan, usage["model"], usage["prompt_tokens"]), ({"plan_id": "p"}, "claude-haiku-5-5", 10))
-        self.assertEqual(fake.kw["model"], "claude-haiku-5-5")
-        AnthropicGlobalProvider(model="claude-opus-5-5", client=fake, effort="low").plan(
-            {"system": "s", "user": "u", "images": []})
-        self.assertEqual(fake.kw["output_config"], {"effort": "low"})
-        with self.assertRaises(ValueError):
-            AnthropicGlobalProvider(client=fake, effort="invalid")
-
     def test_env_file_loader(self):
         from route_agent.env import load_env_file, parse_env
         text = ("# comment\nexport OPENAI_API_KEY='sk-live-123'\nROUTEAGENT_OPENAI_MODEL=gpt-5-nano\n"
-                "ANTHROPIC_API_KEY=sk-ant-REPLACE-ME\nBROKEN LINE\nEMPTY=\n")
+                "OPTIONAL=REPLACE-ME\nBROKEN LINE\nEMPTY=\n")
         self.assertEqual(parse_env(text), {"OPENAI_API_KEY": "sk-live-123", "ROUTEAGENT_OPENAI_MODEL": "gpt-5-nano"})
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "env")
@@ -1460,10 +1431,10 @@ class TestProviders(unittest.TestCase):
 
     def test_env_file_inline_comments(self):
         from route_agent.env import parse_env
-        text = ("ROUTEAGENT_ANTHROPIC_EFFORT=medium          # low | medium | high; not sent when unset\n"
+        text = ("ROUTEAGENT_OBSERVATION_PROFILE=compact  # local view\n"
                 "PCBWORLD_ROOT=/opt/PCBWorld             # default: third_party/PCBWorld\n"
                 "QUOTED='a # b'  # trailing\nHASH=pa#ss\n")
-        self.assertEqual(parse_env(text), {"ROUTEAGENT_ANTHROPIC_EFFORT": "medium", "PCBWORLD_ROOT": "/opt/PCBWorld",
+        self.assertEqual(parse_env(text), {"ROUTEAGENT_OBSERVATION_PROFILE": "compact", "PCBWORLD_ROOT": "/opt/PCBWorld",
                                            "QUOTED": "a # b", "HASH": "pa#ss"})
         # a key left empty with only a comment after it sets nothing
         self.assertEqual(parse_env("EMPTY=   # not set\nBARE=#x\nKEPT=v\n"), {"KEPT": "v"})

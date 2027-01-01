@@ -5,9 +5,9 @@
     python -m route_agent.cli.pipeline validate-guide SNAPSHOT GUIDE
     python -m route_agent.cli.pipeline compile SNAPSHOT GUIDE --output TASKS
     python -m route_agent.cli.pipeline execute SNAPSHOT GUIDE --out DIR [--save routed.kicad_pcb]
-    python -m route_agent.cli.pipeline global SNAPSHOT --provider openai|anthropic --out GUIDE
-    python -m route_agent.cli.pipeline bench BOARD --out DIR [--provider anthropic]
-    python -m route_agent.cli.pipeline benchset --list LIST --out DIR [--provider anthropic]
+    python -m route_agent.cli.pipeline global SNAPSHOT --provider openai --out GUIDE
+    python -m route_agent.cli.pipeline bench BOARD --out DIR [--provider openai]
+    python -m route_agent.cli.pipeline benchset --list LIST --out DIR [--provider openai]
     python -m route_agent.cli.pipeline score ROUTED.kicad_pcb
     python -m route_agent.cli.pipeline status [--repo PATH]
 """
@@ -647,11 +647,9 @@ def cmd_status(a) -> int:
     st.update({
         "env_file": ENV_INFO,
         "openai_key": bool(os.environ.get("OPENAI_API_KEY")),
-        "anthropic_key": bool(os.environ.get("ANTHROPIC_API_KEY")),
         "openai_model": os.environ.get("ROUTEAGENT_OPENAI_MODEL", "gpt-4o (default)"),
-        "anthropic_model": os.environ.get("ROUTEAGENT_ANTHROPIC_MODEL", "claude-opus-5-5 (default)"),
     })
-    for mod in ("matplotlib", "cairosvg", "jsonschema", "openai", "anthropic", "yaml"):
+    for mod in ("matplotlib", "cairosvg", "jsonschema", "openai", "yaml"):
         try:
             __import__(mod)
             st[f"mod:{mod}"] = True
@@ -659,7 +657,6 @@ def cmd_status(a) -> int:
             st[f"mod:{mod}"] = False
     if a.probe:
         st["openai_key_valid"] = _probe_openai()
-        st["anthropic_key_valid"] = _probe_anthropic()
     print(json.dumps(st, indent=2))
     return 0
 
@@ -692,21 +689,10 @@ def _probe_openai() -> str:
     if not os.environ.get("OPENAI_API_KEY"):
         return "missing"
     try:
-        from openai import OpenAI
-        OpenAI().models.list()
+        from route_agent.providers import checked_openai_client
+        checked_openai_client().models.list()
         return "ok"
     except Exception as e:  # noqa: BLE001 - report the class, never the key
-        return f"error: {type(e).__name__}: {getattr(e, 'status_code', '')}".rstrip(": ")
-
-
-def _probe_anthropic() -> str:
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        return "missing"
-    try:
-        import anthropic
-        anthropic.Anthropic().models.list(limit=1)
-        return "ok"
-    except Exception as e:  # noqa: BLE001
         return f"error: {type(e).__name__}: {getattr(e, 'status_code', '')}".rstrip(": ")
 
 
@@ -721,7 +707,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("validate-guide"); s.add_argument("snapshot"); s.add_argument("guide"); s.add_argument("--output"); s.set_defaults(fn=cmd_validate)
     s = sub.add_parser("compile"); s.add_argument("snapshot"); s.add_argument("guide"); s.add_argument("--output"); s.set_defaults(fn=cmd_compile)
     s = sub.add_parser("execute"); s.add_argument("snapshot"); s.add_argument("guide"); s.add_argument("--out", required=True)
-    s.add_argument("--save"); s.add_argument("--provider", default="none", help="replan provider: none|file|openai|anthropic")
+    s.add_argument("--save"); s.add_argument("--provider", default="none", choices=("none", "file", "openai"), help="Global replan provider")
     s.add_argument("--model"); s.add_argument("--mode", type=int, default=2)
     s.add_argument("--patch", help="GlobalGuidePatch JSON replayed by --provider file on replan")
     s.add_argument("--on-unroutable", choices=["stop", "skip"], default="stop", help="when no (more) Global help: stop the run or skip the edge")
@@ -746,7 +732,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--routing", choices=["auto", "router", "hops"], default="auto",
                    help="auto: use the engine's autorouter when it has one, hops for the rest; router: require it; hops: hop-level only")
     s.set_defaults(fn=cmd_execute)
-    s = sub.add_parser("global"); s.add_argument("snapshot"); s.add_argument("--provider", default="none"); s.add_argument("--model")
+    s = sub.add_parser("global"); s.add_argument("snapshot"); s.add_argument("--provider", default="none", choices=("none", "file", "openai")); s.add_argument("--model")
     s.add_argument("--asset-root"); s.add_argument("--guide", help="concrete JSON guide for --provider file replay")
     s.add_argument("--repair", type=int, default=0, help="experiment path: deterministic repair + N model repair rounds on validation errors")
     s.add_argument("--out", default="guide_model.json"); s.add_argument("--dump-bundle"); s.set_defaults(fn=cmd_global)
@@ -758,7 +744,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--margin", type=float, default=1.5, help="corridor half-width around the straight segment, mm")
     s.add_argument("--mode", type=int, default=2); s.add_argument("--save")
     s.add_argument("--reward-config", help="potential for Pot.; KiCad / PCBWorld only, e.g. drc_dense_errors_only_eval")
-    s.add_argument("--provider", default="none", help="Global replan provider for failed edges: none|anthropic|openai")
+    s.add_argument("--provider", default="none", choices=("none", "openai"), help="Global replan provider for failed edges")
     s.add_argument("--model"); s.add_argument("--max-global-rounds", type=int, default=12); s.add_argument("--replan-cap", type=int, default=12)
     s.add_argument("--replans-per-edge", type=int, default=4)
     s.add_argument("--no-finish-first", action="store_true", help="v0 Detailed: finish only in the last stage")
@@ -791,7 +777,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--edge-history", action=argparse.BooleanOptionalAction, default=True, help="replan feedback carries this edge's earlier rounds: plan shape executed and where it died (default on)")
     s.add_argument("--angle-repair", action=argparse.BooleanOptionalAction, default=True, help="after routing, re-route the two segments around every non-45-degree joint as one PNS move (kept only if connectivity, DRC and length hold)")
     s.add_argument("--reward-config", default="drc_dense_errors_only_eval", help="potential for Pot. (KiCad / PCBWorld only)")
-    s.add_argument("--provider", default="none", help="Global replan provider for failed edges: none|anthropic|openai")
+    s.add_argument("--provider", default="none", choices=("none", "openai"), help="Global replan provider for failed edges")
     s.add_argument("--model"); s.add_argument("--max-global-rounds", type=int, default=12); s.add_argument("--replan-cap", type=int, default=12)
     s.add_argument("--replans-per-edge", type=int, default=4)
     s.add_argument("--routing", choices=["auto", "router", "hops"], default="auto",
@@ -814,7 +800,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--detail", action="store_true", help="expand only the selected card, or all cards when listing")
     s.set_defaults(fn=cmd_engines)
     s = sub.add_parser("status"); s.add_argument("--engine", help="only this engine's status")
-    s.add_argument("--probe", action="store_true", help="also verify OPENAI/ANTHROPIC keys with one free list call")
+    s.add_argument("--probe", action="store_true", help="verify the configured OpenAI-compatible key with a model-list request")
     s.set_defaults(fn=cmd_status)
     return p
 
@@ -829,6 +815,12 @@ def main(argv=None) -> int:
     if not _guide_requested(a):
         ENV_INFO = load_env_file()  # guide needs neither credentials nor local configuration
     try:
+        if getattr(a, "provider", None) == "openai":
+            from route_agent.providers import check_model_route
+            try:
+                check_model_route(a.model or os.environ.get("ROUTEAGENT_OPENAI_MODEL", "gpt-4o"))
+            except ValueError as ex:
+                raise UsageError(str(ex)) from ex
         return a.fn(a)
     except UsageError as ex:
         print(f"error: {ex}", file=sys.stderr)
