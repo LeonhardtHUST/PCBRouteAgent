@@ -6,7 +6,18 @@
 
 ## 从已审核的基线生成表格
 
-在 Agent 仓库根目录运行。基线、输出和实测原件只放在本机。先从控制器的独立审查记录取得清单摘要。以下摘要只适用于 16、31 层各补 3 条 GND 的那一份副本。改过任何一层铜都要重新核对并生成表格。
+在 Agent 仓库根目录运行。基线、输出和实测原件只放在本机。先从控制器的独立审查记录取得清单摘要。改过任何一层铜都要重新核对并生成表格。
+
+[本轮单侧补铜方案](lceda-hdi-extent.md)只在层 ID 16 增加 3 条 GND 线。板文件摘要为 `818d2b44…`，联合摘要为 `f24a47e0…`，采用激光孔加密结果。控制器清单保留初始求解与此次独立重开重新绑定的报告，现场 `lab` 目录里只有采集模板和缺项报告。
+
+```bash
+BASE=runs/lceda/extent-0101
+PIN=f4c4c1a34a9b0fe365a86c1e808821472e2bd67a7e54eb15933622a7c4380799
+LAB=runs/lceda/measurement-input-818d2b44
+python -m scripts.lceda_hdi_measure --baseline "$BASE" --manifest-sha256 "$PIN" --out "$LAB"
+```
+
+以下命令仅供重放旧的双端全补副本。该版在 ID 16、31 各补 3 条 GND 线。两份模板不能混用。
 
 ```bash
 BASE=runs/lceda/robust-0101
