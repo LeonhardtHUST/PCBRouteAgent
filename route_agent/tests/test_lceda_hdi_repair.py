@@ -78,7 +78,22 @@ class SweepReplay(unittest.TestCase):
         with patch.object(repair.wave, "model", return_value={"z": {16: 0}}), \
                 patch.object(repair.wave, "analyze", return_value=(levels, record["diagnostics"])) as analyze:
             self.assertEqual(run(entry), ({"top": record}, {"top": digest}))
-            analyze.assert_called_once_with(root, {"z": {16: 0}}, True, audit=True)
+            analyze.assert_called_once_with(root, {"z": {16: 0}}, True, audit=True, bipolar=False)
+            with self.assertRaisesRegex(ValueError, "wrong excitation"):
+                repair._replay({}, dict(lines=[]), candidates, [entry], bipolar=True)
+            alternate = root/"bipolar.json"
+            alt = dict(record, excitation="bipolar", pulseHz=dict(center=1.9e9, max=1.9e9),
+                       maxSteps=120000, fineMaxSteps=180000, laserMaxSteps=390000)
+            alternate.write_text(json.dumps(alt))
+            pulse = ("top", alternate, hashlib.sha256(alternate.read_bytes()).hexdigest())
+            with self.assertRaisesRegex(ValueError, "wrong excitation"):
+                run(pulse)
+            repair._replay({}, dict(lines=[]), candidates, [pulse], bipolar=True)
+            analyze.assert_called_with(root, {"z": {16: 0}}, True, audit=True, bipolar=True)
+            alternate.write_text(json.dumps(dict(alt, fineMaxSteps=64000)))
+            with self.assertRaisesRegex(ValueError, "wrong bipolar sampling"):
+                repair._replay({}, dict(lines=[]), candidates,
+                               [("top", alternate, hashlib.sha256(alternate.read_bytes()).hexdigest())], bipolar=True)
             with self.assertRaisesRegex(ValueError, "repeated"):
                 run(entry, entry)
             with self.assertRaisesRegex(ValueError, "evidence digest"):

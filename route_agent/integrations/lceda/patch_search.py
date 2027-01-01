@@ -63,19 +63,42 @@ def extents(plan, geometry, net, *, aperture_mm, max_candidates=16):
     return result
 
 
+def _transmission(samples, key):
+    pairs = [r[key] for r in samples]
+    if any(type(p) is not list or len(p) != 2 or any(type(v) not in (int, float) or not isfinite(v) for v in p)
+           for p in pairs):
+        raise ValueError("invalid transmission samples")
+    return [complex(*p) for p in pairs]
+
+
 def _phase_delay(samples):
     hz = [r["frequencyHz"] for r in samples]
     if len(hz) < 2 or not all(map(_positive, hz)) or hz != sorted(set(hz)):
         raise ValueError("invalid frequencies")
-    pairs = [r["s21"] for r in samples]
-    if any(type(p) is not list or len(p) != 2 or not any(p) or any(type(v) not in (int, float) or not isfinite(v) for v in p)
-           for p in pairs):
+    s21 = _transmission(samples, "s21")
+    if not all(s21):
         raise ValueError("invalid S21")
-    phase = np.unwrap(np.angle([complex(*p) for p in pairs]))
+    phase = np.unwrap(np.angle(s21))
     delay = -phase / (2*np.pi*np.asarray(hz)) * 1e12
     if not np.isfinite(delay).all() or min(delay) <= 0:
         raise ValueError("unresolved phase delay")
     return hz, delay
+
+
+def _grid(summary, mesh):
+    first, second = summary[mesh]["drives"]
+    for i, drive in enumerate((first, second), 1):
+        size = drive["size"]
+        if (len(size) != 3 or any(type(x) is not int or x <= 0 for x in size)
+                or drive["cells"] != prod(size) or not _positive(drive["timestepS"])):
+            raise ValueError("invalid mesh")
+        for key in ("geometry.xml", "port_ut_1", "port_ut_2", "port_it_1", "port_it_2"):
+            if not fullmatch("[a-f0-9]{64}", summary["rawSha256"][f"{mesh}-{i}/{key}"]):
+                raise ValueError("missing port evidence")
+    grid = (first["cells"], first["size"], first["timestepS"])
+    if grid != (second["cells"], second["size"], second["timestepS"]):
+        raise ValueError("drive mesh mismatch")
+    return grid
 
 
 def _sweep(summary):
@@ -101,17 +124,10 @@ def _sweep(summary):
         if band is not None and hz != band:
             raise ValueError("different frequency grids")
         band = hz
-        first, second = data["drives"]
-        grid = (first["cells"], first["size"], first["timestepS"])
-        if (grid != (second["cells"], second["size"], second["timestepS"])
-                or len(grid[1]) != 3 or any(type(x) is not int or x <= 0 for x in grid[1])
-                or grid[0] != prod(grid[1]) or not _positive(grid[2]) or (grids and grid[0] <= grids[-1][0])):
+        grid = _grid(summary, mesh)
+        if grids and grid[0] <= grids[-1][0]:
             raise ValueError("invalid mesh refinement")
         grids.append(grid)
-        for i in (1, 2):
-            for key in ("geometry.xml", "port_ut_1", "port_ut_2", "port_it_1", "port_it_2"):
-                if not fullmatch("[a-f0-9]{64}", summary["rawSha256"][f"{mesh}-{i}/{key}"]):
-                    raise ValueError("missing port evidence")
     scope = (summary["reportSha256"], ports, pulse, summary["assumptions"], summary["maxSteps"],
              summary.get("laserMaxSteps"), grids, band)
     return scope, delays
@@ -131,11 +147,34 @@ def _additional_mesh(base, refined):
     return delays["laser"]
 
 
-def rank(candidates, summaries, *, max_delay_ps, refinements=None):
+def _pulse_delays(reference, check, band):
+    """Match independently replayed bipolar records, allowing partial mesh coverage."""
+    if (check["status"] != "HOLD" or check["productAcceptance"] is not None
+            or check["excitation"] != "bipolar" or check["pulseHz"] != dict(center=1.9e9, max=1.9e9)
+            or any(check[k] != reference[k] for k in ("inputDigest", "reportSha256", "ports", "assumptions"))
+            or any(type(check["diagnostics"][k]) is not bool for k in ("energyDecayed", "sampledPassive"))):
+        raise ValueError("unrelated pulse check")
+    delays = {}
+    for mesh in ("coarse", "fine", "laser"):
+        if mesh not in check:
+            continue
+        samples = check[mesh]["samples"]
+        hz, delays[mesh] = _phase_delay(samples)
+        if not all(_transmission(samples, "s12")) or hz != band or _grid(check, mesh) != _grid(reference, mesh):
+            raise ValueError("different pulse grid")
+        strides = [d["sampleStride"] for study in (reference, check) for d in study[mesh]["drives"]]
+        if any(type(x) is not int or x <= 0 or x != strides[0] for x in strides):
+            raise ValueError("different probe sampling")
+    return delays
+
+
+def rank(candidates, summaries, *, max_delay_ps, refinements=None, pulse_checks=None):
     """Rank fresh extents using caller-verified summaries. No solver or host actions.
 
     The reference is the zero-addition sweep. Among comparable in-budget cases,
-    minimize the remaining area then axis gap. No numerical error bound is implied.
+    minimize the remaining area then axis gap. When pulse_checks is supplied, every
+    candidate and mesh also needs a replayed bipolar sweep. Partial records may
+    reveal violations but cannot establish a winner. No numerical error bound is implied.
     """
     if not _positive(max_delay_ps) or "none" not in candidates or summaries.keys() - candidates.keys():
         raise ValueError("invalid delay budget or candidate set")
@@ -143,6 +182,8 @@ def rank(candidates, summaries, *, max_delay_ps, refinements=None):
         refinements = {}
     if refinements.keys() - summaries.keys():
         raise ValueError("refinement without a baseline")
+    if pulse_checks is not None and pulse_checks.keys() - candidates.keys():
+        raise ValueError("pulse check for unknown candidate")
     base = candidates["none"]
     rows, scopes = {}, {}
     for name, candidate in candidates.items():
@@ -181,15 +222,45 @@ def rank(candidates, summaries, *, max_delay_ps, refinements=None):
                    successiveDelayDeltaPs=deltas)
         if len(deltas) == 2 and deltas[1] >= deltas[0] and deltas[1] > 0:
             reasons.append("delay_delta_not_decreasing")
+        reference = refinements.get(name, summary)
+        converged = reference["diagnostics"].get("convergenceEstablished") is True
+        checks = [s["diagnostics"] for s in (summary, refinements.get(name)) if s is not None]
+        if pulse_checks is not None:
+            pulse = pulse_checks.get(name)
+            traces = {}
+            if pulse is None:
+                reasons.append("missing_pulse_check")
+            else:
+                try:
+                    traces = _pulse_delays(reference, pulse, scope[-1])
+                    checks.append(pulse["diagnostics"])
+                    converged = converged and pulse["diagnostics"].get("convergenceEstablished") is True
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    reasons.append("invalid_pulse_check")
+            missing = [mesh for mesh in levels if mesh not in traces]
+            if missing:
+                reasons.append("missing_pulse_mesh")
+            row.update(pulseMeshDelayPs={k: float(v.max()) for k, v in traces.items()},
+                       pulseShiftPs={k: float(np.max(abs(v-delays[k]))) for k, v in traces.items()},
+                       missingPulseMeshes=missing, limitingPulseHz=summary["pulseHz"])
+            if not missing:
+                shifts = [float(np.max(abs(traces[b]-traces[a]))) for a, b in zip(levels, levels[1:])]
+                row["pulseSuccessiveDelayDeltaPs"] = shifts
+                if len(shifts) == 2 and shifts[1] >= shifts[0] and shifts[1] > 0:
+                    reasons.append("pulse_delay_delta_not_decreasing")
+            for mesh, trace in traces.items():
+                if row["pulseMeshDelayPs"][mesh] > worst:
+                    worst = row["pulseMeshDelayPs"][mesh]
+                    row.update(worstDelayPs=worst, limitingMesh=mesh, limitingPulseHz=pulse["pulseHz"],
+                               limitingFrequencyHz=scope[-1][int(np.argmax(trace))])
         # One representable step covers round-off when inverting the phase at the limit.
         if candidate["maxDelayPs"] is not None and worst > nextafter(max_delay_ps, inf):
             reasons.append("delay_exceeded")
-        checks = [s["diagnostics"] for s in (summary, refinements.get(name)) if s is not None]
         if not all(d["energyDecayed"] for d in checks):
             reasons.append("energy_not_decayed")
         if not all(d["sampledPassive"] for d in checks):
             reasons.append("sampled_passivity_unconfirmed")
-        if refinements.get(name, summary)["diagnostics"].get("convergenceEstablished") is not True:
+        if not converged:
             reasons.append("convergence_unverified")
     feasible = {}
     for name, scope in scopes.items():
@@ -197,6 +268,8 @@ def rank(candidates, summaries, *, max_delay_ps, refinements=None):
         if scope != scopes.get("none"):
             row["reasons"].append("incomparable_sweep")
         elif row["maxDelayPs"] is not None:
+            if pulse_checks is not None and row["missingPulseMeshes"] and "delay_exceeded" not in row["reasons"]:
+                continue
             row["withinBudget"] = "delay_exceeded" not in row["reasons"]
             if row["withinBudget"]:
                 # Compare at the board's nm grid. Mirrored regions can differ by a floating-point ulp.
@@ -205,6 +278,11 @@ def rank(candidates, summaries, *, max_delay_ps, refinements=None):
     best = min(feasible.values(), default=None)
     choices = [name for name, score in feasible.items() if score == best]
     complete = all(row["withinBudget"] is not None for row in rows.values())
-    return dict(status="HOLD", productAcceptance=None, maxDelayPs=max_delay_ps, candidates=rows,
+    extra = {}
+    if pulse_checks is not None:
+        extra["pulseComparisonComplete"] = all(row.get("missingPulseMeshes") == [] and "incomparable_sweep" not in row["reasons"]
+                                               for row in rows.values())
+        complete = complete and extra["pulseComparisonComplete"]
+    return dict(status="HOLD", productAcceptance=None, maxDelayPs=max_delay_ps, candidates=rows, **extra,
                 comparisonComplete=complete, diagnosticChoices=choices,
                 diagnosticRecommendation=choices[0] if complete and len(choices) == 1 else None)

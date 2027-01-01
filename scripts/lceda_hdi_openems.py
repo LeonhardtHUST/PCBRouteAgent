@@ -19,6 +19,10 @@ FREQ = np.arange(1, 11) * 1e8
 CENTER, CUTOFF = .6e9, 1.3e9
 STEPS = 64000
 LASER_STEPS = 144000
+# Keep the original sampling clock. The derivative pulse peaks in frequency near 563 MHz.
+BIPOLAR_EXPR = "(2.5e9*t-6)*exp(-((2.5e9*t-6)^2))"
+BIPOLAR_HZ = CENTER + CUTOFF
+BIPOLAR_STEPS = {"coarse": 120000, "fine": 180000, "laser": 390000}
 
 
 def check(test, message):
@@ -281,14 +285,18 @@ def geometry(cs, m, fine, laser=False):
     return list(map(len, lines))
 
 
-def setup(m, fine, drive, laser):
+def setup(m, fine, drive, laser, bipolar=False):
     from CSXCAD import ContinuousStructure
     from openEMS import openEMS
 
     cs = ContinuousStructure()
     sim = openEMS(NrTS=LASER_STEPS if laser else STEPS, EndCriteria=1e-8, OverSampling=60)
     sim.SetCSX(cs)
-    sim.SetGaussExcite(CENTER, CUTOFF)
+    if bipolar:
+        sim.SetCustomExcite(BIPOLAR_EXPR, BIPOLAR_HZ, BIPOLAR_HZ)
+        sim.SetNumberOfTimeSteps(BIPOLAR_STEPS["laser" if laser else "fine" if fine else "coarse"])
+    else:
+        sim.SetGaussExcite(CENTER, CUTOFF)
     sim.SetBoundaryCond(["MUR"]*6)
     size = geometry(cs, m, fine, laser)
     ports = []
@@ -300,9 +308,9 @@ def setup(m, fine, drive, laser):
     return sim, ports, size
 
 
-def solve(m, out, fine, drive, laser=False):
+def solve(m, out, fine, drive, laser=False, bipolar=False):
     out.mkdir()
-    sim, _, size = setup(m, fine, drive, laser)
+    sim, _, size = setup(m, fine, drive, laser, bipolar)
     sim.Write2XML(str(out/"geometry.xml"))
     print(out, size, flush=True)
     cwd = Path.cwd()
@@ -335,7 +343,20 @@ def check_timestep(log, size, dt):
               for suffix, fmt in (("", ".6g"), (".00", ".2f"))), "inconsistent grid or Nyquist sampling")
 
 
-def recorded_samples(root, m, drive, laser=False, audit=False):
+def bipolar_stop(doc, log, dt, steps, limit, cells, seconds):
+    # In 305df56 RunFDTD prints the explicit end-criteria line only for Type 0.
+    # With exact_endcriteria and Type 10, infer a clean early stop only on its check schedule.
+    period = math.floor(.5/BIPOLAR_HZ/dt)
+    check(period > 0 and 0 < steps <= limit and "openEMS 64bit -- version 305df56" in log
+          and float(doc.find("FDTD").get("endCriteria")) == 1e-8
+          and f"Exact-endcriteria: evaluating the end criteria every {period} timestep(s)" in log
+          and f"Time for {int(steps)} iterations with {int(cells)}.00 cells : {seconds:.2f} sec" in log
+          and not re.search(r"abort|interrupt|\bnan\b|RunFDTD:", log, re.I)
+          and (steps == limit or steps % period == 0), "unverified bipolar stop")
+    return steps < limit
+
+
+def recorded_samples(root, m, drive, laser=False, audit=False, bipolar=False):
     log = (root/"solver.log").read_text()
     check(not re.search(r"unused primitive|fallback to PEC|\berror\b|aborting simulation", log, re.I),
           "geometry or solver error")
@@ -344,7 +365,7 @@ def recorded_samples(root, m, drive, laser=False, audit=False):
     doc = ElementTree.parse(root/"geometry.xml")
     check_ground(doc, m)
     size = [int(doc.find(f".//{axis}Lines").get("Qty")) for axis in "XYZ"]
-    limit = LASER_STEPS if laser else STEPS
+    limit = BIPOLAR_STEPS[root.name.split("-")[0]] if bipolar else LASER_STEPS if laser else STEPS
     check(math.prod(size) == cells and 0 < dt < 1e-9 and steps.is_integer() and 0 < steps <= limit,
           "inconsistent mesh")
     extra = {}
@@ -353,22 +374,35 @@ def recorded_samples(root, m, drive, laser=False, audit=False):
         check_timestep(log, size, dt)
         check(list(map(len, lines)) == size and math.isclose(elapsed, steps*dt)
               and math.isfinite(seconds) and seconds > 0 and int(doc.find("FDTD").get("NumberOfTimesteps")) == limit
-              and f"Max. number of timesteps: {limit} (" in log and re.search(r"end-criteria of -80(?:\.00)?dB", log),
+              and f"Max. number of timesteps: {limit} (" in log,
               "inconsistent recorded grid or time")
     if laser:
         extra["laserVias"] = laser_resolution(lines, m)
     pulse = doc.find("./FDTD/Excitation")
-    check(float(pulse.get("f0")) == CENTER and float(pulse.get("fc")) == CUTOFF, "unexpected pulse")
     source, = doc.findall(".//Properties/Excitation")
     check(source.get("Name") == f"port_excite_{drive+1}", "incorrect drive")
     length = re.search(r"Excitation signal length is: (\d+) timesteps", log)
-    duration = 9 / (math.pi*CUTOFF)
-    check(length and int(length[1]) == math.ceil(duration/dt) and steps*dt > duration,
-          "incomplete Gaussian excitation")
-    if laser or audit:
-        check_pulse(root, dt, int(length[1]))
-    stopped = re.search(r"RunFDTD: end-criteria of -80(?:\.00)?dB reached after (\d+) timesteps", log)
-    check(steps == (int(stopped[1]) if stopped else limit), "unknown stop")
+    if bipolar:
+        check(pulse.get("Type") == "10" and pulse.get("Function") == BIPOLAR_EXPR
+              and float(pulse.get("f0")) == BIPOLAR_HZ, "unexpected bipolar pulse")
+        # openEMS writes the custom source through the step limit, even on early termination.
+        duration = 12/2.5e9
+        check(length and int(length[1]) == limit, "incomplete bipolar excitation")
+    else:
+        duration = 9 / (math.pi*CUTOFF)
+        check(float(pulse.get("f0")) == CENTER and float(pulse.get("fc")) == CUTOFF, "unexpected pulse")
+        check(length and int(length[1]) == math.ceil(duration/dt) and steps*dt > duration,
+              "incomplete Gaussian excitation")
+    if laser or audit or bipolar:
+        check_pulse(root, dt, int(length[1]), bipolar)
+    if bipolar:
+        stopped = bipolar_stop(doc, log, dt, steps, limit, cells, seconds)
+        extra["stopEvidence"] = "scheduledEarlyExit" if stopped else "stepLimit"
+    else:
+        if laser or audit:
+            check(re.search(r"end-criteria of -80(?:\.00)?dB", log), "missing stop criterion")
+        stopped = re.search(r"RunFDTD: end-criteria of -80(?:\.00)?dB reached after (\d+) timesteps", log)
+        check(steps == (int(stopped[1]) if stopped else limit), "unknown stop")
     readings, tail = [], []
     stride = None
     for i, p in enumerate(m["pads"]):
@@ -400,6 +434,7 @@ def recorded_samples(root, m, drive, laser=False, audit=False):
             if stride is None:
                 stride = round(t[1]/dt)
             check(stride > 0 and len(t) == steps//stride+1 and t[-1] >= duration
+                  and (not bipolar or t[int(.8*len(t))-1] >= duration)
                   and np.isfinite(v).all() and max(abs(v)) > 0
                   and np.allclose(t, (np.arange(len(t))*stride + shift)*dt, rtol=1e-8, atol=0),
                   "incomplete or invalid port sampling")
@@ -439,27 +474,33 @@ def transform(drives, fraction):
     return scattering(*np.stack(columns, axis=-1))
 
 
-def check_pulse(root, dt, steps):
-    """Compare both raw excitation arrays with the specified staggered Gaussian."""
+def check_pulse(root, dt, steps, bipolar=False):
+    """Compare both raw excitation arrays with the specified staggered source."""
     for name, shift in (("et", 0), ("ht", .5)):
         t, v = np.loadtxt(root/name).T
         expected = (np.arange(steps)+shift)*dt
-        centered = expected-9/(2*np.pi*CUTOFF)
-        signal = np.cos(2*np.pi*CENTER*centered)*np.exp(-(2*np.pi*CUTOFF*centered/3)**2)
-        signal[0] = 0
+        if bipolar:
+            u = 2.5e9*expected-6
+            signal = u*np.exp(-u**2)
+            check(abs(v.sum()) <= 1e-6*abs(v).sum(), "unbalanced bipolar pulse")
+        else:
+            centered = expected-9/(2*np.pi*CUTOFF)
+            signal = np.cos(2*np.pi*CENTER*centered)*np.exp(-(2*np.pi*CUTOFF*centered/3)**2)
+            signal[0] = 0
         # These two arrays are serialized with six significant digits.
         check(t.shape == signal.shape and np.allclose(t, expected, rtol=5e-6, atol=0)
-              and np.allclose(v, signal, rtol=5.1e-6, atol=1e-12), "invalid recorded Gaussian pulse")
+              and np.allclose(v, signal, rtol=5.1e-6, atol=1e-12),
+              "invalid recorded bipolar pulse" if bipolar else "invalid recorded Gaussian pulse")
 
 
-def audit_network(root, m, name, stats, s):
+def audit_network(root, m, name, stats, s, bipolar=False):
     """Rebuild the entire solver input and compare native and independent port transforms."""
     columns = []
     with tempfile.TemporaryDirectory() as temp:
         xml = Path(temp)/"expected.xml"
         for i, drive in enumerate(stats):
             folder = root/f"{name}-{i+1}"
-            sim, ports, size = setup(m, name != "coarse", i, name == "laser")
+            sim, ports, size = setup(m, name != "coarse", i, name == "laser", bipolar)
             check(drive["size"] == size, "recorded mesh dimensions")
             sim.Write2XML(str(xml))
             expected, actual = [ElementTree.canonicalize(from_file=p, exclude_tags={"FillColor", "EdgeColor"})
@@ -474,8 +515,9 @@ def audit_network(root, m, name, stats, s):
     return delta
 
 
-def read_network(root, m, name, audit):
-    waves, stats = zip(*(recorded_samples(root/f"{name}-{i+1}", m, i, name == "laser", audit) for i in range(2)), strict=True)
+def read_network(root, m, name, audit, bipolar=False):
+    waves, stats = zip(*(recorded_samples(root/f"{name}-{i+1}", m, i, name == "laser", audit, bipolar)
+                         for i in range(2)), strict=True)
     check(stats[0]["size"] == stats[1]["size"] and stats[0]["timestepS"] == stats[1]["timestepS"],
           "drive mesh mismatch")
     s, ratios = transform(waves, 1.)
@@ -510,25 +552,28 @@ def raw_hashes(root):
             for p in sorted(root.glob("*/*")) if p.is_file()}
 
 
-def run_drive(m, root, name, drive):
+def run_drive(m, root, name, drive, bipolar=False):
     folder = root/f"{name}-{drive+1}"
-    solve(m, folder, name != "coarse", drive, name == "laser")
+    solve(m, folder, name != "coarse", drive, name == "laser", bipolar)
     # Freeze each completed drive before the worker starts the next level.
     return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in sorted(folder.iterdir()) if p.is_file()}
 
 
-def analyze(root, m, laser, audit=False):
-    coarse, s0, w0 = read_network(root, m, "coarse", audit=laser or audit)
-    fine, s1, w1 = read_network(root, m, "fine", audit=laser or audit)
+def analyze(root, m, laser, audit=False, bipolar=False):
+    coarse, s0, w0 = read_network(root, m, "coarse", laser or audit, bipolar)
+    fine, s1, w1 = read_network(root, m, "fine", laser or audit, bipolar)
     check(coarse["drives"][0]["cells"] < fine["drives"][0]["cells"], "no mesh refinement")
     levels = dict(coarse=coarse, fine=fine)
     matrices = [s0, s1]
     mesh_delta = abs(s1-s0).max()
     if laser:
-        local, s2, w2 = read_network(root, m, "laser", audit=True)
+        local, s2, w2 = read_network(root, m, "laser", True, bipolar)
         for d1, d2 in zip(fine["drives"], local["drives"], strict=True):
-            check(d2["cells"] > d1["cells"] and d2["durationS"] >= d1["durationS"],
+            # The two bipolar step limits span 20.63 and 20.47 ns. Both the full runs
+            # and scheduled early exits are compared again at the common cutoff below.
+            check(d2["cells"] > d1["cells"] and (d2["durationS"] >= d1["durationS"]
+                  or bipolar and d2["stopEvidence"] in ("scheduledEarlyExit", "stepLimit")),
                   "laser refinement or analysis window insufficient")
         levels["laser"] = local
         matrices.append(s2)
@@ -538,7 +583,7 @@ def analyze(root, m, laser, audit=False):
                        sampledPassive=bool(diagnostics["maxSingularValue"] <= 1),
                        energyDecayed=all(d["energyDecayed"] for level in levels.values() for d in level["drives"]))
     if laser or audit:
-        native_diffs = {name: audit_network(root, m, name, levels[name]["drives"], s)
+        native_diffs = {name: audit_network(root, m, name, levels[name]["drives"], s, bipolar)
                         for name, s in zip(levels, matrices, strict=True)}
     if laser:
         local_delta = abs(s2-s1).max()
@@ -585,7 +630,8 @@ def summarize(root, m, args):
           "input changed during simulation")
     laser = getattr(args, "laser", False)
     raw = raw_hashes(root)
-    levels, diagnostics = analyze(root, m, laser)
+    bipolar = getattr(args, "bipolar", False)
+    levels, diagnostics = analyze(root, m, laser, bipolar=bipolar)
     repair = pinned(args.repair, args.repair_sha256) if args.repair else {}
     distances = []
     for v in m["vias"][:-1]:
@@ -614,6 +660,10 @@ def summarize(root, m, args):
         record["assumptions"][1] = "Sheet levels use copper centers. Laser via diameters span four cells only on the laser mesh"
         if getattr(args, "reuse_sweeps", None):
             record["reusedSummarySha256"] = args.reuse_sweeps[1]
+    if bipolar:
+        record.update(excitation="bipolar", pulseHz=dict(center=BIPOLAR_HZ, max=BIPOLAR_HZ),
+                      maxSteps=BIPOLAR_STEPS["coarse"], fineMaxSteps=BIPOLAR_STEPS["fine"],
+                      laserMaxSteps=BIPOLAR_STEPS["laser"])
     with (root/"summary.json").open("x") as stream:
         json.dump(record, stream, indent=2, allow_nan=False)
     print(json.dumps(diagnostics, allow_nan=False))
@@ -626,9 +676,12 @@ def main():
     parser.add_argument("--report-sha256", required=True)
     parser.add_argument("--repair-sha256")
     parser.add_argument("--laser", action="store_true", help="Add a third mesh with four cells across each 0.1016 mm laser drill")
+    parser.add_argument("--bipolar", action="store_true", help="Repeat all three meshes with a zero-area derivative pulse")
     parser.add_argument("--reuse-sweeps", nargs=2, metavar=("SUMMARY", "SHA256"),
                         help="With --laser, replay a pinned two-level study and solve only the laser mesh")
     args = parser.parse_args()
+    if args.bipolar and (not args.laser or args.reuse_sweeps):
+        parser.error("--bipolar requires --laser and fresh drives")
     if args.reuse_sweeps and not args.laser:
         parser.error("--reuse-sweeps requires --laser")
     m = model(*read_inputs(args))
@@ -641,7 +694,7 @@ def main():
         raw = reuse_sweeps(out, m, args)
         levels = ("laser",)
     with ProcessPoolExecutor(max_workers=2 if args.laser else 4) as pool:
-        runs = [pool.submit(run_drive, m, out, name, drive) for name in levels for drive in range(2)]
+        runs = [pool.submit(run_drive, m, out, name, drive, args.bipolar) for name in levels for drive in range(2)]
         for task in runs:
             raw.update(task.result())
     check(raw == raw_hashes(out), "raw data changed after simulation")

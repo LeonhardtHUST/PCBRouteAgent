@@ -6,6 +6,7 @@ import io
 import json
 import math
 from datetime import datetime
+from itertools import product
 from pathlib import Path
 
 import numpy as np
@@ -166,7 +167,7 @@ def capture(folder, domain, phase, row):
     return a[:, 0], a[:, 1::2]+1j*a[:, 2::2], radius
 
 
-def compare(folder, domain, rows, reference):
+def compare(folder, domain, rows, reference, *, declared_lab):
     check(set(rows) == set(CAPTURES), "need calibration and holdout")
     hz, training, u = capture(folder, domain, "calibration", rows["calibration"])
     other, held, v = capture(folder, domain, "holdout", rows["holdout"])
@@ -181,6 +182,13 @@ def compare(folder, domain, rows, reference):
     if interpolated:
         check(domain == "pdn", "SI frequency grid")
         predicted = np.interp(hz, grid, predicted[:, 0])[:, None]
+    if declared_lab:
+        check(rows["calibration"]["boardSerial"] == rows["holdout"]["boardSerial"],
+              "boardSerial mismatch requires review")
+        for i, key in enumerate(COLUMNS[domain]):
+            check(not np.array_equal(training[:, i], predicted[:, i]), f"calibration {key} matches model")
+            check(not np.array_equal(held[:, i], predicted[:, i]), f"holdout {key} matches model")
+            check(not np.array_equal(held[:, i], training[:, i]), f"holdout {key} matches calibration")
     # Freeze the per-quantity observed maximum before looking at holdout errors.
     with np.errstate(over="raise", invalid="raise"):
         fit = abs(training-predicted)+u
@@ -216,15 +224,22 @@ def evaluate(root, sha, folder=None, capture_sha=None):
         pinned(folder/"lab-record.bin", record["labRecordSha256"])
         rows = record["captures"]
         check(set(rows) == set(COLUMNS), "expected SI and PDN")
+        declared_lab = record["origin"] == "declaredLab"
         for domain in COLUMNS:
             try:
-                comparison = compare(folder, domain, rows[domain], models[domain])
-                result["comparisons"][domain] = comparison
-                if not comparison["covered"]:
-                    result["gaps"].append(f"{domain}: holdout exceeds observed radius")
+                result["comparisons"][domain] = compare(folder, domain, rows[domain], models[domain],
+                                                        declared_lab=declared_lab)
             except errors as exc:
                 result["gaps"].append(f"{domain}: {exc}")
-        result["gaps"].append("synthetic only" if record["origin"] == "synthetic" else "lab provenance requires independent review")
+        if declared_lab and result["comparisons"].keys() == COLUMNS.keys():
+            for si, pdn, field in product(CAPTURES, CAPTURES, ("captureId", "rawSha256")):
+                if rows["si"][si][field] == rows["pdn"][pdn][field]:
+                    result["gaps"].append(f"si-{si} and pdn-{pdn}: reused {field} requires review")
+                    result["comparisons"].clear()
+        for domain, comparison in result["comparisons"].items():
+            if not comparison["covered"]:
+                result["gaps"].append(f"{domain}: holdout exceeds observed radius")
+        result["gaps"].append("lab provenance requires independent review" if declared_lab else "synthetic only")
         result["gaps"].append("no validated model error bound or product limits")
     except errors as exc:
         result["gaps"].append(str(exc))

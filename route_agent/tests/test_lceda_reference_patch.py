@@ -117,11 +117,23 @@ def sweep(candidate, *delays):
         for freq, ps in ((1e8, 100), (2e8, delay), (3e8, 110)):
             phi = math.tau * freq * ps * 1e-12
             samples.append(dict(frequencyHz=freq, s21=[math.cos(phi), -math.sin(phi)]))
-        drives = [dict(size=[10+n, 10, 10], cells=(10+n)*100, timestepS=1e-12/(n+1)) for _ in range(2)]
+        drives = [dict(size=[10+n, 10, 10], cells=(10+n)*100, timestepS=1e-12/(n+1), sampleStride=n+1)
+                  for _ in range(2)]
         data[mesh] = dict(samples=samples, drives=drives)
         for i in (1, 2):
             for key in ("geometry.xml", "port_ut_1", "port_ut_2", "port_it_1", "port_it_2"):
                 raw[f"{mesh}-{i}/{key}"] = "d"*64
+    return data
+
+
+def bipolar(candidate, *delays):
+    data = sweep(candidate, *delays)
+    data.update(excitation="bipolar", pulseHz=dict(center=1.9e9, max=1.9e9))
+    data["rawSha256"] = dict.fromkeys(data["rawSha256"], "e"*64)
+    for mesh in ("coarse", "fine", "laser"):
+        if mesh in data:
+            for sample in data[mesh]["samples"]:
+                sample["s12"] = sample["s21"].copy()
     return data
 
 
@@ -249,6 +261,93 @@ class PatchSearchTests(unittest.TestCase):
                     wave[mesh]["samples"] = samples
             result = rank(self.rows, self.waves, max_delay_ps=150)
             self.assertIs(result["candidates"]["all"]["withinBudget"], expected)
+
+    def test_bipolar_check_keeps_worst_delay_across_both_pulses(self):
+        self.waves["top"] = sweep(self.rows["top"], 151, 139)
+        original = rank(self.rows, self.waves, max_delay_ps=150)
+        self.assertEqual(original["diagnosticRecommendation"], "all")
+        self.assertNotIn("pulseComparisonComplete", original)
+        checks = {k: bipolar(row, 130, 135) for k, row in self.rows.items()}
+        checks["all"] = bipolar(self.rows["all"], 152, 142)
+        for wave in self.waves.values():
+            wave["diagnostics"].update(energyDecayed=True, sampledPassive=True, convergenceEstablished=True)
+        result = rank(self.rows, self.waves, max_delay_ps=150, pulse_checks=checks)
+        self.assertTrue(result["comparisonComplete"] and result["pulseComparisonComplete"])
+        self.assertEqual(result["diagnosticRecommendation"], "bottom")
+        self.assertEqual(result["status"], "HOLD")
+        self.assertIsNone(result["productAcceptance"])
+        for name, delay, pulse in (("all", 152, checks["all"]), ("top", 151, self.waves["top"])):
+            row = result["candidates"][name]
+            self.assertFalse(row["withinBudget"])
+            self.assertAlmostEqual(row["worstDelayPs"], delay)
+            self.assertEqual(row["limitingPulseHz"], pulse["pulseHz"])
+            self.assertEqual((row["limitingMesh"], row["limitingFrequencyHz"]), ("coarse", 2e8))
+            self.assertIn("delay_exceeded", row["reasons"])
+            self.assertIn("energy_not_decayed", row["reasons"])
+            self.assertIn("sampled_passivity_unconfirmed", row["reasons"])
+            self.assertIn("convergence_unverified", row["reasons"])
+        self.assertAlmostEqual(result["candidates"]["all"]["meshDelayPs"]["coarse"], 140)
+        self.assertAlmostEqual(result["candidates"]["all"]["pulseMeshDelayPs"]["coarse"], 152)
+        self.assertAlmostEqual(result["candidates"]["all"]["pulseShiftPs"]["coarse"], 12)
+        self.assertAlmostEqual(result["candidates"]["all"]["pulseSuccessiveDelayDeltaPs"][0], 10)
+
+    def test_partial_pulse_check_reports_violations_without_recommending(self):
+        extra = sweep(self.rows["all"], 140, 141, 144)
+        pulse = bipolar(self.rows["all"], 135, 139, 153)
+        del pulse["coarse"], pulse["fine"]
+        checks = {"all": pulse}
+        result = rank(self.rows, self.waves, max_delay_ps=150, refinements={"all": extra}, pulse_checks=checks)
+        self.assertFalse(result["comparisonComplete"] or result["pulseComparisonComplete"])
+        self.assertIsNone(result["diagnosticRecommendation"])
+        row = result["candidates"]["all"]
+        self.assertEqual(row["missingPulseMeshes"], ["coarse", "fine"])
+        self.assertAlmostEqual(row["worstDelayPs"], 153)
+        self.assertEqual(row["limitingMesh"], "laser")
+        self.assertIs(row["withinBudget"], False)
+        for name in ("none", "top", "bottom"):
+            self.assertIn("missing_pulse_check", result["candidates"][name]["reasons"])
+            self.assertIsNone(result["candidates"][name]["withinBudget"])
+        checks = {k: bipolar(row, 130, 135) for k, row in self.rows.items()}
+        result = rank(self.rows, self.waves, max_delay_ps=150, refinements={"all": extra}, pulse_checks=checks)
+        self.assertEqual(result["candidates"]["all"]["missingPulseMeshes"], ["laser"])
+        self.assertIsNone(result["diagnosticRecommendation"])
+        # Even a known violation cannot stand in for complete pulse coverage.
+        checks["all"] = pulse
+        checks["top"] = bipolar(self.rows["top"], 151, 141)
+        result = rank(self.rows, self.waves, max_delay_ps=150, refinements={"all": extra}, pulse_checks=checks)
+        self.assertEqual(result["diagnosticChoices"], ["bottom"])
+        self.assertFalse(result["comparisonComplete"] or result["pulseComparisonComplete"])
+        self.assertIsNone(result["diagnosticRecommendation"])
+        self.assertIsNone(rank(self.rows, self.waves, max_delay_ps=150, pulse_checks={})["diagnosticRecommendation"])
+
+    def test_bipolar_requires_matching_scope_and_both_drives(self):
+        checks = {k: bipolar(row, 130, 135) for k, row in self.rows.items()}
+        valid = checks["all"]
+        changes = [
+            lambda s: s.update(inputDigest=self.rows["top"]["inputDigest"]),
+            lambda s: s.update(reportSha256="f"*64),
+            lambda s: s["ports"].reverse(),
+            lambda s: s["pulseHz"].update(center=6e8),
+            lambda s: s.update(excitation="gaussian"),
+            lambda s: s.update(status="PASS"),
+            lambda s: s["rawSha256"].pop("fine-2/port_it_1"),
+            lambda s: s["fine"]["drives"].pop(),
+            lambda s: s["coarse"]["samples"][0].pop("s12"),
+            lambda s: s["fine"]["drives"][1].update(sampleStride=9),
+            lambda s: s.update(assumptions=["different dielectric"]),
+            lambda s: s["fine"]["samples"][1].update(frequencyHz=2.1e8),
+            lambda s: s["coarse"].update(drives=s["fine"]["drives"]),
+        ]
+        for i, change in enumerate(changes):
+            with self.subTest(i=i):
+                checks["all"] = deepcopy(valid)
+                change(checks["all"])
+                result = rank(self.rows, self.waves, max_delay_ps=150, pulse_checks=checks)
+                self.assertFalse(result["comparisonComplete"] or result["pulseComparisonComplete"])
+                self.assertIsNone(result["diagnosticRecommendation"])
+                self.assertIn("invalid_pulse_check", result["candidates"]["all"]["reasons"])
+        with self.assertRaisesRegex(ValueError, "unknown candidate"):
+            rank(self.rows, self.waves, max_delay_ps=150, pulse_checks={"other": valid})
 
     def test_bad_sweep_or_different_band(self):
         self.waves["all"]["fine"]["samples"][1]["s21"] = [float("nan"), 0]

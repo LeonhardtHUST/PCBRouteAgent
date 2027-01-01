@@ -25,6 +25,39 @@ def ground_xml(m):
 
 
 class Waves(unittest.TestCase):
+    def test_bipolar_source_checks_balance_shape_and_sampling(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        dt, n = 1e-11, 600
+        for field, offset in (("et", 0), ("ht", .5)):
+            t = (np.arange(n)+offset)*dt
+            u = (t-2.4e-9)/4e-10
+            v = u*np.exp(-u*u)
+            np.savetxt(root/field, np.column_stack([t, v]), fmt="%.6g")
+        hdi.check_pulse(root, dt, n, True)
+        for wrong in (v+.01, -v, v[:-1]):
+            np.savetxt(root/"ht", np.column_stack([t[:len(wrong)], wrong]))
+            with self.assertRaisesRegex(ValueError, "bipolar pulse"):
+                hdi.check_pulse(root, dt, n, True)
+
+    def test_custom_stop_needs_version_grid_schedule_and_normal_exit(self):
+        doc = ElementTree.fromstring('<openEMS><FDTD endCriteria="1e-8"/></openEMS>')
+        prefix = ("openEMS 64bit -- version 305df56\n"
+                  "Exact-endcriteria: evaluating the end criteria every 1541 timestep(s)\n")
+
+        def check(steps, start=prefix):
+            log = start + f"Time for {steps} iterations with 183150.00 cells : 193.55 sec\n"
+            return hdi.bipolar_stop(doc, log, 1.706869252128862e-13, steps, 120000, 183150, 193.552)
+
+        self.assertTrue(check(61640))
+        self.assertFalse(check(120000))
+        for n, header in ((61641, prefix), (61640, prefix+"aborting simulation"), (61640, ""),
+                          (61640, prefix.replace("1541", "1542")), (61640, prefix.replace("305df56", "unknown"))):
+            with self.assertRaisesRegex(ValueError, "unverified bipolar stop"):
+                check(n, header)
+        doc.find("FDTD").set("endCriteria", "1e-3")
+        with self.assertRaisesRegex(ValueError, "unverified bipolar stop"):
+            check(61640)
+
     def test_complex_two_port_with_unequal_coupled_drives(self):
         incident = np.tile([[1j, .1], [.03, .8]], (len(hdi.FREQ), 1, 1))
         expected = np.tile([[.01, .7j], [-.81j, .1]], (len(hdi.FREQ), 1, 1))

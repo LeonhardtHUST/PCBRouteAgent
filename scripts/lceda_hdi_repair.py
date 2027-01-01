@@ -57,7 +57,7 @@ def _pinned(path, expected):
     return json.loads(data)
 
 
-def _replay(plan, geometry, candidates, sweeps):
+def _replay(plan, geometry, candidates, sweeps, *, bipolar=False):
     """Rebuild each candidate and recompute its S parameters from pinned port records."""
     summaries, pins = {}, {}
     for name, path, expected in sweeps:
@@ -66,12 +66,17 @@ def _replay(plan, geometry, candidates, sweeps):
         entry = candidates[name]
         summary = _pinned(path, expected)
         require(summary["inputDigest"] == entry["inputDigest"], "wrong patch model")
+        require(summary.get("excitation") == ("bipolar" if bipolar else None), "wrong excitation")
+        if bipolar:
+            require("laser" in summary and summary["pulseHz"] == dict(center=wave.BIPOLAR_HZ, max=wave.BIPOLAR_HZ)
+                    and [summary[k] for k in ("maxSteps", "fineMaxSteps", "laserMaxSteps")]
+                    == list(wave.BIPOLAR_STEPS.values()), "wrong bipolar sampling")
         root = path.parent
         revised = reference_patch.apply_lines(geometry, entry["lines"])
         model = wave.model(plan, revised)
         require(read(root/"model.json") == json.loads(json.dumps(model)), "changed openEMS model")
         require(wave.raw_hashes(root) == summary["rawSha256"], "changed openEMS records")
-        levels, diagnostics = wave.analyze(root, model, "laser" in summary, audit=True)
+        levels, diagnostics = wave.analyze(root, model, "laser" in summary, audit=True, bipolar=bipolar)
         for key, result in dict(levels, diagnostics=diagnostics).items():
             require(summary[key] == json.loads(json.dumps(result)), "openEMS replay mismatch")
         require(wave.raw_hashes(root) == summary["rawSha256"], "records changed during replay")
@@ -80,13 +85,16 @@ def _replay(plan, geometry, candidates, sweeps):
     return summaries, pins
 
 
-def compare(plan, geometry, net, aperture_mm, sweeps, refinements=()):
+def compare(plan, geometry, net, aperture_mm, sweeps, refinements=(), pulse_checks=()):
     require(net == "LED_X", "the openEMS fixture only models LED_X")
     candidates = patch_search.extents(plan, geometry, net, aperture_mm=aperture_mm)
     summaries, pins = _replay(plan, geometry, candidates, sweeps)
     extra, extra_pins = _replay(plan, geometry, candidates, refinements)
+    pulses, pulse_pins = _replay(plan, geometry, candidates, pulse_checks, bipolar=True)
     ranking = patch_search.rank(candidates, summaries, max_delay_ps=candidates["none"]["maxDelayPs"],
-                                refinements=extra)
+                                refinements=extra, pulse_checks=pulses if pulse_checks else None)
+    if pulse_checks:
+        ranking["pulseSha256"] = pulse_pins
     return dict(ranking, summarySha256=pins, refinementSha256=extra_pins)
 
 
@@ -129,10 +137,10 @@ def study(args):
     geometry = json.loads(archive)
     require((args.readback is None) == (args.readback_sha256 is None), "missing readback or digest")
     require(not args.rescore or args.readback, "rescoring requires independent readback")
-    require(not args.refinement or args.sweep, "refinement requires a common-grid comparison")
+    require(not (args.refinement or args.pulse_check) or args.sweep, "extra checks require a common-grid comparison")
     if args.sweep:
         require(not args.readback, "reconcile a single extent separately")
-        ranking = compare(plan, geometry, args.net, args.aperture_mm, args.sweep, args.refinement)
+        ranking = compare(plan, geometry, args.net, args.aperture_mm, args.sweep, args.refinement, args.pulse_check)
         ranking.update(receiptSha256=args.receipt_sha256, originalSavedDigest=receipt["savedDigest"])
         args.out.mkdir(parents=True, exist_ok=False)
         (args.out/"ranking.json").write_text(json.dumps(ranking, allow_nan=False, indent=2))
@@ -177,4 +185,6 @@ if __name__ == "__main__":
                        help="compare pinned openEMS runs without exporting copper")
     parser.add_argument("--refinement", action="append", nargs=3, default=[], metavar=("EXTENT", "SUMMARY", "SHA256"),
                         help="also check a local mesh derived from the same coarse and fine sweeps")
+    parser.add_argument("--pulse-check", action="append", nargs=3, default=[], metavar=("EXTENT", "SUMMARY", "SHA256"),
+                        help="require a bipolar replay for every extent before recommending one")
     raise SystemExit(study(parser.parse_args()))

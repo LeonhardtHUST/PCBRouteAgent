@@ -79,6 +79,56 @@ class Calibration(unittest.TestCase):
         self.record["captures"]["si"]["holdout"]["uncertaintyRadius"] = .1
         self.assertFalse(self.evaluate()["comparisons"]["si"]["covered"])
 
+    def test_lab_rejects_one_copied_complex_column(self):
+        self.record["origin"] = "declaredLab"
+        hz, model = self.models["si"]
+        for phase, source, offset in (("calibration", "model", 0), ("holdout", "model", 0),
+                                      ("holdout", "calibration", .01j)):
+            with self.subTest(phase=phase, source=source):
+                self.csv("si", "calibration", hz, model+.01j)
+                trace = model+(.01j if phase == "calibration" else .005j)
+                trace[:, 2] = model[:, 2]+offset
+                self.csv("si", phase, hz, trace)
+                result = self.evaluate()
+                self.assertEqual(set(result["comparisons"]), {"pdn"})
+                self.assertIn(f"si: {phase} s12 matches {source}", result["gaps"])
+
+    def test_lab_checks_interpolated_pdn_model_at_capture_frequencies(self):
+        self.record["origin"] = "declaredLab"
+        hz = np.array([1e4, 2e7, 3e7])
+        grid, model = self.models["pdn"]
+        predicted = np.interp(hz, grid, model[:, 0])[:, None]
+        self.csv("pdn", "calibration", hz, predicted+.01j)
+        self.csv("pdn", "holdout", hz, predicted)
+        result = self.evaluate()
+        self.assertEqual(set(result["comparisons"]), {"si"})
+        self.assertIn("pdn: holdout zOhm matches model", result["gaps"])
+        predicted[1, 0] += 1e-12j
+        self.csv("pdn", "holdout", hz, predicted)
+        result = self.evaluate()
+        self.assertTrue(result["comparisons"]["pdn"]["covered"])
+        self.assertIn("lab provenance requires independent review", result["gaps"])
+
+    def test_lab_requires_same_board_within_domain(self):
+        self.record["origin"] = "declaredLab"
+        self.record["captures"]["si"]["holdout"]["boardSerial"] = "second-test-board"
+        result = self.evaluate()
+        self.assertEqual(set(result["comparisons"]), {"pdn"})
+        self.assertIn("si: boardSerial mismatch requires review", result["gaps"])
+
+    def test_lab_cross_domain_reuse_requires_review_of_both_captures(self):
+        self.record["origin"] = "declaredLab"
+        for field in ("captureId", "rawSha256"):
+            with self.subTest(field=field):
+                record = deepcopy(self.record)
+                rows = record["captures"]
+                rows["pdn"]["holdout"][field] = rows["si"]["calibration"][field]
+                if field == "rawSha256":
+                    self.write("pdn-holdout.raw", b"si-calibration")
+                result = self.evaluate(record)
+                self.assertEqual(result["comparisons"], {})
+                self.assertIn(f"si-calibration and pdn-holdout: reused {field} requires review", result["gaps"])
+
     def test_interpolate_only_pdn_model_inside_measured_band(self):
         hz = np.array([1e4, 2e7, 3e7])
         for phase, offset in (("calibration", .01), ("holdout", .003)):
