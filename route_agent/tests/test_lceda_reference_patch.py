@@ -1,7 +1,10 @@
 """Horizontal GND repairs on a six-layer blind / buried / blind coupon."""
+import math
 import unittest
 from copy import deepcopy
 
+from route_agent.integrations.lceda.joint import input_digest
+from route_agent.integrations.lceda.patch_search import extents, rank
 from route_agent.integrations.lceda.reference_patch import apply_lines, propose
 from route_agent.integrations.lceda.via_loop import projection
 from route_agent.tests.test_lceda_via_loop import fixture
@@ -97,3 +100,164 @@ class ReferencePatchTests(unittest.TestCase):
         self.geometry["lines"][1]["start"]["y"] += .01
         with self.assertRaisesRegex(ValueError, "raster"):
             self.proposal()
+
+
+def sweep(candidate, *delays):
+    """Synthetic phase delay peaks at the middle frequency."""
+    raw = {}
+    data = dict(inputDigest=candidate["inputDigest"], reportSha256="b"*64, status="HOLD",
+                productAcceptance=None, ports=["in", "out"], pulseHz=dict(center=2e8, cutoff=4e8),
+                assumptions=["synthetic"], maxSteps=100, refinements=len(delays)-1, rawSha256=raw,
+                diagnostics=dict(energyDecayed=False, sampledPassive=False))
+    for n, delay in enumerate(delays):
+        mesh = ("coarse", "fine", "laser")[n]
+        if mesh == "laser":
+            data["laserMaxSteps"] = 200
+        samples = []
+        for freq, ps in ((1e8, 100), (2e8, delay), (3e8, 110)):
+            phi = math.tau * freq * ps * 1e-12
+            samples.append(dict(frequencyHz=freq, s21=[math.cos(phi), -math.sin(phi)]))
+        drives = [dict(size=[10+n, 10, 10], cells=(10+n)*100, timestepS=1e-12/(n+1)) for _ in range(2)]
+        data[mesh] = dict(samples=samples, drives=drives)
+        for i in (1, 2):
+            for key in ("geometry.xml", "port_ut_1", "port_ut_2", "port_it_1", "port_it_2"):
+                raw[f"{mesh}-{i}/{key}"] = "d"*64
+    return data
+
+
+class PatchSearchTests(unittest.TestCase):
+    def setUp(self):
+        self.plan, self.geometry = coupon()
+        spec = self.geometry["electricalIntent"]["nets"]["S"]
+        spec.update(role="highSpeed", impedanceOhm=50, delayPsPerMm=6, maxDelayPs=150)
+        self.rows = extents(self.plan, self.geometry, "S", aperture_mm=1.4)
+        self.waves = {k: sweep(row, 140, 141) for k, row in self.rows.items()}
+
+    def test_subsets_projection_and_incremental_union(self):
+        self.assertEqual(list(self.rows), ["none", "top", "bottom", "all"])
+        full = propose(self.plan, self.geometry, "S", aperture_mm=1.4)
+        self.assertEqual(self.rows["all"]["lines"], full["lines"])
+        for name, row in self.rows.items():
+            layers = {"none": [], "top": [16], "bottom": [31], "all": [16, 31]}[name]
+            self.assertEqual([w["layer"] for w in row["windows"]], layers)
+            self.assertEqual(row["lines"], [r for r in full["lines"] if r["layer"] in layers])
+            patched = apply_lines(self.geometry, row["lines"])
+            self.assertEqual(row["inputDigest"], input_digest(self.plan, patched))
+            after = projection(self.plan, patched, "S", aperture_mm=1.4)
+            self.assertEqual(row["after"], after)
+            self.assertAlmostEqual(row["uncoveredAxisMm"], sum(r["uncoveredAxisMm"] for r in after))
+            self.assertAlmostEqual(row["uncoveredAreaMm2"], sum(r["uncoveredAreaMm2"] for r in after))
+            self.assertAlmostEqual(row["addedLengthMm"], len(layers)*3*80*.0254)
+        self.assertEqual(self.rows["none"]["addedAreaMm2"], 0)
+        top = self.rows["top"]
+        self.assertTrue(0 < top["addedAreaMm2"] < top["addedLengthMm"]*24*.0254)
+        self.assertAlmostEqual(self.rows["all"]["addedAreaMm2"], 2*top["addedAreaMm2"])
+        top["lines"].clear()
+        self.assertEqual(self.rows["all"]["lines"], full["lines"])
+
+    def test_two_blind_sites_on_one_layer_and_budget_exhaustion(self):
+        for line in self.geometry["lines"].copy():
+            if line["layer"] == 16 and line["start"]["x"] == 140*.0254 and -100*.0254 <= line["start"]["y"] <= -60*.0254:
+                self.geometry["lines"].append(dict(line, start=dict(line["start"], x=320*.0254)))
+                line["end"] = dict(line["end"], x=240*.0254)
+        self.plan["vias"].append(dict(self.plan["vias"][0], x=280))
+        for layer in (1, 15):
+            self.plan["lines"].append(dict(self.plan["lines"][0], layer=layer, x1=280, x2=280, y1=80, y2=94))
+        for limit in (True, 0, 7, 65):
+            with self.subTest(limit=limit), self.assertRaisesRegex(ValueError, "budget"):
+                extents(self.plan, self.geometry, "S", aperture_mm=1.4, max_candidates=limit)
+        rows = extents(self.plan, self.geometry, "S", aperture_mm=1.4, max_candidates=8)
+        self.assertEqual(len({r["inputDigest"] for r in rows.values()}), 8)
+        self.assertEqual([w["layer"] for w in rows["all"]["windows"]], [16, 16, 31])
+
+    def test_diagnostic_ranking_checks_every_mesh_and_frequency(self):
+        self.waves["all"] = sweep(self.rows["all"], 152, 147)
+        tied = rank(self.rows, self.waves, max_delay_ps=150)
+        self.assertEqual(tied["diagnosticChoices"], ["top", "bottom"])
+        self.assertIsNone(tied["diagnosticRecommendation"])
+        self.waves["top"] = sweep(self.rows["top"], 143, 151)
+        result = rank(self.rows, self.waves, max_delay_ps=150)
+        self.assertEqual(result["status"], "HOLD")
+        self.assertIsNone(result["productAcceptance"])
+        self.assertEqual(result["diagnosticRecommendation"], "bottom")
+        self.assertTrue(result["comparisonComplete"])
+        for name, delay in (("all", 152), ("top", 151)):
+            row = result["candidates"][name]
+            self.assertAlmostEqual(row["worstDelayPs"], delay)
+            self.assertFalse(row["withinBudget"])
+            self.assertIn("delay_exceeded", row["reasons"])
+        self.assertIn("energy_not_decayed", result["candidates"]["bottom"]["reasons"])
+        self.assertIn("sampled_passivity_unconfirmed", result["candidates"]["bottom"]["reasons"])
+        self.assertIn("convergence_unverified", result["candidates"]["bottom"]["reasons"])
+        laser = {name: sweep(row, 143, 144, 153) for name, row in self.rows.items()}
+        result = rank(self.rows, laser, max_delay_ps=150)
+        self.assertIsNone(result["diagnosticRecommendation"])
+        self.assertAlmostEqual(result["candidates"]["all"]["meshDelayPs"]["laser"], 153)
+        row = result["candidates"]["all"]
+        self.assertEqual((row["limitingMesh"], row["limitingFrequencyHz"]), ("laser", 2e8))
+        for delta, expected in zip(row["successiveDelayDeltaPs"], [1, 9], strict=True):
+            self.assertAlmostEqual(delta, expected)
+        self.assertIn("delay_delta_not_decreasing", row["reasons"])
+
+    def test_no_evidence_substitution_or_implicit_budget(self):
+        for limit in (True, 0, float("nan"), 151):
+            with self.subTest(limit=limit), self.assertRaisesRegex(ValueError, "budget"):
+                rank(self.rows, self.waves, max_delay_ps=limit)
+        rows = extents(*coupon(), "S", aperture_mm=1.4)
+        result = rank(rows, {k: sweep(v, 120, 130) for k, v in rows.items()}, max_delay_ps=150)
+        self.assertIsNone(result["diagnosticRecommendation"])
+        self.assertIn("missing_delay_budget", result["candidates"]["all"]["reasons"])
+        self.waves["all"] = self.waves.pop("bottom")
+        self.waves["top"]["ports"].reverse()
+        result = rank(self.rows, self.waves, max_delay_ps=150)
+        self.assertFalse(result["comparisonComplete"])
+        for name, reason in (("top", "incomparable_sweep"), ("bottom", "missing_summary"), ("all", "input_digest_mismatch")):
+            self.assertIn(reason, result["candidates"][name]["reasons"])
+            self.assertIsNone(result["candidates"][name]["withinBudget"])
+        del self.waves["none"]
+        self.assertIsNone(rank(self.rows, self.waves, max_delay_ps=150)["diagnosticRecommendation"])
+
+    def test_local_refinement_can_veto_the_common_grid_winner(self):
+        self.assertEqual(rank(self.rows, self.waves, max_delay_ps=150)["diagnosticRecommendation"], "all")
+        extra = sweep(self.rows["all"], 140, 141, 152)
+
+        def compare():
+            return rank(self.rows, self.waves, max_delay_ps=150, refinements={"all": extra})
+
+        decision = compare()
+        self.assertTrue(decision["comparisonComplete"])
+        self.assertAlmostEqual(decision["candidates"]["all"]["worstDelayPs"], 152)
+        self.assertEqual(decision["diagnosticChoices"], ["top", "bottom"])
+        for field, value in (("reportSha256", "a"*64), ("inputDigest", self.rows["none"]["inputDigest"]),
+                             ("fine", sweep(self.rows["all"], 140, 150)["fine"])):
+            with self.subTest(field=field):
+                original, extra[field] = extra[field], value
+                self.assertFalse(compare()["comparisonComplete"])
+                extra[field] = original
+        extra["rawSha256"]["fine-1/port_it_2"] = "e"*64
+        self.assertIn("invalid_sweep", compare()["candidates"]["all"]["reasons"])
+        self.assertIsNone(compare()["diagnosticRecommendation"])
+
+    def test_phase_roundoff_at_budget(self):
+        for delay, expected in [(150, True), (150.000001, False)]:
+            for wave in self.waves.values():
+                samples = []
+                for i in range(1, 11):
+                    phi = math.tau * (i * 1e8) * delay * 1e-12
+                    samples.append(dict(frequencyHz=i * 1e8, s21=[math.cos(phi), -math.sin(phi)]))
+                for mesh in ("coarse", "fine"):
+                    wave[mesh]["samples"] = samples
+            result = rank(self.rows, self.waves, max_delay_ps=150)
+            self.assertIs(result["candidates"]["all"]["withinBudget"], expected)
+
+    def test_bad_sweep_or_different_band(self):
+        self.waves["all"]["fine"]["samples"][1]["s21"] = [float("nan"), 0]
+        self.waves["bottom"]["rawSha256"].clear()
+        for mesh in ("coarse", "fine"):
+            self.waves["top"][mesh]["samples"].pop()
+        result = rank(self.rows, self.waves, max_delay_ps=150)
+        self.assertEqual(result["diagnosticChoices"], ["none"])
+        self.assertIsNone(result["diagnosticRecommendation"])
+        for name in ("all", "bottom"):
+            self.assertIn("invalid_sweep", result["candidates"][name]["reasons"])
+        self.assertIn("incomparable_sweep", result["candidates"]["top"]["reasons"])
