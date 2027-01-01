@@ -23,8 +23,7 @@ same agent routes a KiCad board, an Allegro board, or a board in a tool you add 
 
 This repository continues the code released with the paper
 [PCBRouteAgent: How Close Are LLM Agents to Becoming PCB Routing Engineers?](https://arxiv.org/abs/2611.08175).
-The paper's experiments run on the KiCad engine and reproduce with the same commands (see
-[Reproduce the paper](#reproduce-the-paper)).
+The [benchmark script](#run-the-paper-splits) uses the paper's KiCad splits. Running a different model or the no-model baseline does not reproduce the paper's model results.
 
 ## LCEDA projects
 
@@ -54,7 +53,7 @@ python -m route_agent.cli.pipeline status       # what is installed on this mach
 No EDA tool is needed for this. Python 3.12 or newer.
 
 ```bash
-git clone -b multi-engine https://github.com/chip-ai-agent/PCBRouteAgent.git && cd PCBRouteAgent
+git clone -b lceda https://github.com/LeonhardtHUST/PCBRouteAgent.git && cd PCBRouteAgent
 pip install -e .
 python -m route_agent.cli.pipeline bench examples/demo.simboard.json --out runs/demo
 ```
@@ -79,24 +78,24 @@ mkdir -p ~/.config/routeagent && cp .env.example ~/.config/routeagent/env && chm
 # put your key into that file, then:
 python -m route_agent.cli.pipeline status --probe
 python -m route_agent.cli.pipeline bench examples/demo.simboard.json --out runs/demo-llm \
-    --provider anthropic --model claude-opus-5-5
+    --provider openai --model gpt-4o
 ```
 
-`--provider` is `anthropic`, `openai` or `none` (default). Model calls are billed by the provider;
-`scripts/api_spend.py RUN_DIR` reports what a run used.
+`--provider` is `openai` or `none` (default). Model calls are billed by the provider;
+`scripts/api_spend.py RUN_DIR` reports recorded usage. Use only a verified backend with no fallback to an excluded model; a compatible API alone does not identify the model.
 
 ## KiCad
 
 ```bash
-git clone -b multi-engine --recurse-submodules https://github.com/chip-ai-agent/PCBRouteAgent.git && cd PCBRouteAgent
-(cd third_party/PCBWorld && bash tools/setup/setup_all.sh)      # builds the engine; see its docs/QUICKSTART.md
+export PCBWORLD_ROOT=/path/to/PCBWorld
+(cd "$PCBWORLD_ROOT" && bash tools/setup/setup_all.sh)      # builds the engine; see its docs/QUICKSTART.md
 conda activate pcbworld
 pip install -e ".[llm]"
 python -m route_agent.cli.pipeline bench BOARD_unrouted.kicad_pcb --out runs/one \
-    --provider anthropic --model claude-opus-5-5 --reward-config drc_dense_errors_only_eval
+    --provider openai --model gpt-4o --reward-config drc_dense_errors_only_eval
 ```
 
-To use an existing PCBWorld checkout, set `PCBWORLD_ROOT=/path/to/PCBWorld`. Saved boards are scored
+Point `PCBWORLD_ROOT` at an existing PCBWorld checkout. Saved boards are scored
 with PCBWorld's official evaluator.
 
 ## Allegro
@@ -114,12 +113,12 @@ Allegro support is experimental; details are in [docs/engines/allegro.md](docs/e
 Note: Allegro's API is often unstable. If a run times out, you may need to retry it; this is on
 Allegro's side and we cannot optimise it.
 
-## Reproduce the paper
+## Run the paper splits
 
 ```bash
 export PCBWORLD_DATA_ROOT=/path/to/datasets       # PCBWorld-Bench test splits, prepared with PCBWorld's tooling
-scripts/run_pcbworld.sh -m claude-opus-5-5                # D2, D3-A, D3-B and D3-C
-scripts/run_pcbworld.sh -m claude-haiku-5-5 -s d3b        # one split
+scripts/run_pcbworld.sh                                   # D2, D3-A, D3-B and D3-C
+scripts/run_pcbworld.sh -m gpt-4o -s d3b                  # one split
 scripts/run_pcbworld.sh -m none -s "d3b d3c"              # without model calls
 python scripts/summarize.py runs/<run>                    # result table of a finished run
 ```
