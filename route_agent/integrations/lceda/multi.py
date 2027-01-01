@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from .chain import check_chain, check_pad_order
 from .constraints import hard_reference, impedance_error
 from .electrical import FAST, _positive, layout_score
+from .reviewed import ReviewedFeedback
 
 # Limit attempts as well as successful commits for a finite, reproducible run.
 _MAX_EDGES = 128
@@ -984,6 +985,8 @@ def _select(candidates, prepared, geometry, evaluate):
         decision = choose(plans, geometry, evaluate=evaluate)
     else:
         decision["iterations"] = iterations
+    if isinstance(evaluate, ReviewedFeedback) and input_digest(decision, geometry) != input_digest(evaluate.decision, geometry):
+        raise RouteRejected("reviewed feedback decision changed")
     print(json.dumps(dict(jointRouting=decision), allow_nan=False))
     if decision["winner"] is None:
         domains = "SI/PDN/thermal" if iterative else "SI/PDN"

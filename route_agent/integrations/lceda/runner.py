@@ -16,6 +16,7 @@ from route_agent.engines.kicad.evaluator import DEFAULT_CHECK_ANGLE
 from .chain import ViaChain, check_chain, check_options, check_pad_order
 from .electrical import layout_score, routing_options
 from .request import parse_net_routes, validate_net
+from .reviewed import configured
 
 
 @dataclass
@@ -137,6 +138,7 @@ def run_workboard(board: Path, project: Path, net: str | tuple[str, ...], out: P
     if not 1 <= len(nets) <= 32 or len(nets) != len(set(nets)):
         raise ValueError("invalid work set")
     multi = len(nets) > 1
+    evaluate = configured(prepared, evaluate)
     if evaluate is not None and not multi:
         raise ValueError("joint feedback requires multiple nets")
     if multi and (prepared is None or any(value is not None for value in (via_layer, blind_rule, via_chain))):
