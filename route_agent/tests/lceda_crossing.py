@@ -10,7 +10,7 @@ from unittest.mock import patch
 from route_agent.integrations.lceda import multi, planning
 
 
-def crossing(root):
+def crossing(root, *, double=False):
     """Make a short SCL crossing where protected bottom copper blocks its via escape."""
     source = Path(os.environ["PCBWORLD_ROOT"]) / "tests/lceda/fixtures/agent-v1"
     snapshot = json.loads((source / "snapshot.json").read_bytes())
@@ -25,8 +25,10 @@ def crossing(root):
     components = {h["id"]: b for h, b in records if h["type"] == "COMPONENT"}
     for pad, x in zip(snapshot["pads"], (-468, 468), strict=True):
         components[pad["PrimitiveId"].removesuffix("p1")]["x"] = pad["X"] = x
-    # AUX is routed between the crossing nets but lies well outside their corridor.
-    pads = [("AUX", -380, -350), ("AUX", -200, -350), ("SCL", 0, 68), ("SCL", 0, 132)]
+    # Move AUX across SCL to force a second obstruction on the same corridor.
+    aux = [(-468, 160), (468, 160)] if double else [(-380, -350), (-200, -350)]
+    end = 192 if double else 132
+    pads = [("AUX", x, y) for x, y in aux] + [("SCL", 0, 68), ("SCL", 0, end)]
     for i, (net, x, y) in enumerate(pads, 3):
         cid = f"c{i}"
         records.extend([
@@ -37,10 +39,10 @@ def crossing(root):
         ])
         snapshot["components"].append(dict(snapshot["components"][0], PrimitiveId=cid, Designator=f"U{i}"))
         snapshot["pads"].append(dict(snapshot["pads"][0], PrimitiveId=cid+"p1", X=x, Y=y, Net=net))
-    records.append((dict(type="LINE", id="l2"), dict(layerId=2, netName="GND", startX=-110, startY=132,
-                                                    endX=110, endY=132, width=24)))
-    snapshot["lines"].append(dict(PrimitiveId="l2", Layer=2, Net="GND", StartX=-110, StartY=132,
-                                  EndX=110, EndY=132, LineWidth=24))
+    records.append((dict(type="LINE", id="l2"), dict(layerId=2, netName="GND", startX=-110, startY=end,
+                                                    endX=110, endY=end, width=24)))
+    snapshot["lines"].append(dict(PrimitiveId="l2", Layer=2, Net="GND", StartX=-110, StartY=end,
+                                  EndX=110, EndY=end, LineWidth=24))
     raw = "".join(json.dumps(dict(h, ticket=i)) + "||" + json.dumps(b) + "|\n"
                   for i, (h, b) in enumerate(records, 1)).encode()
     (root / "board.epcb2").write_bytes(raw)
@@ -54,6 +56,24 @@ def crossing(root):
 
 
 class NativeCrossing(unittest.TestCase):
+    def test_replayed_aux_remembers_scl_after_sda_changes(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        request = crossing(root, double=True)
+        with patch.object(multi, "_MAX_BACKTRACKS", 2):
+            with patch.object(multi, "_pressure", return_value=0), self.assertRaisesRegex(multi.SearchExhausted, "SCL"):
+                planning.plan(request, root / "forget")
+            self.assertFalse((root / "forget/delta.json").exists())
+            with patch.object(multi, "_ordinary", wraps=multi._ordinary) as ordinary:
+                result = planning.plan(request, root / "retry")
+        nets = ["SDA", "AUX", "SCL"]
+        self.assertEqual([call.args[3]["net"] for call in ordinary.call_args_list], nets + nets[1:] + nets)
+        report = planning.verify_plan(request, root / "retry")["report"]
+        self.assertEqual(report, result["report"])
+        self.assertEqual(report["protected"], dict(lines=2, vias=1))
+        self.assertEqual(report["airwires"], [3, 0])
+        self.assertEqual(report["added"], dict(lines=7, vias=4))
+        self.assertEqual({r["net"] for r in result["plan"]["lines"] if r["layer"] == 2}, {"SDA", "AUX"})
+
     def test_blocked_scl_retries_sda_before_unrelated_aux(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         request = crossing(root)

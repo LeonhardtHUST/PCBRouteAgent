@@ -296,7 +296,8 @@ class CumulativeRoutingTests(unittest.TestCase):
         self.enterContext(patch.object(multi, "_review_stage", side_effect=self.review))
         self.enterContext(patch.object(multi, "_ordinary", side_effect=self.ordinary))
 
-    def ordinary(self, board, project, geometry, route, stage, *, paired=None, tried=None):
+    def ordinary(self, board, project, geometry, route, stage, *, paired=None, tried=None, conflicts=()):
+        self.assertFalse(conflicts)
         self.assertEqual(board.read_bytes(), b"baseline+A")
         self.assertEqual(project, self.project)
         self.assertEqual(geometry, dict(target="B"))

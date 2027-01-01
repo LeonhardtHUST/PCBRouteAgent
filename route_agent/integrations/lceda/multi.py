@@ -61,10 +61,10 @@ def _corridors(proposals, geometry):
     return tuple(result.values())
 
 
-def _pressure(plan, corridors, geometry):
-    """Count distinct blocked corridors, never treating proximity as a DRC verdict."""
+def _blocked(plan, corridors, geometry):
+    """Identify occupied corridors, never treating proximity as a DRC verdict."""
     if not corridors:
-        return 0
+        return ()
     from shapely import LineString, Point
 
     ids = _layer_ids(geometry)
@@ -75,9 +75,13 @@ def _pressure(plan, corridors, geometry):
     for v in plan["vias"]:
         i, j = sorted(ids.index(layer) for layer in v["layers"])
         copper.append((Point(v["x"], v["y"]), set(ids[i:j+1]), v["diameter"]/2))
-    return sum(any(span & layers and axis.distance(shape) <= radius + margin
-                   for shape, span, radius in copper) for axis, layers in corridors)
+    return tuple((axis, layers) for axis, layers in corridors
+                 if any(span & layers and axis.distance(shape) <= radius + margin
+                        for shape, span, radius in copper))
 
+
+def _pressure(plan, corridors, geometry):
+    return len(_blocked(plan, corridors, geometry))
 
 
 def _route_signature(plan):
@@ -608,7 +612,7 @@ def _step_choices(current, project, geometry, target, manual, used_manual, remai
     return names, code, proposals, chain(choices, fallback)
 
 
-def _ordinary(board, project, geometry, route, stage, *, paired=None, tried=None):
+def _ordinary(board, project, geometry, route, stage, *, paired=None, tried=None, conflicts=()):
     """Complete a multi-pad or previously routed net by bounded walkaround steps."""
     from pcb_world.engine.kicad_engine import KiCadEngine
 
@@ -701,7 +705,10 @@ def _ordinary(board, project, geometry, route, stage, *, paired=None, tried=None
                     plan = _review_stage(baseline, observed, geometry, route)
                     if tried and _route_signature(plan) in tried:
                         continue
-                    if target not in specs:
+                    # Keep a reviewed fallback if no route in the same bounded
+                    # lookahead clears the previously contested corridors.
+                    pressure = _pressure(plan, conflicts, geometry) if conflicts else 0
+                    if not pressure and target not in specs:
                         return accept((0, candidate, plan))
                     # Only compare independently reopened completions of this step.
                     candidate_plan = plan
@@ -709,11 +716,12 @@ def _ordinary(board, project, geometry, route, stage, *, paired=None, tried=None
                         candidate_plan = dict(plan, lines=plan["lines"] + paired[mate])
                         if hard_reference(spec):
                             candidate_plan["vias"] = plan["vias"] + paired[mate, "vias"]
-                    cost = layout_score(candidate_plan, geometry)["cost"]
+                    cost = layout_score(candidate_plan, geometry)["cost"] if target in specs else 0
+                    rank = pressure, cost
                     if best is None:
                         stop = min(stop, attempts + 3)
-                    if best is None or cost < best[0]:
-                        best = cost, candidate, plan
+                    if best is None or rank < best[0]:
+                        best = rank, candidate, plan
                     continue
                 if hard_reference(spec):
                     partial = _additive_delta(baseline["copper"], observed["copper"], target, geometry)
@@ -750,7 +758,7 @@ def _review_stage(before, after, geometry, route):
     return delta["plan"]
 
 
-def _route_stage(current, project, geometry, route, stage, paired, tried):
+def _route_stage(current, project, geometry, route, stage, paired, tried, *, conflicts=()):
     from .world_api import read_board, route_one, routing_geometry
 
     target = route["net"]
@@ -758,7 +766,7 @@ def _route_stage(current, project, geometry, route, stage, paired, tried):
     spec = geometry.get("electricalIntent", {}).get("nets", {}).get(target, {})
     if route.get("viaChain") is None:
         return _ordinary(current, project, view, route, stage,
-                         paired=paired if "mate" in spec else None, tried=tried)
+                         paired=paired if "mate" in spec else None, tried=tried, conflicts=conflicts)
 
     before = read_board(current, project, view, [target], baseline=False)
     candidate = Path(route_one(current, project, geometry, target,
@@ -780,6 +788,10 @@ def _search(directory, board, project, geometry, routes, joint):
     # Each path identifies a unique reviewed prefix. Alternatives relative to
     # one prefix are still eligible when a different prefix reaches this net.
     tried, pending, exhausted = {}, {}, set()
+    # A new prefix invalidates tried signatures, but the same net can still
+    # obstruct a previously blocked ratline. Repeated collisions weigh more.
+    conflicts = [[] for _ in routes]
+    retries = Counter()
     prefix = []
     for retry in range(_MAX_BACKTRACKS + 1):
         current, paired = (prefix[-1][0], prefix[-1][2].copy()) if prefix else (board, {})
@@ -789,7 +801,8 @@ def _search(directory, board, project, geometry, routes, joint):
                 stage = directory / f"{i}-{retry}"
                 stage.mkdir(mode=0o700)
                 seen = tried.setdefault(current, set()) if joint or i+1 < len(routes) else None
-                current, plan = _route_stage(current, project, geometry, routes[i], stage, paired, seen)
+                current, plan = _route_stage(current, project, geometry, routes[i], stage, paired, seen,
+                                             conflicts=conflicts[i])
                 prefix.append((current, plan, paired.copy()))
         except SearchExhausted as failure:
             exhausted.add(current)
@@ -808,22 +821,32 @@ def _search(directory, board, project, geometry, routes, joint):
         # about congestion upstream. Keep the pending choices in that case.
         for i, (_, plan, _) in enumerate(prefix if len(prefix) > start_index else ()):
             start = board if not i else prefix[i-1][0]
-            if start in exhausted or routes[i].get("viaChain") is not None:
+            if routes[i].get("viaChain") is not None:
+                continue
+            blocked = _blocked(plan, corridors, geometry)
+            conflicts[i].extend(blocked)
+            if start in exhausted:
                 continue
             role = specs.get(routes[i]["net"], {}).get("role")
             if reason is None and role not in FAST | {"power"}:
                 continue
-            pressure = _pressure(plan, corridors, geometry)
+            pressure = len(blocked)
             if start not in pending or pressure > pending[start][0]:
                 pending[start] = pressure, prefix[:i]
         if not pending or retry == _MAX_BACKTRACKS:
             if reason is not None:
                 raise reason
             return
-        # Explore alternatives across blockers before spending the entire
-        # budget on a single net. Prefer a short suffix on equal evidence.
-        start = max(pending, key=lambda p: (pending[p][0], -len(tried[p]), len(pending[p][1])))
+        # Give each implicated net a turn, even if another net blocks more
+        # corridors or has just acquired a fresh prefix.
+        def priority(start):
+            pressure, previous = pending[start]
+            i = len(previous)
+            return pressure > 0, -retries[i] if pressure else 0, pressure, -len(tried[start]), i
+
+        start = max(pending, key=priority)
         _, prefix = pending.pop(start)
+        retries[len(prefix)] += 1
 
 
 def _select(candidates, prepared, geometry, evaluate):
