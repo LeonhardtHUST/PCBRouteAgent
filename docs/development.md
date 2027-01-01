@@ -23,11 +23,13 @@ git config --get core.hooksPath
 | `python scripts/verify.py core` | Ruff、模拟引擎、Allegro 替身、打包与 LCEDA 契约测试。可在没有 PCBWorld 的环境运行 |
 | `python scripts/verify.py full` | 要求 PCBWorld Python 源码和 KiCad 测试替身可导入。运行 Ruff 和 unittest 全量发现。CI 单独检出固定上游版本，本机可分别指定上游和 LCEDA 两种源码 |
 | `python scripts/verify.py live` | 真实本地 IPC，在临时副本上运行 PCBWorld 的 simple_routing_board 样板 NET1，校验握手、重开和新增铜，结束后清理。仅连接本机路由引擎，不启动嘉立创 |
-| `python scripts/verify.py exchange` | 使用 PCBWorld-LCEDA 冻结请求和 lceda-connect 自带的隔离入口，验证增量计划、独立复算、控制器恢复和篡改拒绝。要求三个相邻仓库具备下文所列接口 |
+| `python scripts/verify.py exchange` | 使用 Connect 的 World 样本和隔离入口验证单网计划、多网回溯、独立复算、控制器恢复及篡改拒绝。需要配套的原生构建 |
 
 退出码 0 表示所选检查完成，跳过项由 unittest 单列。CI 运行 core 和 full。新增不依赖 PCBWorld 的 `test_lceda*.py` 会自动加入 core，其他核心测试模块在脚本 CORE 清单登记。针对单个失败用例可以直接使用 `python -m unittest -v route_agent.tests.test_lceda_runner`。
 
 ## 配对 World 和 Engine
+
+Agent 的基础 wheel 能列出接口和运行离线物理评估。启动原生驱动时，World 还要导入 Gymnasium。开发环境的 `.[test]` 已包含它。精简环境可从源码安装 `python -m pip install -e '.[kicad]'`，也可安装配对 wheel，例如 `python -m pip install './pcbrouteagent-0.2.0-py3-none-any.whl[kicad]'`。仍需下列 World 源码、独立 Engine、匹配构建及其运行库。用 `live` 核对进程握手和路由，使用 Connect 时再运行 `exchange`。
 
 ```bash
 export LCEDA_CONNECT_ROOT="$(realpath ../lceda-connect)"
@@ -69,7 +71,7 @@ routeagent-lceda workboard runs/input/board.kicad_pcb \
 
 ## 从冻结请求生成计划并复算
 
-在完成上面的引擎配对后运行以下命令。样本随 PCBWorld-LCEDA 的 v1 接口提供。请在私有目录中保留输入和输出，生成计划时选择全新的输出目录。
+在完成上面的引擎配对后运行以下命令。样本随 World 的 v1 接口提供。请在私有目录中保留输入和输出，生成计划时选择全新的输出目录。
 
 ```bash
 sample="$PCBWORLD_ROOT/tests/lceda/fixtures/agent-v1"
@@ -91,17 +93,21 @@ export LCEDA_ROUTING_AGENT_ENTRY="$LCEDA_CONNECT_ROOT/integrations/pcbworld-m1/a
 python scripts/verify.py exchange
 ```
 
-`exchange` 先核对样本的期望计划和独立复算，再运行控制器的 `test_agent_integration.Integration.test_offline`。该测试使用模拟编辑器采样和真实 IPC 求解，包含篡改工作板后拒绝恢复。它使用当前解释器并检查隔离模式加载的是本仓可编辑安装。控制器实际部署时保留虚拟环境解释器路径，避免将符号链接展开成系统 Python。
+`exchange` 先核对样本的期望计划和独立复算，再用双层交叉算例验证后网受阻时能否换掉前网候选，最后运行控制器的 `test_agent_integration.Integration.test_offline`。该测试使用模拟编辑器采样和真实 IPC 求解，包含篡改工作板后拒绝恢复。它使用当前解释器并检查隔离模式加载的是本仓可编辑安装。控制器实际部署时保留虚拟环境解释器路径，避免将符号链接展开成系统 Python。
 
 控制器使用随包的 `agent_entry.py`，以 `python -I` 导入本仓 `load_request` 和 `run_workboard`。控制器冻结 config，由适配器生成证据及 result.json 交接数据。独立 `plan` 命令只输出离线计划，无权代替控制器的预检与授权。对同结构的控制器 agent 目录可用 `verify-plan` 复算 delta，控制器回执和实际宿主恢复仍由 lceda-connect 核验。
 
 `route_agent/integrations/lceda/world_api.py` 延迟加载 `pcb_world.lceda`。声明 `LCEDA_API_VERSION=1` 的部署必须提供九个公开函数，包括 `landing_options`。只对未声明版本的旧部署采用原有导入路径。版本未知、缺少接口或依赖加载失败会终止本次调用。
 
-外部依赖按接口确认。PCBWorld-LCEDA 需含 `prepare_board`、`extract_delta`、`KiCadEngine.ipc_module_identity()` 与 agent-v1 样本。PCBWorld-Engine-LCEDA 需提供带模块身份和铜弧查询的协议 2 引擎。lceda-connect 需含 agent_entry、agent_evidence 和上述联调测试。仅完成离线检查时不能报告嘉立创宿主已验收。
+外部依赖按接口确认。World 需含 `prepare_board`、`extract_delta`、`KiCadEngine.ipc_module_identity()` 与 agent-v1 样本。Engine 需提供带模块身份和铜弧查询的协议 2 引擎。lceda-connect 需含 agent_entry、agent_evidence 和上述联调测试。仅完成离线检查时不能报告嘉立创宿主已验收。
+
+## 三仓候选复验
+
+[三仓布线联调](lceda-candidate.md)记录上游逻辑包、Connect 工程回执和 Agent 候选的复验方法，以及 11 网保护铜样本的版本差异。
 
 ## 多层 LCEDA 请求
 
-对已授权目标层的 2 至 20 层偶数信号板，使用冻结请求和 PCBWorld-LCEDA 的 `route_prepared` 接口。单独的 `workboard` 缺少 LCEDA 物理层号和规则，继续限于双层。单网路径处理两个焊盘之间尚无走线的网络，多网任务按下文的有序授权执行。
+对已授权目标层的 2 至 20 层偶数信号板，使用冻结请求和 World 的 `route_prepared` 接口。单独的 `workboard` 缺少 LCEDA 物理层号和规则，继续限于双层。单网路径处理两个焊盘之间尚无走线的网络，多网任务按下文的有序授权执行。
 
 ```bash
 routeagent-lceda plan job/request.json --out job/attempt --via-layer 15
@@ -114,7 +120,7 @@ routeagent-lceda verify-plan job/request.json --run job/attempt --via-layer 15
 
 ### 两个内层之间换层
 
-PCBWorld-LCEDA 提供 `route_prepared(..., via_chain=...)` 时，可显式指定入口盲孔、中间埋孔、出口盲孔的规则名。下例要求六层板的两个目标内层 15、18 在采集前均已获自动布线许可。四层样板可将两处 `Inner4` 替换为 `Inner2`，实际名称以工程为准。该路径用于分开的三个孔位，不支持叠孔。
+World 提供 `route_prepared(..., via_chain=...)` 时，可显式指定入口盲孔、中间埋孔、出口盲孔的规则名。下例要求六层板的两个目标内层 15、18 在采集前均已获自动布线许可。四层样板可将两处 `Inner4` 替换为 `Inner2`，实际名称以工程为准。该路径用于分开的三个孔位，不支持叠孔。
 
 ```bash
 chain=(TopInner1 Inner1Inner4 TopInner4)
@@ -153,13 +159,13 @@ python -I -B -m route_agent.integrations.lceda.chain_entry \
 
 ## 真实工程副本复核
 
-[20 层与电气仿真记录](lceda-20l.md)给出了当前四仓基线、手动内层和 HDI 约束、测试板准备、SI/PDN 复算与输出解释。早期补丁供历史对照，联调应使用已包含配套改动的工作树。
+[20 层与电气仿真记录](lceda-20l.md)给出了早期四仓基线、手动内层和 HDI 约束、测试板准备、SI/PDN 复算与输出解释。早期补丁供历史对照，联调应使用已包含配套改动的工作树。
 
-[四仓工程边界](lceda-boundaries.md)列出单项变更的责任仓及交接次序。原生副本的离线修复、回流孔、器件模型及差量验证见[自动规划与实板结果](lceda-reference-repair.md)。
+[三仓工程边界](lceda-boundaries.md)列出单项变更的责任仓及交接次序。原生副本的离线修复、回流孔、器件模型及差量验证见[自动规划与实板结果](lceda-reference-repair.md)。
 
 [差分对联合修复与回流孔写入](lceda-pair.md)给出双线补偿、共用回流孔、有限参考面三维求解与局部电源铜评估的复算命令。更新 PCBWorld 原生几何读取器时同步 `scripts/lceda_shared_geometry.py`，在设置和未设置 `PCBWORLD_ROOT` 的环境分别运行 `python -m unittest route_agent.tests.test_lceda_shared_geometry`。射频与电源求解使用基准环境，先核对当前程序和输入文件摘要。
 
-[恒间距与电气反馈](lceda-optimization.md)记录 RF21 至 RF24 的多目标选优、实铺避空引起的重规划、失败电极和复算方法。
+[恒间距与电气反馈](lceda-optimization.md)记录 RF21 至 RF24 的多目标选优、实铺避空引起的重规划、失败电极和复算方法。RF24 之后的同一换层对、分次写入、实板对账及厂商模型复算见[换层差分对](lceda-transition.md)。
 
 [阻抗标定与重铺复核](lceda-repour.md)说明如何启用实铺参考面和回流约束，如何用同一次独立重开的板复算逐网曲线、三维回流和器件负载。
 
