@@ -231,8 +231,9 @@ def plan(request: Path, out: Path, *, via_layer: int | None = None,
 
 
 def verify_plan(request: Path, run: Path, *, via_layer: int | None = None,
-                blind_rule: str | None = None, via_chain: ViaChain | None = None) -> dict:
-    """Rebuild a trusted baseline without routing or editing the existing run."""
+                blind_rule: str | None = None, via_chain: ViaChain | None = None,
+                geometry_sha256: str | None = None) -> dict:
+    """Rebuild the baseline and optionally bind the geometry consumed by a follow-up study."""
     task = load_request(request)
     via_chain = _routing_chain(task, via_layer, blind_rule, via_chain)
     mapping = parse_object(task_file(run, "conversion/baseline/mapping.json", ".json").read_bytes())
@@ -249,6 +250,8 @@ def verify_plan(request: Path, run: Path, *, via_layer: int | None = None,
     stored = parse_object(task_file(run, "delta.json", ".json").read_bytes())
     with TemporaryDirectory() as tmp:
         fresh = _prepare(task, Path(tmp))
+        if geometry_sha256 is not None and _digest(Path(fresh["geometry"])) != geometry_sha256:
+            raise ValueError("study geometry differs from independent conversion")
         if task.electrical_intent and any(map(hard_reference, task.electrical_intent["nets"].values())):
             archived = task_file(run, "conversion/baseline/board.geometry.json", ".json")
             expected = _digest(Path(fresh["geometry"]))

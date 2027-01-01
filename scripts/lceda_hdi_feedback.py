@@ -12,6 +12,7 @@ from route_agent.integrations.lceda import joint, loop_model, multi, planning, v
 from . import lceda_bias as bias
 from . import lceda_coupon_sim as sim
 from . import lceda_coupon_thermal as thermal
+from . import lceda_hdi_robust as robust
 from . import lceda_ladder, lceda_microstrip
 from . import lceda_loop_spice as spice
 from .lceda_coupon_sim import digest, read, require
@@ -21,7 +22,7 @@ RAIL = ("V_LED", (("R1", "1"), ("D1", "2"), ("C1", "1")))
 SOURCE = dict(source_ohm=.01, source_h=1e-9)
 
 
-def trace(row, length, geometry, spec, rho):
+def trace(row, length, geometry, spec, rho, *, alternatives=False):
     """Nearest declared plane approximation. Inner tracks use a homogeneous dielectric."""
     stack = geometry["stackup"]
     copper = {s["id"]: i for i, s in enumerate(stack) if s["type"] == "copper"}
@@ -37,12 +38,17 @@ def trace(row, length, geometry, spec, rho):
     fields = sim._section_fields(width_mm=w, thickness_mm=t, height_mm=height, dk=dk)
     checks = sim._section_check(fields)
     require(max(checks.values()) < .03, "unresolved HDI trace section")
-    field = fields["fem"][1]
-    ind = field["L_H_m"]
-    cap = field["C_F_m"] if row["layer"] in (1, 2) else dk*field["C_vacuum_F_m"]
-    return dict(layer=row["layer"], referenceLayer=stack[j]["id"], widthMm=w, areaMm2=w*t,
-                lengthMm=length, resistanceOhm=rho*length*1000/(w*t),
-                inductanceH=ind*length*.001, capacitanceF=cap*length*.001, sectionChecks=checks)
+
+    def lc(field):
+        cap = field["C_F_m"] if row["layer"] in (1, 2) else dk*field["C_vacuum_F_m"]
+        return dict(inductanceH=field["L_H_m"]*length*.001, capacitanceF=cap*length*.001)
+
+    result = dict(layer=row["layer"], referenceLayer=stack[j]["id"], widthMm=w, areaMm2=w*t,
+                  lengthMm=length, resistanceOhm=rho*length*1000/(w*t), sectionChecks=checks, **lc(fields["fem"][1]))
+    if alternatives:
+        result["alternateLC"] = dict(fdFine=lc(fields["fd"][1]), fdCoarse=lc(fields["fd"][0]),
+                                     femCoarse=lc(fields["fem"][0]))
+    return result
 
 
 def heated(power, current, rho):
@@ -70,7 +76,7 @@ def heated(power, current, rho):
     return warm, dict(peakC=25+peak, lossW=loss, meshes=checks, analyticRiseK=peak)
 
 
-def solve(plan, geometry, device, model, out, *, signal=SIGNAL, rail=RAIL):
+def solve(plan, geometry, device, model, out, *, signal=SIGNAL, rail=RAIL, folder=None):
     specs = geometry["electricalIntent"]["nets"]
     names = {signal[0], rail[0]}
     require(set(specs) == names == {r["net"] for r in geometry["netRoutes"]}
@@ -83,8 +89,10 @@ def solve(plan, geometry, device, model, out, *, signal=SIGNAL, rail=RAIL):
 
     def path(target):
         name, pins = target
-        return loop_model.paths(plan, geometry, name, pins,
-                                lambda r, length: trace(r, length, geometry, specs[name], rho), **model["via"])
+        def section(row, length):
+            return trace(row, length, geometry, specs[name], rho, alternatives="robust" in model)
+
+        return loop_model.paths(plan, geometry, name, pins, section, **model["via"])
 
     channel, _, _ = path(signal)
     power, tap, stub = path(rail)
@@ -116,14 +124,23 @@ def solve(plan, geometry, device, model, out, *, signal=SIGNAL, rail=RAIL):
                  thermal=max(heat["analyticRiseK"], *(r["peakRiseK"] for r in heat["meshes"]))/(model["limitC"]-25))
     np.savetxt(out/"pdn.csv", np.column_stack([fine, samples.real, samples.imag, control.real, control.imag]),
                delimiter=",", header="Hz,biased_R,biased_X,zero_R,zero_X")
-    return dict(utilization=usage, crossCheck=delta, thermal=heat, referenceCoverage=coverage, equivalentOhm=equivalent,
+    extra = {}
+    if "robust" in model:
+        center = dict(equivalentOhm=equivalent, maxDelayPs=delay, peakOhm=max(peak, float(max(abs(z)))),
+                      riseK=max(heat["analyticRiseK"], *(r["peakRiseK"] for r in heat["meshes"])))
+        grid = np.union1d(fine, hz[band])
+        expected = loop_model.impedance(power, branch, grid, **model["source"])
+        trial = robust.s1p_trial(folder, power, branch, model["source"], grid, expected, out)
+        spread = robust.numerical_spread(channel, power, branch, model["source"], sweep, fine, samples, z, heat, center)
+        extra["robust"] = robust.intervals(center, spread, trial, model, fast, supply)
+    return dict(**extra, utilization=usage, crossCheck=delta, thermal=heat, referenceCoverage=coverage, equivalentOhm=equivalent,
                 maxDelayPs=delay, worstS11=float(max(abs(s11))), peakOhm=peak,
                 peakHz=float(fine[np.argmax(abs(samples))]), zeroBiasPeakOhm=float(max(abs(control))),
                 signal=channel, power=power, tapIndex=tap, stub=stub,
                 outputs={p.name: digest(p) for p in out.iterdir() if p.is_file()})
 
 
-def feedback(out, expected, model, device, *, signal=SIGNAL, rail=RAIL):
+def feedback(out, expected, model, device, *, signal=SIGNAL, rail=RAIL, folder=None):
     """Adapt only authorized nets. Fixed HDI spans remain part of every solve."""
     rows = {}
     identity = joint.input_digest(dict(model=model, device=device, signal=signal, rail=rail), expected)
@@ -136,8 +153,19 @@ def feedback(out, expected, model, device, *, signal=SIGNAL, rail=RAIL):
                 require(rows[key]["inputDigest"] == binding, "changed HDI plan")
                 continue
             dest = out/key
-            result = solve(plan, geometry, device, model, dest, signal=signal, rail=rail)
-            usage = result["utilization"]
+            try:
+                result = solve(plan, geometry, device, model, dest, signal=signal, rail=rail, folder=folder)
+            except via_loop.ReferenceGap as exc:
+                if "robust" not in model:
+                    raise
+                rejected = dict(candidate=key, reason=str(exc), inputDigest=binding, modelDigest=identity, **exc.details)
+                dest.mkdir()
+                (dest/"rejection.json").write_text(json.dumps(dict(rejected, plan=plan), allow_nan=False))
+                evaluate.hold = robust.interrupted(rows, rejected)
+                raise
+            spans = (result["robust"]["normalized"] if "robust" in model
+                     else {k: [v, v] for k, v in result["utilization"].items()})
+            usage = {k: span[1] for k, span in spans.items()}
             fast, power = signal[0], rail[0]
             priority = fast if usage["si"] > max(usage["pdn"], usage["thermal"]) else power
             fixed = {r["net"] for r in geometry["netRoutes"] if r.get("viaChain")}
@@ -152,8 +180,7 @@ def feedback(out, expected, model, device, *, signal=SIGNAL, rail=RAIL):
             evidence = dict(result, nextProfiles=profiles)
             (dest/"result.json").write_text(json.dumps(dict(plan=plan, result=evidence, inputDigest=binding,
                                                             modelDigest=identity), allow_nan=False))
-            rows[key] = dict(inputDigest=binding, modelDigest=identity, utilization=usage, evidence=evidence,
-                             **{k: [v, v] for k, v in usage.items()})
+            rows[key] = dict(inputDigest=binding, modelDigest=identity, utilization=usage, evidence=evidence, **spans)
         return rows
 
     evaluate.require_limits = evaluate.iterative = True
@@ -180,18 +207,27 @@ def study(args):
     voltage = geom["electricalIntent"]["nets"][RAIL[0]]["voltageV"]
     device = bias.load(args.folder, voltage_v=voltage, ambient_c=25)
     modules = (thermal, sim, spice, bias, bias.cap, lceda_ladder, lceda_microstrip, via_loop, loop_model, joint)
+    if getattr(args, "robust", None) is not None:
+        modules += (robust,)
     programs = [Path(__file__), *(Path(m.__file__) for m in modules)]
     model = dict(via=dict(plating_mm=args.plating_mm, max_distance_mm=args.max_distance_mm),
                  source=SOURCE, load=thermal.nominal_load(args.pwm_results, args.pwm_sha256), limitC=30,
                  impedanceTolerance=.05, apertureMm=1.4, programs={p.name: digest(p) for p in programs},
                  exclusions=["Reference gaps inside transition windows use ideal trace parameters.",
                              "Shared ground resistance is reported only. Return heating and coupling are excluded."])
+    if getattr(args, "robust", None) is not None:
+        model["robust"] = robust.budget(args.robust)
     out.mkdir(parents=True, exist_ok=False)
     report = dict(model=model, device=device, receipt=receipt, receiptSha256=hashes[0],
                   productAcceptance=None, scope="HDI test ports, assumed plating and external bypass at C1")
-    evaluate = feedback(out, geom, model, device)
+    evaluate = feedback(out, geom, model, device, folder=args.folder)
     try:
         planning.plan(request, out/"plan", evaluate=evaluate)
+    except via_loop.ReferenceGap:
+        if not hasattr(evaluate, "hold"):
+            raise
+        decision = evaluate.hold
+        require(not (out/"plan/delta.json").exists(), "unexpected delta after reference rejection")
     except multi.RouteRejected:
         decision = read(out/"plan/routing/bench.log")["jointRouting"]
         require(decision["winner"] is None and not (out/"plan/delta.json").exists(), "inconsistent HOLD")
@@ -201,10 +237,15 @@ def study(args):
     stored = read(agent/"delta.json")["plan"]
     original = joint.input_digest(stored, geom)
     match = next((k for k, v in decision["inputDigests"].items() if v == original), None)
-    require(match is not None and read(out/match/"result.json")["plan"] == stored, "saved route was not re-solved")
+    if match is None and "unsolved" in decision:
+        report["unresolvedSavedInputDigest"] = original
+    else:
+        require(match is not None and read(out/match/"result.json")["plan"] == stored, "saved route was not re-solved")
     require([digest(p) for p in files] == hashes and model["programs"] == {p.name: digest(p) for p in programs}
             and host.summarize(run, args.source, read(args.receipt)) == receipt, "changed HDI evidence")
     report.update(reopenedCandidate=match, decision=decision)
+    if "robust" in model:
+        report["nominalDecision"] = robust.nominal(decision) if decision["evidence"] else None
     (out/"report.json").write_text(json.dumps(report, indent=2, allow_nan=False))
     print(json.dumps(dict(reopened=match, winner=decision["winner"], rejected=decision["rejected"])))
     return 2 if decision["winner"] is None else 0
@@ -218,4 +259,6 @@ if __name__ == "__main__":
         parser.add_argument("--"+key, required=True)
     for key in ("plating-mm", "max-distance-mm"):
         parser.add_argument("--"+key, type=float, required=True)
+    parser.add_argument("--robust", type=float, nargs=4, metavar=("Z_OHM", "DELAY_PS", "PDN_OHM", "RISE_K"),
+                        help="positive additional model-error radii for test-port interval screening")
     raise SystemExit(study(parser.parse_args()))
