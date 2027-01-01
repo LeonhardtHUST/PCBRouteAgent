@@ -1,0 +1,154 @@
+{
+  "schemaVersion": 1,
+  "id": "POWER.SWITCH.RECOVERY.001",
+  "version": 1,
+  "author": "K12-switch-extraction",
+  "status": "candidate",
+  "domain": "power",
+  "kind": "derivation",
+  "statement": "在降压级的突变恢复模型中，主开关开通时承受电感电流和二极管反向电流。只按反向电荷乘母线电压会漏掉前一项。若已对完整开通事件积分，就不能再把同一窗口加一次。",
+  "scope": {
+    "model": "buck_abrupt_diode_recovery",
+    "quantity": "switchingEnergy",
+    "unit": "J",
+    "conditions": [
+      "单向二极管降压级，正向连续电流、周期稳态且纹波小。每周期开通一次。除恢复过程外，忽略开关时间、导通压降、寄生储能和其他损耗。",
+      "采用软度为零的理想化波形。二极管原本从下母线向开关节点续流，主开关开通时二极管电流瞬时降至零后反向，持续 tr 再突变至零。该段主开关电压维持 Vin。",
+      "取同一工况的 tr 与 Qr，Qr 为二极管负电流面积的绝对值。要求 Vin、IL、Ts、tr、Qr 均为正且 0 < tr/Ts < Dc < 1。有效占空比 D 按主开关两端电压为零的时间计算。"
+    ],
+    "exclusions": [
+      "软恢复、同步换流或结电容电流不可忽略时，须对齐两支路电压和电流并重划能量边界。不能把一般波形的整个恢复时长直接当成恒压负电流段。",
+      "若 Qr 已含结电容电流，不可再对该部分另加充放电项。若输入输出能量差或完整开通积分已含本窗口，也不可重复计入。对升压级需重查换流电压和电荷路径。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Vin",
+      "unit": "V",
+      "meaning": "输入母线电压"
+    },
+    {
+      "name": "Vout",
+      "unit": "V",
+      "meaning": "平均输出电压"
+    },
+    {
+      "name": "IL",
+      "unit": "A",
+      "meaning": "近似恒定的正向电感电流"
+    },
+    {
+      "name": "Iin",
+      "unit": "A",
+      "meaning": "周期平均输入电流"
+    },
+    {
+      "name": "Ts",
+      "unit": "s",
+      "meaning": "开关周期"
+    },
+    {
+      "name": "tr",
+      "unit": "s",
+      "meaning": "理想突变恢复波形中的主开关恒压恢复窗口"
+    },
+    {
+      "name": "Qr",
+      "unit": "C",
+      "meaning": "二极管反向电流面积的正值"
+    },
+    {
+      "name": "Dc",
+      "unit": "1",
+      "meaning": "控制信号占空比"
+    },
+    {
+      "name": "D",
+      "unit": "1",
+      "meaning": "由主开关电压定义的有效占空比"
+    },
+    {
+      "name": "Er",
+      "unit": "J",
+      "meaning": "单次开通中恢复窗口的主开关能量"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§4.3.1，图4.31、式4.10至4.11。一般恢复波形中的电流符号、恢复电荷和软度。",
+      "physicalPages": [
+        101,
+        102
+      ],
+      "printedPages": [
+        86,
+        87
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§4.3.3，图4.33至4.35、式4.12至4.14。突变恢复的特定换流窗口和有效占空比。",
+      "physicalPages": [
+        105,
+        106
+      ],
+      "printedPages": [
+        90,
+        91
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§4.3.3，图4.36至4.38、式4.15至4.23。积分输入电流并核对输入输出功率差。",
+      "physicalPages": [
+        107,
+        108
+      ],
+      "printedPages": [
+        92,
+        93
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "power"
+  ],
+  "expectedEvidence": [
+    "buckFreewheelPath",
+    "recoveryVoltage",
+    "reverseCurrentArea",
+    "recoveryWindow",
+    "diodeSoftness",
+    "effectiveDuty",
+    "currentBalance",
+    "eventAccounting"
+  ],
+  "tags": [
+    "task:power_conversion",
+    "phase:model",
+    "operation:isolate_recovery_energy",
+    "risk:recovery_double_count"
+  ],
+  "example": "合成降压级取 Vin=5 V、IL=0.8 A、Ts=1 μs、Dc=0.4。二极管电流从 0 线性降至 −0.8 A 用时 20 ns，随后突变归零。Qr=8 nC，D=0.38，Vout=1.9 V，Iin=0.328 A。每周期一次恢复耗能 120 nJ。",
+  "counterexample": "只乘 Vin Qr 得 40 nJ，漏掉 80 nJ。若已对恢复段的主开关功率积分得到 120 nJ，再叠加整项将误报 240 nJ。若 Dc 降至 0.02，正向传能区间消失，不能继续套用本解。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_switch_recovery_area_and_energy_balance"
+  ],
+  "derivation": {
+    "start": "在该波形下 D = Dc − tr/Ts，伏秒平衡给出 Vout = D Vin。恢复段主开关电流等于 IL 加二极管反向电流的绝对值。",
+    "steps": [
+      "恢复段的主开关电流积分为 IL tr + Qr。在此段电压为 Vin，功率积分即 Vin (IL tr + Qr)。",
+      "一周期的总输入电荷为 D Ts IL + IL tr + Qr，故 Iin = D IL + (IL tr + Qr)/Ts。将 (Vin Iin − Vout IL) Ts 与单次积分对照。"
+    ],
+    "result": "一次开通的恢复窗口能量 Er = Vin (IL tr + Qr)。每周期一次时，对应平均功率为 Er/Ts。",
+    "errorKind": "approximation_without_bound"
+  }
+}

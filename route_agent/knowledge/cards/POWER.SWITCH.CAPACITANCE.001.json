@@ -1,0 +1,137 @@
+{
+  "schemaVersion": 1,
+  "id": "POWER.SWITCH.CAPACITANCE.001",
+  "version": 1,
+  "author": "K12-switch-extraction",
+  "status": "candidate",
+  "domain": "power",
+  "kind": "derivation",
+  "statement": "估算一次硬开通中单个漏源电容释放的能量，需对电压与微分电容的乘积积分。两个电容即使在初始偏压处的微分电容相同，储能也可能不同。只有全部储能都在所选支路耗散时，才能全额计入该支路的开通损耗。",
+  "scope": {
+    "model": "nonlinear_capacitance_single_discharge",
+    "quantity": "switchingEnergy",
+    "unit": "J",
+    "conditions": [
+      "仅考察一个预充电的漏源电容。初始偏压 V 为正，开通时单调放电至零。假设无能量回收、无外部电源做功，储能完全耗散在所选开通支路。",
+      "在整个 0 至 V 区间以 C(v) = C0/√(1 + v/V0) 表示微分电容，C0、V0 为有限正值。曲线单值，无滞回。下式由该完整模型积分得到。",
+      "输出只计一次完全放电。算每周期能量时逐次核对初始电压和放电次数。复核时区分电容端口、开关沟道和外部电源的能量。"
+    ],
+    "exclusions": [
+      "末态电压不为零时改用实际上下限。若有软开关、能量转移或回收，储能减少量不能直接当作支路耗散。两个器件间的电荷转移需另核电源做功。",
+      "只给某个偏压处的电容，无法唯一确定储能。高偏压反平方根近似不能自动推广到整个区间。若同一放电已计入开通耗散，不能重复相加。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "v",
+      "unit": "V",
+      "meaning": "漏源电压积分变量"
+    },
+    {
+      "name": "V",
+      "unit": "V",
+      "meaning": "放电前的偏压"
+    },
+    {
+      "name": "C0",
+      "unit": "F",
+      "meaning": "零偏压处的微分电容"
+    },
+    {
+      "name": "V0",
+      "unit": "V",
+      "meaning": "电容曲线的电压尺度"
+    },
+    {
+      "name": "C",
+      "unit": "F",
+      "meaning": "微分电容随偏压的函数"
+    },
+    {
+      "name": "x",
+      "unit": "1",
+      "meaning": "电压归一化后的积分变量"
+    },
+    {
+      "name": "u",
+      "unit": "1",
+      "meaning": "变换后的积分上限"
+    },
+    {
+      "name": "Q",
+      "unit": "C",
+      "meaning": "单次完全放电释放的电荷量"
+    },
+    {
+      "name": "Ec",
+      "unit": "J",
+      "meaning": "单次完全放电释放的储能"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§4.4.1，图4.50、式4.38至4.39。含零偏压项的微分电容模型与高偏压近似。",
+      "physicalPages": [
+        117,
+        118
+      ],
+      "printedPages": [
+        102,
+        103
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§4.6.1，图4.74、式4.41至4.44。线性储能、微分电容积分以及反平方根简式的适用范围。",
+      "physicalPages": [
+        137,
+        138,
+        139
+      ],
+      "printedPages": [
+        122,
+        123,
+        124
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "power"
+  ],
+  "expectedEvidence": [
+    "capacitanceBiasCurve",
+    "initialBias",
+    "finalBias",
+    "dischargePath",
+    "sourceWork",
+    "energyRecovery",
+    "eventCount",
+    "lossBoundary"
+  ],
+  "tags": [
+    "task:power_conversion",
+    "phase:model",
+    "operation:integrate_capacitance_energy",
+    "risk:endpoint_capacitance"
+  ],
+  "example": "合成电容取 C0=900 pF、V0=1 V、V=3 V，初始偏压处的电容 C(V)=450 pF。单次完全放电释放 Q=1.8 nC、Ec=2.4 nJ。若改为全程恒定的 450 pF，同样电压下储能只有 2.025 nJ。",
+  "counterexample": "把 450 pF 直接代入反平方根模型的 (2/3) C(V) V² 得 2.7 nJ，高于本例完整曲线的积分。改用 VQ 得 5.4 nJ，也误把全部电荷都当成在最高电压下转移。若其中 0.5 nJ 转移到其他元件，留在本支路耗散的就只有 1.9 nJ。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_switch_capacitance_energy_and_discharge_boundary"
+  ],
+  "derivation": {
+    "start": "微小电荷增量为 C(v) dv。在 0 至 V 上分别积分 v C(v) 与 C(v)，得到储能 Ec 与电荷量 Q。",
+    "steps": [
+      "令 x = √(1 + v/V0)，则 v = V0 (x²−1)，C(v) dv = 2 C0 V0 dx。x 从 1 变至 u = √(1 + V/V0)，故 Q = 2 C0 V0 (u−1)。",
+      "对 2 C0 V0² (x²−1) 从 1 积分至 u，得到 2 C0 V0² (u³/3−u+2/3)。用 u−1 = (V/V0)/(u+1) 可避免低偏压时相近数相减。"
+    ],
+    "result": "单次完全放电释放的储能 Ec = (2/3) C0 V0² (u−1)² (u+2)。",
+    "errorKind": "approximation_without_bound"
+  }
+}

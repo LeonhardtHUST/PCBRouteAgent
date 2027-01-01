@@ -1,0 +1,127 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.CAPTOP.001",
+  "version": 1,
+  "author": "K11-pdn5-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "measurement",
+  "statement": "核查板端供电噪声时，把板侧端口与去耦电容顶部探点分开标注。对同一板端注入电流，顶部转移阻抗可以远高于板端驱动点阻抗。直接套用板端限值可能误报越限。",
+  "scope": {
+    "model": "board_injection_capacitor_pickup",
+    "quantity": "impedancePeak",
+    "unit": "ohm",
+    "conditions": [
+      "在同一板端电源与回流端之间注入正弦小信号电流，板端另有一个纯电阻并联通路。板端经串联损耗和安装电感到达观察节点，再经理想电容接回流端。顶部用该观察节点近似，各处共用理想回流，探头输入阻抗视为无穷大。",
+      "分别将板端电压、观察节点电压的相量除以同一注入电流。在同一组频点比较各自阻抗幅值的最大值。板端限值只与板端结果比较。"
+    ],
+    "exclusions": [
+      "算例将电容体简化为单个节点，未覆盖器件内部的空间电压分布。实测须核对探点、参考端、探头负载和校准。分布效应明显时保留多端口模型。",
+      "移去电容、改变回流或改从顶部激励，都会改变网络或观测条件，不能直接作同一板端工况的复测。两个探点的电压比随频率而变，不能当作固定校正倍数。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "Rb",
+      "unit": "ohm",
+      "meaning": "从板端到回流端的并联电阻"
+    },
+    {
+      "name": "R",
+      "unit": "ohm",
+      "meaning": "从板端到观察节点的串联损耗"
+    },
+    {
+      "name": "L",
+      "unit": "H",
+      "meaning": "串联安装电感"
+    },
+    {
+      "name": "C",
+      "unit": "F",
+      "meaning": "观察节点至回流端的理想电容"
+    },
+    {
+      "name": "I",
+      "unit": "A",
+      "meaning": "从回流端注入板侧电源端的小信号电流相量"
+    },
+    {
+      "name": "Vboard",
+      "unit": "V",
+      "meaning": "板端对回流端电压相量"
+    },
+    {
+      "name": "Vtop",
+      "unit": "V",
+      "meaning": "观察节点对回流端电压相量"
+    },
+    {
+      "name": "x",
+      "unit": "1",
+      "meaning": "测试角频率乘以 √(LC)"
+    },
+    {
+      "name": "Zboard",
+      "unit": "ohm",
+      "meaning": "板端驱动点阻抗 Vboard/I"
+    },
+    {
+      "name": "Ztop",
+      "unit": "ohm",
+      "meaning": "由板端到顶部的转移阻抗 Vtop/I"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§5.15，低电感安装时两端口电压和顶部边界。",
+      "physicalPages": [
+        164
+      ],
+      "printedPages": [
+        148
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§5.15 末，顶部观察与板侧观察的差别。下列单节点等效及三频点实验为自制理想模型。",
+      "physicalPages": [
+        165
+      ],
+      "printedPages": [
+        149
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "injectionPort",
+    "pickupPort",
+    "returnTerminal",
+    "probeLoading",
+    "calibrationPlane",
+    "installedNetwork",
+    "complexVoltagePair",
+    "injectedCurrent",
+    "impedanceLimitPort"
+  ],
+  "tags": [
+    "task:pdn_measurement",
+    "phase:measurement",
+    "operation:compare_pickup_locations",
+    "risk:probe_location"
+  ],
+  "example": "自制模型取 Rb=100 mΩ，R=10 mΩ，L=1 nH，C=100 nF，x 依次为 0.95、1、1.05。三个样点中，板端阻抗幅值最大约 12.97 mΩ，低于示例限值 20 mΩ。x=1 时，板端驱动点阻抗为 9.09 mΩ。",
+  "counterexample": "保持注入端不动，改读顶部。x=1 时转移阻抗幅值为 90.91 mΩ，三个样点的最大值约 95.28 mΩ。将它们当作板端结果就会误报。此处只比较三个样点。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_pdn_cap_top_transfer_not_driving_point"
+  ]
+}

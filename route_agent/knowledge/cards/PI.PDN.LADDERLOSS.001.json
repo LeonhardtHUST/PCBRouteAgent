@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "id": "PI.PDN.LADDERLOSS.001",
+  "version": 1,
+  "author": "K11-pdn5-extraction",
+  "status": "candidate",
+  "domain": "pi",
+  "kind": "comparative_method",
+  "statement": "把同一只多层陶瓷电容的内部模型细分时，先核对低频等效损耗是否保持。若把整件的等效串联电阻逐段复制，各段并联会人为减小损耗，细分后甚至可能出现越来越高的阻抗峰。",
+  "scope": {
+    "model": "uniform_open_mlcc_ladder",
+    "quantity": "impedancePeak",
+    "unit": "ohm",
+    "conditions": [
+      "固定焊盘与回流端口。自制均匀梯形模型只保留器件内的 n 个相同分段，远端开路。每段串联电感的一半放在前端，另一半放在后端，两者之间向回流端跨接一个串联 RC 支路。外部安装及底部填充电感均设为零。",
+      "设每段电感为 L/n，支路电容为 C/n，支路电阻为 nR。先将 L 置零检查等效串联电阻和电容，再恢复 L，从远端逐段向输入端合并复阻抗。每次加倍段数都在同一带内重算采样峰。"
+    ],
+    "exclusions": [
+      "此处假定内部支路均匀且权重相同。极板几何渐变、介质损耗随频率变化、互感或外部寄生须单独建模，不能把任意实测谷底值直接当作这里的 R。",
+      "先固定频率采样检查分段误差，再加密扫频检查漏峰。两次差值不提供严格误差界，模型细分也不能验证真实器件的损耗或决定最优段数。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "n",
+      "unit": "1",
+      "meaning": "正整数，内部均匀分段数"
+    },
+    {
+      "name": "C",
+      "unit": "F",
+      "meaning": "各分段支路的总电容"
+    },
+    {
+      "name": "R",
+      "unit": "ohm",
+      "meaning": "各支路并联且内部电感短接时的等效串联电阻"
+    },
+    {
+      "name": "L",
+      "unit": "H",
+      "meaning": "整条梯形网络沿长度方向分配的串联电感总量，由算例直接指定"
+    },
+    {
+      "name": "Zpeak",
+      "unit": "ohm",
+      "meaning": "选定频率采样集合中输入阻抗模的最大值"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§5.15，图5-42。开路梯形模型、两端半段电感及横向串联 RC 支路。",
+      "physicalPages": [
+        159
+      ],
+      "printedPages": [
+        143
+      ]
+    },
+    {
+      "sourceId": "pdncn",
+      "workId": "pdn",
+      "sha256": "b56dbc396ca9d1ac649cbe002b3584f3e66f52bf2d3c21921bd3f2b97de6be03",
+      "section": "§5.15，式5-40至5-41。分段电容与支路电阻的缩放。加倍分段和错误缩放对照为自制。",
+      "physicalPages": [
+        160
+      ],
+      "printedPages": [
+        144
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "pdn"
+  ],
+  "expectedEvidence": [
+    "terminalPlane",
+    "openEnd",
+    "sectionCount",
+    "branchValues",
+    "collapsedSeriesResistance",
+    "collapsedCapacitance",
+    "frequencyGrid",
+    "peakBySectionCount",
+    "refinementDelta"
+  ],
+  "tags": [
+    "task:decoupling",
+    "phase:model",
+    "operation:refine_capacitor_ladder",
+    "risk:loss_scaling"
+  ],
+  "example": "自制模型取 C=100 nF，L=1 nH，R=10 mΩ。扫 40 至 60 MHz，含两端，步长从 10 kHz 减半。按 nR 分配时，8 段和 16 段的采样峰约为 0.224 和 0.228 Ω。内部电感短接后，两者均还原 10 mΩ 与 100 nF 串联。",
+  "counterexample": "若每个支路都填 10 mΩ，短接内部电感后的实部分别只有 1.25 和 0.625 mΩ。恢复原电感后，8 段和 16 段的采样峰分别升至约 1.583 和 3.223 Ω。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_pdn_ladder_section_loss_scaling"
+  ]
+}

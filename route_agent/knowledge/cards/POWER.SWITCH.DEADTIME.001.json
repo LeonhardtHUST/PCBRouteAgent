@@ -1,0 +1,158 @@
+{
+  "schemaVersion": 1,
+  "id": "POWER.SWITCH.DEADTIME.001",
+  "version": 1,
+  "author": "K12-switch-extraction",
+  "status": "candidate",
+  "domain": "power",
+  "kind": "derivation",
+  "statement": "半桥两管的沟道都关断时，电感电流可能只给节点电容充放电。按电流方向和电容核算节点电压，判断节点能否在窗口结束前到达相应母线，留下二极管续流的时间。",
+  "scope": {
+    "model": "half_bridge_deadtime_node_charge",
+    "quantity": "transientVoltageDeviation",
+    "unit": "V",
+    "conditions": [
+      "半桥上下臂各有反并联理想二极管。下母线为 0 V，上母线电压 B 恒定且为正，0 ≤ V0 ≤ B。t 为两沟道均已关断的实际时长，t > 0。",
+      "规定电流 I 从中点流向电感为正，窗口内近似不变。两臂对固定电位的微分电容之和 Csum 为正常数，忽略栅极耦合、二极管恢复和寄生振铃。",
+      "以下按半桥节点电荷平衡另行推导，求单个窗口末端相对起点的有符号电压偏移。用两管栅源电压、支路电流和节点波形核对实际关断窗口。"
+    ],
+    "exclusions": [
+      "驱动指令不能证明两沟道同时关断。若有重叠导通、其他钳位支路、窗口内电流变号或电感电流未知，弃用该解。电容随电压显著变化时改为积分求电荷。",
+      "若恰在窗口末触及母线，续流时间为零。I = 0 时节点保持初值，无从断言二极管通流。该估算不给出驱动时序或器件选用要求。"
+    ]
+  },
+  "variables": [
+    {
+      "name": "B",
+      "unit": "V",
+      "meaning": "上下母线间固定电压"
+    },
+    {
+      "name": "V0",
+      "unit": "V",
+      "meaning": "窗口开始时中点相对下母线的电压"
+    },
+    {
+      "name": "I",
+      "unit": "A",
+      "meaning": "从中点流向电感的有符号电流"
+    },
+    {
+      "name": "Csum",
+      "unit": "F",
+      "meaning": "两臂折合到中点的微分电容之和"
+    },
+    {
+      "name": "t",
+      "unit": "s",
+      "meaning": "上下两管沟道均关断的实际时长"
+    },
+    {
+      "name": "Vfree",
+      "unit": "V",
+      "meaning": "无二极管钳位时的中点末电压"
+    },
+    {
+      "name": "Vend",
+      "unit": "V",
+      "meaning": "考虑钳位后的中点末电压"
+    },
+    {
+      "name": "dV",
+      "unit": "V",
+      "meaning": "末端相对起点的有符号电压偏移"
+    }
+  ],
+  "sourceRefs": [
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§4.1.2，图4.9至4.14。双向电流、反并联支路与电流极性的关系。",
+      "physicalPages": [
+        87,
+        88,
+        89
+      ],
+      "printedPages": [
+        72,
+        73,
+        74
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§4.4.3，图4.54至4.56。半桥连接、驱动间隔及初始节点在低位时的续流路径。",
+      "physicalPages": [
+        123,
+        124
+      ],
+      "printedPages": [
+        108,
+        109
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§4.4.3，图4.57至4.58。节点跃迁时栅极耦合和电流方向对换流的影响。",
+      "physicalPages": [
+        125,
+        126
+      ],
+      "printedPages": [
+        110,
+        111
+      ]
+    },
+    {
+      "sourceId": "power",
+      "workId": "power",
+      "sha256": "04197ef153bdd90324359f1e2e703ba2e68ebef3c04c03df9675aecacd051882",
+      "section": "§4.4.1，图4.50、式4.38。实际微分电容有电压依赖，常数模型仅为近似。",
+      "physicalPages": [
+        117
+      ],
+      "printedPages": [
+        102
+      ]
+    }
+  ],
+  "evidenceGroups": [
+    "power"
+  ],
+  "expectedEvidence": [
+    "halfBridgePolarity",
+    "gateSourceWaveforms",
+    "channelOffInterval",
+    "signedInductorCurrent",
+    "initialNodeVoltage",
+    "nodeDifferentialCapacitance",
+    "diodePath",
+    "nodeWaveform"
+  ],
+  "tags": [
+    "task:power_conversion",
+    "phase:model",
+    "operation:resolve_deadtime_path",
+    "risk:false_freewheel"
+  ],
+  "example": "合成半桥取 B=4 V、V0=4 V、Csum=1 nF、I=0.2 A。10 ns 后中点下降 2 V，仍无二极管续流。延长至 30 ns 时，前 20 ns 降至 0 V，最后 10 ns 电流从下母线经下臂二极管流入中点。",
+  "counterexample": "保持母线和电容，改为 V0=0 V、I=−0.2 A、t=30 ns，末段电流从中点经上臂二极管流向上母线。固定选下臂会判反。若 t=20 ns，则刚好触及上母线，没有持续钳位段。",
+  "engineBinding": "candidate_study",
+  "testIds": [
+    "test_switch_deadtime_clamp_and_polarity"
+  ],
+  "derivation": {
+    "start": "在二极管均不导通的区间，中点两支电容的电荷改变量之和为 −I t。",
+    "steps": [
+      "先忽略钳位，得到 Vfree = V0 − I t/Csum。初值在母线之间且电流恒定，电压单调变化或保持不变。",
+      "若 Vfree < 0，下臂在 Csum V0/I 后续流。若 Vfree > B，上臂在 Csum (B−V0)/(−I) 后续流。两种情况都只在剩余时段由相应二极管承接电流。"
+    ],
+    "result": "Vend = min(B, max(0, Vfree))，dV = Vend − V0。",
+    "errorKind": "approximation_without_bound"
+  }
+}

@@ -1028,6 +1028,277 @@ class AdvisoryExamples(unittest.TestCase):
         with self.assertRaises(ValueError):
             swing(7.5e-6, 2e-6, 2.5)
 
+    def test_pdn_differential_bias_discharge(self):
+        import math
+        from decimal import Decimal
+
+        start, minimum = 2.0, 1.8
+        initial, scale, charge = 1e-6, 1.0, 100e-9
+
+        def discharge(cd, q):
+            # Trapezoids integrate each of these linear branches exactly.
+            def removed(drop):
+                return (cd(start) + cd(start - drop)) * drop / 2
+
+            lo, hi = 0.0, start - minimum
+            # The endpoint itself belongs to the measured interval.
+            width = Decimal(str(start)) - Decimal(str(minimum))
+            capacity = width * (Decimal(str(cd(start))) + Decimal(str(cd(minimum)))) / 2
+            if Decimal(str(q)) == capacity:
+                return hi
+            if not 0 <= Decimal(str(q)) < capacity:
+                raise ValueError("outside measured bias interval")
+            for _ in range(50):
+                mid = (lo + hi) / 2
+                if removed(mid) < q:
+                    lo = mid
+                else:
+                    hi = mid
+            return (lo + hi) / 2
+
+        def flat(v):
+            return initial
+
+        def sloped(v):
+            return initial * (1 + (start - v) / scale)
+
+        self.assertEqual(flat(start), sloped(start))
+        drop = discharge(sloped, charge)
+        expected = scale * (math.sqrt(1 + 2 * charge / (initial * scale)) - 1)
+        self.assertAlmostEqual(drop, expected, places=13)
+        self.assertAlmostEqual(drop, 0.095445115, places=9)
+        self.assertLess(drop, 0.098)
+        self.assertAlmostEqual(discharge(flat, charge), 0.100)
+        self.assertGreater(discharge(flat, charge), 0.098)
+        for curve, limit in ((flat, 200e-9), (sloped, 220e-9)):
+            self.assertEqual(discharge(curve, limit), start - minimum)
+            for outside in (-1e-9, math.nextafter(limit, math.inf), 221e-9, 250e-9):
+                with self.assertRaises(ValueError):
+                    discharge(curve, outside)
+
+    def test_pdn_change_one_branch_inductance(self):
+        import math
+
+        def peak(large, small, step):
+            def magnitude(f):
+                s = 1j * math.tau * f
+                a = 0.005 + s * large + 1 / (s * 100e-9)
+                b = 0.005 + s * small + 1 / (s * 25e-9)
+                return abs(a * b / (a + b))
+
+            return max((magnitude(f), f) for f in range(10_000_000, 80_000_001, step))
+
+        full, half = 1e-9, 0.5e-9
+        self.assertAlmostEqual(full * half / (full + half), 1e-9 / 3, places=16)
+        for step in (10_000, 5_000):
+            base, f0 = peak(full, full, step)
+            large, fa = peak(half, full, step)
+            small, fb = peak(full, half, step)
+            both, fc = peak(half, half, step)
+            self.assertEqual((f0, fa, fb), (25_150_000, 80_000_000, 29_050_000))
+            self.assertLessEqual(abs(fc - 35_555_000), step)
+            self.assertAlmostEqual(base, 0.902934, places=6)
+            self.assertAlmostEqual(large, 0.149627, places=6)
+            self.assertAlmostEqual(small, 1.635909, places=6)
+            self.assertAlmostEqual(both, 0.45294, places=5)
+            self.assertTrue(large < both < base < small)
+
+    def test_pdn_ladder_section_loss_scaling(self):
+        import math
+
+        cap, resistance, line_l = 100e-9, 0.010, 1e-9
+
+        def impedance(f, n, section_r, inductance):
+            s = 1j * math.tau * f
+            half = s * inductance / (2 * n)
+            shunt = 1 / (section_r + n / (s * cap))
+            # Unit voltage and zero current at the open end. Walk to the pads.
+            voltage, current = 1.0, 0.0
+            for _ in range(n):
+                voltage += half * current
+                current += voltage * shunt
+                voltage += half * current
+            return voltage / current
+
+        def peak(n, section_r, step):
+            return max(
+                abs(impedance(f, n, section_r, line_l))
+                for f in range(40_000_000, 60_000_001, step)
+            )
+
+        peaks = {}
+        for n, good, copied in ((8, 0.22362, 1.58325), (16, 0.22757, 3.22323)):
+            for f in (1e6, 50e6):
+                xc = 1 / (1j * math.tau * f * cap)
+                self.assertAlmostEqual(impedance(f, n, n * resistance, 0), resistance + xc)
+                self.assertAlmostEqual(impedance(f, n, resistance, 0), resistance / n + xc)
+            for step in (10_000, 5_000):
+                correct = peak(n, n * resistance, step)
+                wrong = peak(n, resistance, step)
+                self.assertAlmostEqual(correct, good, delta=1e-5)
+                self.assertAlmostEqual(wrong, copied, delta=1e-5)
+                peaks[n, step] = correct, wrong
+        for step in (10_000, 5_000):
+            good8, bad8 = peaks[8, step]
+            good16, bad16 = peaks[16, step]
+            self.assertLess(abs(good16 / good8 - 1), 0.02)
+            self.assertGreater(bad16 / bad8, 2)
+
+    def test_pdn_cap_top_transfer_not_driving_point(self):
+        import math
+
+        rb, r, inductance, cap = 0.1, 0.01, 1e-9, 100e-9
+        board, top = [], []
+        for x in (0.95, 1.0, 1.05):
+            s = 1j * x / math.sqrt(inductance * cap)
+            series = r + s * inductance
+            # Normalize the capacitor voltage, then recover the board injection.
+            vt = 1.0
+            branch = s * cap * vt
+            vb = vt + series * branch
+            injected = branch + vb / rb
+            board.append(abs(vb / injected))
+            top.append(abs(vt / injected))
+            self.assertAlmostEqual(vb / injected, 1 / (1 / rb + 1 / (series + 1 / (s * cap))))
+        self.assertAlmostEqual(board[1], rb * r / (rb + r))
+        self.assertAlmostEqual(top[1] / board[1], 10)
+        self.assertAlmostEqual(max(board), 0.012970417)
+        self.assertAlmostEqual(max(top), 0.095279965)
+        self.assertLess(max(board), 0.020)
+        self.assertGreater(min(top), 0.020)
+
+    def test_switch_deadtime_clamp_and_polarity(self):
+        bus, capacitance = 4.0, 1e-9
+
+        def interval(initial, current, gap):
+            if not 0 <= initial <= bus or not gap > 0 or not math.isfinite(current):
+                raise ValueError("requires a known current and a both-channels-off interval")
+            free = initial - current * gap / capacitance
+            end = min(bus, max(0.0, free))
+            # Check the charge that each diode must carry after the node reaches its rail.
+            distance = initial if current > 0 else bus - initial
+            hit = capacitance * distance / abs(current) if current else math.inf
+            duration = max(0.0, gap - hit)
+            lower = max(0.0, current) * duration
+            upper = max(0.0, -current) * duration
+            self.assertAlmostEqual(capacitance * (end - initial) + current * gap,
+                                   lower - upper, delta=1e-22)
+            if lower > 0:
+                self.assertAlmostEqual(end, 0.0)
+            if upper > 0:
+                self.assertAlmostEqual(end, bus)
+            return end - initial, lower * 1e9, upper * 1e9
+
+        # Voltage change in V, diode charges in nC. One rail touch has zero duration.
+        for start, current, ns, expected in (
+            (4, 0.2, 10, (-2, 0, 0)), (4, 0.2, 20, (-4, 0, 0)),
+            (4, 0.2, 30, (-4, 2, 0)), (0, -0.2, 20, (4, 0, 0)),
+            (0, -0.2, 30, (4, 0, 2)), (0, 0.2, 30, (0, 6, 0)),
+            (2, 0.0, 30, (0, 0, 0)),
+        ):
+            actual = interval(start, current, ns * 1e-9)
+            for value, target in zip(actual, expected, strict=True):
+                self.assertAlmostEqual(value, target)
+        for current, gap in ((math.nan, 10e-9), (0.2, 0.0), (0.2, -1e-9)):
+            with self.assertRaises(ValueError):
+                interval(4, current, gap)
+
+    def test_switch_overlap_sequence_and_tail(self):
+        bus, current = 6.0, 1.2
+
+        def segment(ns, va, vb, ia, ib):
+            # Exact product integral for two linear ramps. V A ns gives nJ.
+            return ns * (2 * va * ia + va * ib + vb * ia + 2 * vb * ib) / 6
+
+        def clamped_off(rise, fall, at_clamp, remaining):
+            if at_clamp != current or remaining != 0:
+                raise ValueError("current transfer before clamp or unintegrated tail")
+            return bus * current * (rise + fall) / 2
+
+        rise = segment(10, 0, bus, current, current)
+        off = rise + segment(20, bus, bus, current, 0)
+        on = segment(5, bus, bus, 0, 0.8) + segment(10, bus, 0, 0.8, 0.8)
+        self.assertAlmostEqual(off, clamped_off(10, 20, current, 0))
+        self.assertAlmostEqual(off, 108)
+        self.assertAlmostEqual(on, 36)
+        self.assertAlmostEqual((off + on) * 1e-9 / 8e-6, 0.018)
+        # Simultaneous opposite ramps would require freewheel current under reverse bias.
+        self.assertAlmostEqual(segment(30, 0, bus, current, 0), 36)
+        with self.assertRaises(ValueError):
+            clamped_off(30, 0, 0.0, 0.0)
+        partial = rise + segment(20, bus, bus, current, 0.3)
+        tail = segment(40, bus, bus, 0.3, 0)
+        self.assertAlmostEqual(partial, 126)
+        self.assertAlmostEqual(tail, 36)
+        self.assertAlmostEqual(partial + tail, 162)
+        with self.assertRaises(ValueError):
+            clamped_off(10, 20, current, 0.3)
+
+    def test_switch_recovery_area_and_energy_balance(self):
+        vin, current, period, recovery = 5.0, 0.8, 1e-6, 20e-9
+        diode_start, diode_end = 0.0, -0.8
+        charge = -(diode_start + diode_end) * recovery / 2
+
+        def buck(command, softness):
+            duty = command - recovery / period
+            if not 0 < duty < command < 1 or softness != 0:
+                raise ValueError("requires abrupt recovery and a positive transfer interval")
+            return vin * duty, current * duty + (current * recovery + charge) / period
+
+        vout, average = buck(0.4, 0)
+        self.assertAlmostEqual(charge * 1e9, 8)
+        self.assertAlmostEqual(vout, 1.9)
+        self.assertAlmostEqual(average, 0.328)
+        switch_start, switch_end = current - diode_start, current - diode_end
+        window = vin * (switch_start + switch_end) * recovery / 2
+        difference = (vin * average - vout * current) * period
+        self.assertAlmostEqual(window * 1e9, 120)
+        self.assertAlmostEqual(difference, window, delta=1e-20)
+        self.assertAlmostEqual((window - vin * charge) * 1e9, 80)
+        self.assertAlmostEqual((difference + window) * 1e9, 240)
+        for incorrect in (vin * charge, difference + window):
+            self.assertFalse(math.isclose(incorrect, difference))
+        for command, softness in ((0.02, 0), (0.01, 0), (0.4, 0.5)):
+            with self.assertRaises(ValueError):
+                buck(command, softness)
+
+    def test_switch_capacitance_energy_and_discharge_boundary(self):
+        c0, scale, bias = 900e-12, 1.0, 3.0
+
+        def stored(voltage):
+            u = math.sqrt(1 + voltage / scale)
+            return (2 / 3) * c0 * voltage**2 * (u + 2) / (u + 1)**2
+
+        def full_loss(final, recovered):
+            if final != 0 or recovered != 0:
+                raise ValueError("the entire initial energy is not dissipated here")
+            return stored(bias)
+
+        # Independent midpoint sums over voltage, separately for charge and energy.
+        count = 16384
+        dv = bias / count
+        charge = energy = 0.0
+        for index in range(count):
+            voltage = (index + 0.5) * dv
+            dq = c0 * dv / math.sqrt(1 + voltage / scale)
+            charge += dq
+            energy += voltage * dq
+        self.assertAlmostEqual(charge * 1e9, 1.8, delta=1e-8)
+        self.assertAlmostEqual(energy, full_loss(0, 0), delta=1e-17)
+        self.assertAlmostEqual(energy * 1e9, 2.4, delta=1e-8)
+        endpoint = c0 / math.sqrt(1 + bias / scale)
+        linear = endpoint * bias**2 / 2
+        high_bias = 2 * endpoint * bias**2 / 3
+        self.assertAlmostEqual(linear * 1e9, 2.025)
+        self.assertAlmostEqual(high_bias * 1e9, 2.7)
+        self.assertAlmostEqual(bias * charge * 1e9, 5.4, delta=1e-8)
+        self.assertLess(linear, energy)
+        self.assertLess(energy, high_bias)
+        self.assertAlmostEqual((energy - 0.5e-9) * 1e9, 1.9, delta=1e-8)
+        for final, recovered in ((1.0, 0), (0, 0.5e-9)):
+            with self.assertRaises(ValueError):
+                full_loss(final, recovered)
+
 
 class KnowledgeReleaseTests(unittest.TestCase):
     def setUp(self):
@@ -1049,8 +1320,8 @@ class KnowledgeReleaseTests(unittest.TestCase):
         self.assertEqual(index["sources"]["pair"]["claims"]["lines 32-49"], ["NUM.COMPARISON.001"])
         self.assertEqual(index["sources"]["pdncn"]["workId"], index["sources"]["pdn5"]["workId"])
         self.assertEqual(index["claims"]["INSULATION.COVERAGE.001"]["status"], "held")
-        self.assertEqual(len(index["claims"]), 43)
-        self.assertEqual(claim_suite(index).countTestCases(), 43)
+        self.assertEqual(len(index["claims"]), 51)
+        self.assertEqual(claim_suite(index).countTestCases(), 51)
         index["claims"]["PI.PDN.BAND.001"]["testIds"] = ["test_missing"]
         with self.assertRaisesRegex(ValueError, "unbound"):
             claim_suite(index)

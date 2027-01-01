@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "K12-20261230-C",
+  "role": "C",
+  "reviewer": "k2_claims_c",
+  "scope": "反查物理 87–90、95–97、101–102、105–109、114、117–118、122–126、130–134、137–141 共 32 页，覆盖全部 25 个直接引用页。逐项复算并通过四项测试。",
+  "notes": [
+    "反向积分 v dq 得 2.4 nJ。末态为 1 V 时剩余约 0.175736 nJ，不能全额计为损耗。另将总电容拆为 300、700 pF，按 1 ns 推进。正向 0.2 A、初始 4 V 时 20 ns 触轨，30 ns 下臂累计 2 nC。反向从 1 V 起算，20 ns 上臂累计 1 nC。",
+    "按 1 ps 积分，关断 108 nJ、开通 36 nJ。尾流例前 30 ns 为 126 nJ，完整 70 ns 为 162 nJ。给定合计时长本身不能保证线性换流。",
+    "独立按瞬时电压电流求输入 1640 nJ 和输出 1520 nJ，差额与窗口积分相符。保持 8 nC 反向电荷，将窗口延至 40 ns，耗能升至 200 nJ。不能与包含同一窗口的开通积分重复累加。"
+  ],
+  "claims": {
+    "POWER.SWITCH.CAPACITANCE.001": {
+      "sha256": "2cc0fe745040ecd748fb2f6beb2e74ee3f6e3b55a8b3df53e0981011e701c67c",
+      "decision": "advisory_only"
+    },
+    "POWER.SWITCH.DEADTIME.001": {
+      "sha256": "1547ff1900f7de2d422b4efe847e02bb07fe6d395e706f892592eec0ca402537",
+      "decision": "advisory_only"
+    },
+    "POWER.SWITCH.OVERLAP.001": {
+      "sha256": "af5ed50e0cc1c4f82d5f09807213681c03dce37a1a5f7d0d74f524c98d15ac06",
+      "decision": "advisory_only"
+    },
+    "POWER.SWITCH.RECOVERY.001": {
+      "sha256": "ce85640e2a0362c8dcf7d9275d5649552e60ebc347269c69083c87c542d2522b",
+      "decision": "advisory_only"
+    }
+  }
+}
