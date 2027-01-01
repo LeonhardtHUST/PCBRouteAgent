@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import re
 from copy import deepcopy
 
@@ -13,6 +14,29 @@ def input_digest(plan: dict, geometry: dict) -> str:
     """Bind the entire workboard, including protected copper, and the exact mil plan."""
     raw = json.dumps([geometry, plan], sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def power_retry(plan, rules, net, *, pdn, thermal):
+    """Propose a uniform rail retry from worst-case ratios, never a qualification.
+
+    Try removing one layer change when over budget. A failed attempt leaves
+    earlier completions available. Frozen chains cannot accept this hint.
+    """
+    if not all(map(_number, (pdn, thermal))):
+        raise ValueError("invalid power budget ratio")
+    widths = [line["width"] for line in plan["lines"] if line["net"] == net]
+    if not widths or not all(map(_positive, widths)):
+        raise ValueError("missing power trace width")
+    vias = sum(v["net"] == net for v in plan["vias"])
+    width = max(widths)
+    if max(pdn, thermal) > 1:
+        # Bounded trial step for spreading inductance and Joule heating.
+        # The next full solve must establish the actual response.
+        scale = min(3, max(min(2, pdn)**2, math.sqrt(thermal)))
+        width = math.ceil(width * scale)
+        vias = max(0, vias - 1)
+    mm = min(rules["max_track_width_mm"], max(rules["min_track_width_mm"], width * .0254))
+    return dict(widthMm=round(mm, 6), maxVias=vias)
 
 
 def _estimate(plan, geometry, targets, fast, power):
@@ -45,7 +69,7 @@ def _estimate(plan, geometry, targets, fast, power):
     return costs, report
 
 
-def _feedback(rows, digests, *, iterative):
+def _feedback(rows, digests, *, iterative, require_limits=False):
     if type(rows) is not dict or rows.keys() != digests.keys():
         raise ValueError("missing or unexpected feedback candidate")
     json.dumps(rows, allow_nan=False)
@@ -53,11 +77,21 @@ def _feedback(rows, digests, *, iterative):
     weights = dict(si=1, pdn=1)
     if iterative:
         weights["thermal"] = 1
-    unresolved = []
+    required = {"inputDigest", "modelDigest", *weights}
+    rejected, unresolved = {}, []
+    if require_limits:
+        required.add("utilization")
     for name, row in sorted(rows.items()):
-        if (type(row) is not dict or row.keys() - {"evidence"} != {"inputDigest", "modelDigest", *weights}
+        if (type(row) is not dict or row.keys() - {"evidence"} != required
                 or row["inputDigest"] != digests[name]):
             raise ValueError(f"unbound or incomplete feedback for {name}")
+        if require_limits:
+            usage = row["utilization"]
+            if type(usage) is not dict or usage.keys() != weights.keys() or not all(map(_number, usage.values())):
+                raise ValueError(f"invalid absolute utilization for {name}")
+            violations = sorted(k for k, value in usage.items() if value > 1)
+            if violations:
+                rejected[name] = violations
         if type(row["modelDigest"]) is not str or not re.fullmatch("[0-9a-f]{64}", row["modelDigest"]):
             raise ValueError("missing model identity")
         models.add(row["modelDigest"])
@@ -76,9 +110,12 @@ def _feedback(rows, digests, *, iterative):
             costs[name][metric] = lo + (hi - lo) / 2
     if len(models) != 1:
         raise ValueError("incomparable feedback models")
-    if unresolved:
-        return dict(winner=None, frontier=sorted(rows), costs=costs, reason="missing_bounds", unresolved=unresolved)
-    result = optimize(costs, weights=weights, intervals=intervals)
+    feasible = {key: row for key, row in costs.items() if key not in rejected}
+    if unresolved or not feasible:
+        return dict(winner=None, frontier=sorted(feasible), costs=costs, rejected=rejected,
+                    reason="missing_bounds" if unresolved else "no_feasible_plan", unresolved=unresolved)
+    result = optimize(feasible, weights=weights, intervals=intervals)
+    result.update(costs=costs, rejected=rejected)
     if result["winner"] is None:
         result["reason"] = "uncertain_comparison"
     return result
@@ -92,6 +129,9 @@ def choose(plans: dict[str, dict], geometry: dict, *, evaluate=None) -> dict:
     If evaluate.iterative is True, the router calls choose after each distinct
     completion. Each row also requires thermal. The callback may nominate a
     fast or power target for the next retry via evaluate.priority_net.
+    Set evaluate.require_limits to True to require utilization for every
+    metric. This is the worst absolute ratio to its limit, independent of
+    relative ranking. Ratios above one disqualify the candidate.
     The shared model SHA-256 freezes ports, stack, materials, band, operating
     conditions, objectives and error definitions. Each cost is a nonnegative
     normalized worst-case [lower, upper] interval, or None if unresolved.
@@ -129,10 +169,11 @@ def choose(plans: dict[str, dict], geometry: dict, *, evaluate=None) -> dict:
         estimates = optimize(costs, weights=dict.fromkeys(next(iter(costs.values())), 1))
         return dict(estimates, **base, mode="estimate", scope="added-copper", simulation=False, evidence=reports)
     iterative = getattr(evaluate, "iterative", False) is True
+    require_limits = getattr(evaluate, "require_limits", False) is True
     rows = evaluate(deepcopy(plans), deepcopy(geometry))
     try:
         rows = deepcopy(rows)
-        result = _feedback(rows, digests, iterative=iterative)
+        result = _feedback(rows, digests, iterative=iterative, require_limits=require_limits)
     except (TypeError, OverflowError) as exc:
         raise ValueError("invalid feedback data") from exc
     if iterative:

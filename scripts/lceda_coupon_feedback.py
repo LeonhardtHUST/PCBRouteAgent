@@ -1,6 +1,5 @@
 """Replan a frozen 20-layer coupon with electrical and optional thermal feedback."""
 import argparse
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -11,15 +10,19 @@ from route_agent.integrations.lceda.electrical import layout_score
 from . import lceda_coupon_sim as sim
 from . import lceda_coupon_thermal as thermal
 from .lceda_coupon_sim import digest, read, require
+from .lceda_coupon_thermal import nominal_load
 
 
-def circuit(plan, geometry, original):
+def circuit(plan, geometry, original, *, adaptive=False):
     """Rebuild the two trace trees at the same pad centres as the reviewed coupon."""
     scores = layout_score(plan, geometry)["perNet"]
-    require(not plan["vias"] and all(r["layer"] == 1 and r["width"] == 10 for r in plan["lines"])
+    require(not plan["vias"] and all(r["layer"] == 1 and (adaptive or r["width"] == 10) for r in plan["lines"])
+            and {r["net"] for r in plan["lines"]} == set(original)
             and all(row["uncoveredMm"] == 0 for row in scores.values()), "unsupported coupon section")
     nets = {}
     for name, old in original.items():
+        widths = {r["width"] for r in plan["lines"] if r["net"] == name}
+        require(len(widths) == 1, "unsupported tapered coupon section")
         nodes, edges, ports = {}, [], []
         for r in plan["lines"]:
             if r["net"] == name:
@@ -37,21 +40,31 @@ def circuit(plan, geometry, original):
     return nets
 
 
-def nominal_load(path, expected_sha256):
-    """Transfer only the reviewed RMS test excitation from Connect's PWM fixture."""
-    raw = path.read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == expected_sha256, "different PWM report")
-    case = json.loads(raw)["nominal"]
-    require(case["status"] == "converged" and case["fixtureDecision"] == "PASS",
-            "unqualified nominal PWM fixture")
-    last = case["iterations"][-1]
-    current = last["waves"]["fine"]["rmsA"]
-    require(last["pwmDecision"] == last["barDecision"] == "PASS"
-            and all(type(a) in (float, int) and math.isfinite(a) and a > 0
-                    and math.isclose(a, current, rel_tol=1e-4)
-                    for a in (current, last["waves"]["coarse"]["rmsA"], case["reference"]["rmsA"])),
-            "unverified PWM current")
-    return dict(resultsSha256=expected_sha256, case="nominal", currentRmsA=current)
+def utilization(result):
+    targets = result["targets"]
+    values = result["values"].values()
+    delay = max(v["delayPs"] for v in values) / targets["delayPs"]
+    error = max(sim.relative(v["impedanceOhm"], targets["impedanceOhm"]) for v in values)
+    return dict(si=max(delay, error / targets["impedanceTolerance"]),
+                pdn=max(v["peakOhm"] for v in values) / targets["targetOhm"],
+                thermal=result["thermal"]["riseBounds"][1])
+
+
+def next_sections(plan, result, rules):
+    """Propose uniform widths for a fresh route. Only a new solve can qualify them."""
+    usage = utilization(result)
+    target = result["targets"]
+    width = result["sections"]["LED_X"]["width_mm"] / .0254
+    # Quantize the next signal trial to half a mil. Re-solve before ranking.
+    z = result["values"]["fem"]["impedanceOhm"] / target["impedanceOhm"]
+    if abs(z - 1) > target["impedanceTolerance"]:
+        width = round(width * min(2, max(.5, z**1.8)) * 2) / 2
+    # This fixture has a single characterized top section per net.
+    mm = min(rules["max_track_width_mm"], max(rules["min_track_width_mm"], width * .0254))
+    profiles = dict(LED_X=dict(widthMm=round(mm, 6), maxVias=0),
+                    V_LED=joint.power_retry(plan, rules, "V_LED", pdn=usage["pdn"], thermal=usage["thermal"]))
+    priority = "V_LED" if max(usage["pdn"], usage["thermal"]) >= usage["si"] else "LED_X"
+    return priority, profiles
 
 
 def feedback(run, report, out, *, load=None):
@@ -75,27 +88,26 @@ def feedback(run, report, out, *, load=None):
                 require(inputs[key] == binding, "changed coupon candidate")
                 continue
             folder = out / str(len(results))
-            network = circuit(plan, geometry, original)
-            result = sim.solve_networks(folder, params, loss, network, intent)
+            network = circuit(plan, geometry, original, adaptive=load is not None)
+            widths = {r["net"]: round(r["width"] * .0254, 6) for r in plan["lines"]}
+            result = sim.solve_networks(folder, params, loss, network, intent, widths_mm=widths)
             require(result["crossCheck"]["passed"], "coupon solver disagreement")
             if load is not None:
-                heat = thermal.solve(network["V_LED"], loss, current_a=load["currentRmsA"],
-                                     ambient_c=25, limit_c=30)
-                heat["model"]["excitation"] = load
-                heat["model"]["solver"] = digest(Path(thermal.__file__))
-                result["thermal"] = heat
-                targets = result["targets"]
-                values = result["values"].values()
-                delay = max(v["delayPs"] for v in values) / targets["delayPs"]
-                peak = max(v["peakOhm"] for v in values) / targets["targetOhm"]
-                evaluate.priority_net = "V_LED" if max(peak, heat["riseBounds"][1]) >= delay else "LED_X"
+                result["thermal"] = thermal.solve_loaded(result, load)
+                evaluate.priority_net, evaluate.route_profiles = next_sections(plan, result, geometry["rules"])
             (folder / "plan.json").write_text(json.dumps(plan, allow_nan=False))
             (folder / "results.json").write_text(json.dumps(result, allow_nan=False))
             inputs[key] = binding
             results[key] = result
-        return compare(plans, geometry, results)
+        rows = compare(plans, geometry, results)
+        if load is not None:
+            for key, row in rows.items():
+                row["utilization"] = utilization(results[key])
+                row["evidence"]["sections"] = results[key]["sections"]
+        return rows
 
     evaluate.iterative = load is not None
+    evaluate.require_limits = evaluate.iterative
     return evaluate
 
 

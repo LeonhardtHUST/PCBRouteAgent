@@ -1,10 +1,16 @@
 """Steady Joule heating of the verified V_LED coupon trace between pad centres."""
+import hashlib
+import json
 import math
+from pathlib import Path
 
 import numpy as np
 from scipy.linalg import solve_banded
 
-from .lceda_coupon_sim import require
+if __package__:
+    from .lceda_coupon_sim import digest, require
+else:
+    from lceda_coupon_sim import digest, require
 
 PINS = ("D1.2", "C1.1", "R1.1")
 K = 400.0  # W/(m K), coupon assumption
@@ -114,3 +120,29 @@ def solve(network, stack, *, current_a, ambient_c, limit_c):
                 meshes=meshes, refinements=len(meshes)-1, analytic=dict(peakRiseK=peak, dropV=current * resistance),
                 peakC=ambient + fine["peakRiseK"], lossW=fine["lossW"], dropV=fine["dropV"],
                 riseRatio=ratios[-2], riseBounds=[min(ratios), max(ratios)], passed=max(ratios) <= 1)
+
+
+def nominal_load(path, expected_sha256):
+    """Transfer only the reviewed RMS test excitation from Connect's PWM fixture."""
+    raw = path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == expected_sha256, "different PWM report")
+    case = json.loads(raw)["nominal"]
+    require(case["status"] == "converged" and case["fixtureDecision"] == "PASS",
+            "unqualified nominal PWM fixture")
+    last = case["iterations"][-1]
+    current = last["waves"]["fine"]["rmsA"]
+    require(last["pwmDecision"] == last["barDecision"] == "PASS"
+            and all(type(a) in (float, int) and math.isfinite(a) and a > 0
+                    and math.isclose(a, current, rel_tol=1e-4)
+                    for a in (current, last["waves"]["coarse"]["rmsA"], case["reference"]["rmsA"])),
+            "unverified PWM current")
+    return dict(resultsSha256=expected_sha256, case="nominal", currentRmsA=current)
+
+
+def solve_loaded(result, load):
+    """Apply the same excitation and thermal boundary before and after editor replay."""
+    heat = solve(result["networks"]["V_LED"], result["sections"]["V_LED"], current_a=load["currentRmsA"],
+                 ambient_c=25, limit_c=30)
+    heat["model"]["excitation"] = load
+    heat["model"]["solver"] = digest(Path(__file__))
+    return heat
