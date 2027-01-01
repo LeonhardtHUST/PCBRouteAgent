@@ -83,12 +83,8 @@ def _signals(plan, geometry, net, ids):
     return signals
 
 
-def propose(plan, geometry, net, *, aperture_mm):
-    """Given a verified mil delta and matching baseline, propose only new GND lines.
-
-    The caller verifies source identity and protected copper. Both projections
-    describe geometry only. The proposed lines require independent authorization.
-    """
+def _windows(plan, geometry, net, *, aperture_mm):
+    """Group validated bridges by reference layer and blind via, preserving raster order."""
     ids = [r["id"] for r in geometry["copper_layers"]]
     rules = geometry["rules"]
     spec = validate_intent(geometry.get("electricalIntent"), geometry["nets"]).get(net, {})
@@ -107,12 +103,12 @@ def propose(plan, geometry, net, *, aperture_mm):
     signals = _signals(plan, geometry, net, ids)
     _, islands = _returns(geometry, ids, "GND", refs, signals)
     before = projection(plan, geometry, net, aperture_mm=aperture_mm)
-    lines = []
+    windows = defaultdict(list)
     for layer in refs:
         if any(r["layerId"] == layer and (r["locked"] or not r["use"]) for r in geometry.get("layers", [])):
             raise ValueError("locked or disabled reference layer")
         targets = {r["layer"] for r in before if r["referenceLayer"] == layer and r["uncoveredAreaMm2"]}
-        sites = [Point(v.site) for v in signals if layer not in v.layers and
+        sites = [v for v in signals if layer not in v.layers and
                  {v.layers[0], v.layers[-1]} <= targets and (1 in v.layers or 2 in v.layers)]
         if not sites:
             continue
@@ -122,10 +118,11 @@ def propose(plan, geometry, net, *, aperture_mm):
         obstacles = list(_obstacles(_slice(geometry, layer, ids), _slice(plan, layer, ids), ids, "GND", copper, hole))
         for x1, x2, ys, width in _gaps(geometry, layer):
             opening = box(x1, ys[-1]-width/2, x2, ys[0]+width/2)
-            local = [site for site in sites if opening.contains(site) and missing.covers(site)]
+            local = [v for v in sites if opening.contains(Point(v.site)) and missing.covers(Point(v.site))]
             if len(local) != 1:
                 continue
-            window = local[0].buffer(aperture_mm*1e6)
+            via = local[0]
+            window = Point(via.site).buffer(aperture_mm*1e6)
             for y in ys:
                 axis = LineString([(x1, y), (x2, y)])
                 if not axis.buffer(width/2, cap_style="flat").intersection(missing).area:
@@ -135,8 +132,20 @@ def propose(plan, geometry, net, *, aperture_mm):
                         or any(axis.distance(shape) < width/2 + distance for shape, distance in obstacles)
                         or not window.covers(axis)):
                     raise ValueError("unsafe reference patch clearance or extent")
-                lines.append(dict(net="GND", layer=layer, width=width/25400, x1=x1/25400, x2=x2/25400,
-                                  y1=-y/25400, y2=-y/25400))
+                side = "top" if 1 in via.layers else "bottom"
+                windows[layer, via.site, side].append(dict(net="GND", layer=layer, width=width/25400,
+                                                           x1=x1/25400, x2=x2/25400, y1=-y/25400, y2=-y/25400))
+    return before, windows
+
+
+def propose(plan, geometry, net, *, aperture_mm):
+    """Given a verified mil delta and matching baseline, propose only new GND lines.
+
+    The caller verifies source identity and protected copper. Both projections
+    describe geometry only. The proposed lines require independent authorization.
+    """
+    before, windows = _windows(plan, geometry, net, aperture_mm=aperture_mm)
+    lines = [line for group in windows.values() for line in group]
     patched = apply_lines(geometry, lines)
     after = projection(plan, patched, net, aperture_mm=aperture_mm)
     return dict(unit="mil", lines=lines, before=before, after=after, applied=False, simulation=False)

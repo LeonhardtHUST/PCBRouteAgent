@@ -6,8 +6,9 @@ import math
 from collections import Counter
 from pathlib import Path
 
-from route_agent.integrations.lceda import host, joint, planning, reference_patch
+from route_agent.integrations.lceda import host, joint, patch_search, planning, reference_patch
 
+from . import lceda_hdi_openems as wave
 from .lceda_coupon_sim import read, require
 
 
@@ -56,6 +57,66 @@ def _pinned(path, expected):
     return json.loads(data)
 
 
+def _replay(plan, geometry, candidates, sweeps):
+    """Rebuild each candidate and recompute its S parameters from pinned port records."""
+    summaries, pins = {}, {}
+    for name, path, expected in sweeps:
+        require(name in candidates and name not in summaries, "unknown or repeated extent")
+        path = Path(path)
+        entry = candidates[name]
+        summary = _pinned(path, expected)
+        require(summary["inputDigest"] == entry["inputDigest"], "wrong patch model")
+        root = path.parent
+        revised = reference_patch.apply_lines(geometry, entry["lines"])
+        model = wave.model(plan, revised)
+        require(read(root/"model.json") == json.loads(json.dumps(model)), "changed openEMS model")
+        require(wave.raw_hashes(root) == summary["rawSha256"], "changed openEMS records")
+        levels, diagnostics = wave.analyze(root, model, "laser" in summary, audit=True)
+        for key, result in dict(levels, diagnostics=diagnostics).items():
+            require(summary[key] == json.loads(json.dumps(result)), "openEMS replay mismatch")
+        require(wave.raw_hashes(root) == summary["rawSha256"], "records changed during replay")
+        summaries[name] = summary
+        pins[name] = expected
+    return summaries, pins
+
+
+def compare(plan, geometry, net, aperture_mm, sweeps, refinements=()):
+    require(net == "LED_X", "the openEMS fixture only models LED_X")
+    candidates = patch_search.extents(plan, geometry, net, aperture_mm=aperture_mm)
+    summaries, pins = _replay(plan, geometry, candidates, sweeps)
+    extra, extra_pins = _replay(plan, geometry, candidates, refinements)
+    ranking = patch_search.rank(candidates, summaries, max_delay_ps=candidates["none"]["maxDelayPs"],
+                                refinements=extra)
+    return dict(ranking, summarySha256=pins, refinementSha256=extra_pins)
+
+
+def rescore(plan, revised, repair, receipt, pins, out):
+    """Re-solve the reopened winner under its original electrical and thermal conditions."""
+    from . import lceda_hdi_feedback as feedback
+
+    path, sha, folder = pins
+    study = _pinned(Path(path), sha)
+    key = study["reopenedCandidate"]
+    model = study["model"]
+    require(repair["readbackSha256"] and repair["net"] == feedback.SIGNAL[0]
+            and repair["apertureMm"] == model["apertureMm"]
+            and repair["inputDigest"] == joint.input_digest(plan, revised)
+            and study["receipt"] == receipt and study["receiptSha256"] == repair["receiptSha256"]
+            and isinstance(key, str) and key == study["decision"]["winner"]
+            and study["decision"]["inputDigests"][key] == repair["originalInputDigest"],
+            "expected the independently reopened winner")
+    device = feedback.bias.load(Path(folder), voltage_v=study["device"]["voltageV"], ambient_c=25)
+    require(device == study["device"], "changed device")
+    use_robust = "robust" in model
+    require(model["programs"] == feedback.solver_programs(include_robust=use_robust), "changed solver")
+    result = feedback.solve(plan, revised, device, model, out, folder=Path(folder))
+    require(result["referenceCoverage"][repair["net"]] == repair["after"]
+            and model["programs"] == feedback.solver_programs(include_robust=use_robust), "changed coverage or solver")
+    evidence = dict(inputDigest=repair["inputDigest"], readbackSha256=repair["readbackSha256"],
+                    referenceReportSha256=sha, result=result, productAcceptance=None)
+    (out/"result.json").write_text(json.dumps(evidence, allow_nan=False))
+
+
 def study(args):
     run = args.run
     agent = run/"agent"
@@ -66,9 +127,24 @@ def study(args):
     planning.verify_plan(agent/"request.json", agent, geometry_sha256=hashlib.sha256(archive).hexdigest())
     plan = read(agent/"delta.json")["plan"]
     geometry = json.loads(archive)
-    patch = reference_patch.propose(plan, geometry, args.net, aperture_mm=args.aperture_mm)
-    require(patch["lines"], "no eligible bridge")
     require((args.readback is None) == (args.readback_sha256 is None), "missing readback or digest")
+    require(not args.rescore or args.readback, "rescoring requires independent readback")
+    require(not args.refinement or args.sweep, "refinement requires a common-grid comparison")
+    if args.sweep:
+        require(not args.readback, "reconcile a single extent separately")
+        ranking = compare(plan, geometry, args.net, args.aperture_mm, args.sweep, args.refinement)
+        ranking.update(receiptSha256=args.receipt_sha256, originalSavedDigest=receipt["savedDigest"])
+        args.out.mkdir(parents=True, exist_ok=False)
+        (args.out/"ranking.json").write_text(json.dumps(ranking, allow_nan=False, indent=2))
+        print(json.dumps({k: ranking[k] for k in ("status", "diagnosticRecommendation", "comparisonComplete")}))
+        return 0 if ranking["comparisonComplete"] else 2
+    if args.extent:
+        choices = patch_search.extents(plan, geometry, args.net, aperture_mm=args.aperture_mm)
+        require(args.extent in choices, "unknown repair extent")
+        patch = choices[args.extent]
+    else:
+        patch = reference_patch.propose(plan, geometry, args.net, aperture_mm=args.aperture_mm)
+    require(patch["lines"], "no eligible bridge")
     if args.readback:
         reconcile(read(run/"reopened.json"), _pinned(args.readback, args.readback_sha256), patch["lines"])
     revised = reference_patch.apply_lines(geometry, patch["lines"])
@@ -79,6 +155,8 @@ def study(args):
     args.out.mkdir(parents=True, exist_ok=False)
     (args.out/"geometry.json").write_text(json.dumps(revised, allow_nan=False))
     (args.out/"repair.json").write_text(json.dumps(report, allow_nan=False, indent=2))
+    if args.rescore:
+        rescore(plan, revised, report, receipt, args.rescore, args.out/"post")
     print(json.dumps({k: sum(s["uncoveredAxisMm"] for s in patch[k]) for k in ("before", "after")}))
 
 
@@ -91,4 +169,12 @@ if __name__ == "__main__":
     parser.add_argument("--receipt-sha256", required=True)
     parser.add_argument("--readback", type=Path)
     parser.add_argument("--readback-sha256")
-    study(parser.parse_args())
+    parser.add_argument("--rescore", nargs=3, metavar=("REPORT", "SHA256", "DEVICE_ARCHIVE"),
+                        help="solve the checked repair with the reopened winner's pinned device and model")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--extent", help="one whole-window subset, e.g. top or bottom")
+    modes.add_argument("--sweep", action="append", nargs=3, metavar=("EXTENT", "SUMMARY", "SHA256"),
+                       help="compare pinned openEMS runs without exporting copper")
+    parser.add_argument("--refinement", action="append", nargs=3, default=[], metavar=("EXTENT", "SUMMARY", "SHA256"),
+                        help="also check a local mesh derived from the same coarse and fine sweeps")
+    raise SystemExit(study(parser.parse_args()))
