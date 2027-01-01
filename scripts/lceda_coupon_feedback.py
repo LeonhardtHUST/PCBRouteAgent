@@ -1,5 +1,6 @@
-"""Run the frozen 20-layer coupon through the planner with two electrical solvers."""
+"""Replan a frozen 20-layer coupon with electrical and optional thermal feedback."""
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -8,6 +9,7 @@ from route_agent.integrations.lceda import joint, planning
 from route_agent.integrations.lceda.electrical import layout_score
 
 from . import lceda_coupon_sim as sim
+from . import lceda_coupon_thermal as thermal
 from .lceda_coupon_sim import digest, read, require
 
 
@@ -35,7 +37,24 @@ def circuit(plan, geometry, original):
     return nets
 
 
-def feedback(run, report, out):
+def nominal_load(path, expected_sha256):
+    """Transfer only the reviewed RMS test excitation from Connect's PWM fixture."""
+    raw = path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == expected_sha256, "different PWM report")
+    case = json.loads(raw)["nominal"]
+    require(case["status"] == "converged" and case["fixtureDecision"] == "PASS",
+            "unqualified nominal PWM fixture")
+    last = case["iterations"][-1]
+    current = last["waves"]["fine"]["rmsA"]
+    require(last["pwmDecision"] == last["barDecision"] == "PASS"
+            and all(type(a) in (float, int) and math.isfinite(a) and a > 0
+                    and math.isclose(a, current, rel_tol=1e-4)
+                    for a in (current, last["waves"]["coarse"]["rmsA"], case["reference"]["rmsA"])),
+            "unverified PWM current")
+    return dict(resultsSha256=expected_sha256, case="nominal", currentRmsA=current)
+
+
+def feedback(run, report, out, *, load=None):
     """Bind the reviewed stack and test ports. Never reuse archived costs as new results."""
     prior = read(report)
     evidence = prior["evidence"]
@@ -46,18 +65,37 @@ def feedback(run, report, out):
     params, loss, original, intent = sim.extract(run, prior["host"])
     expected = read(run / "agent/conversion/baseline/board.geometry.json")
 
+    results, inputs = {}, {}
+
     def evaluate(plans, geometry):
         require(geometry == expected and geometry["electricalIntent"]["nets"] == intent, "different workboard")
-        results = {}
-        for i, (key, plan) in enumerate(plans.items()):
+        for key, plan in plans.items():
+            binding = joint.input_digest(plan, geometry)
+            if key in results:
+                require(inputs[key] == binding, "changed coupon candidate")
+                continue
+            folder = out / str(len(results))
             network = circuit(plan, geometry, original)
-            result = sim.solve_networks(out / str(i), params, loss, network, intent)
+            result = sim.solve_networks(folder, params, loss, network, intent)
             require(result["crossCheck"]["passed"], "coupon solver disagreement")
-            (out / str(i) / "plan.json").write_text(json.dumps(plan, allow_nan=False))
-            (out / str(i) / "results.json").write_text(json.dumps(result, allow_nan=False))
+            if load is not None:
+                heat = thermal.solve(network["V_LED"], loss, current_a=load["currentRmsA"],
+                                     ambient_c=25, limit_c=30)
+                heat["model"]["excitation"] = load
+                heat["model"]["solver"] = digest(Path(thermal.__file__))
+                result["thermal"] = heat
+                targets = result["targets"]
+                values = result["values"].values()
+                delay = max(v["delayPs"] for v in values) / targets["delayPs"]
+                peak = max(v["peakOhm"] for v in values) / targets["targetOhm"]
+                evaluate.priority_net = "V_LED" if max(peak, heat["riseBounds"][1]) >= delay else "LED_X"
+            (folder / "plan.json").write_text(json.dumps(plan, allow_nan=False))
+            (folder / "results.json").write_text(json.dumps(result, allow_nan=False))
+            inputs[key] = binding
             results[key] = result
         return compare(plans, geometry, results)
 
+    evaluate.iterative = load is not None
     return evaluate
 
 
@@ -73,14 +111,21 @@ def compare(plans, geometry, results):
         model["pins"] = {k: v["pins"] for k, v in result["networks"].items()}
         model["evaluator"] = digest(Path(__file__))
         evidence = {k: result[k] for k in ("values", "targets", "crossCheck")}
+        if "thermal" in result:
+            heat = result["thermal"]
+            model["thermal"] = heat["model"]
+            evidence["thermal"] = heat
+            budget = heat["model"]["limitC"] - heat["model"]["ambientC"]
+            ratios[name]["thermal"] = [r["peakRiseK"] / budget for r in (*heat["meshes"], heat["analytic"])]
         rows[name] = dict(inputDigest=joint.input_digest(plans[name], geometry),
                           modelDigest=joint.input_digest(model, geometry), evidence=evidence)
-    for metric in ("si", "pdn"):
+    for metric, samples in next(iter(ratios.values())).items():
         # Compare like with like. Identical signal paths have exactly zero
         # relative delay cost under each model, even if absolute delays differ.
-        best = [min(r[metric][i] for r in ratios.values()) for i in range(2)]
+        best = [min(r[metric][i] for r in ratios.values()) for i in range(len(samples))]
         for name, row in rows.items():
-            row[metric] = sorted(value - low for value, low in zip(ratios[name][metric], best, strict=True))
+            regret = [value - low for value, low in zip(ratios[name][metric], best, strict=True)]
+            row[metric] = [min(regret), max(regret)]
     return rows
 
 
@@ -88,10 +133,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("run", "report", "out"):
         parser.add_argument("--" + arg, type=Path, required=True)
+    parser.add_argument("--pwm-results", type=Path)
+    parser.add_argument("--pwm-sha256", help="Independently reviewed Connect PWM report SHA-256")
     args = parser.parse_args()
+    if (args.pwm_results is None) != (args.pwm_sha256 is None):
+        parser.error("supply both --pwm-results and --pwm-sha256")
+    load = nominal_load(args.pwm_results, args.pwm_sha256) if args.pwm_results else None
     args.out.mkdir(parents=True, exist_ok=False)
     request = args.run / "agent/request.json"
-    evaluate = feedback(args.run, args.report, args.out / "models")
+    evaluate = feedback(args.run, args.report, args.out / "models", load=load)
     selected = planning.plan(request, args.out / "plan", evaluate=evaluate)
     replay = planning.verify_plan(request, args.out / "plan")
     require(replay["report"] == selected["report"], "candidate did not replay")

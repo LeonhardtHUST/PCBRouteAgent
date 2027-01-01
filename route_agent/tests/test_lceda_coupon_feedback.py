@@ -1,13 +1,32 @@
 """Check coupon topology and numerical feedback without launching a solver."""
 
+import json
 import unittest
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from scripts import lceda_coupon_feedback as coupon
 
 
 class CouponFeedbackTests(unittest.TestCase):
+    def test_only_reviewed_converged_nominal_excitation(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "results.json"
+        last = dict(waves=dict(fine=dict(rmsA=.8), coarse=dict(rmsA=.8)),
+                    pwmDecision="PASS", barDecision="PASS")
+        case = dict(status="converged", fixtureDecision="PASS", reference=dict(rmsA=.8), iterations=[last])
+        path.write_text(json.dumps(dict(nominal=case)))
+        sha = coupon.digest(path)
+        self.assertEqual(coupon.nominal_load(path, sha)["currentRmsA"], .8)
+        with self.assertRaisesRegex(ValueError, "different PWM"):
+            coupon.nominal_load(path, "0"*64)
+        for bad in (dict(status="not_converged"), dict(fixtureDecision="FAIL"), dict(reference=dict(rmsA=.7)),
+                    dict(iterations=[dict(last, barDecision="FAIL")])):
+            path.write_text(json.dumps(dict(nominal={**case, **bad})))
+            with self.assertRaises(ValueError):
+                coupon.nominal_load(path, coupon.digest(path))
+
     def test_ordered_ports_and_sections(self):
         pads = [dict(reference=f"R{i}", number="1", net=net, x=i*.254, y=0)
                 for i, net in enumerate(("LED_X", "LED_X", "V_LED", "V_LED", "V_LED"))]
@@ -44,3 +63,18 @@ class CouponFeedbackTests(unittest.TestCase):
         self.assertAlmostEqual(rows["first"]["pdn"][1], .14)
         self.assertEqual(rows["second"]["pdn"], [0, 0])
         self.assertFalse(rows["second"]["evidence"]["targets"]["met"])
+
+        for r, rise in zip(models.values(), (2, 6), strict=True):
+            r["thermal"] = dict(model=dict(ambientC=25, limitC=30), passed=rise <= 5,
+                                meshes=[dict(peakRiseK=rise), dict(peakRiseK=rise*.99)],
+                                analytic=dict(peakRiseK=rise*1.01))
+        plans = {"first": {}, "second": {}}
+        rows = coupon.compare(plans, {}, models)
+        self.assertEqual(rows["first"]["thermal"], [0, 0])
+        self.assertAlmostEqual(rows["second"]["thermal"][0], .792)
+        self.assertAlmostEqual(rows["second"]["thermal"][1], .808)
+        self.assertFalse(rows["second"]["evidence"]["thermal"]["passed"])
+        self.assertEqual(rows["first"]["modelDigest"], rows["second"]["modelDigest"])
+        models["second"]["thermal"]["model"]["limitC"] = 31
+        changed = coupon.compare(plans, {}, models)
+        self.assertNotEqual(changed["first"]["modelDigest"], changed["second"]["modelDigest"])
