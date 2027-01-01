@@ -187,6 +187,14 @@ def feedback(out, expected, model, device, *, signal=SIGNAL, rail=RAIL, folder=N
     return evaluate
 
 
+def solver_programs(*, include_robust):
+    modules = (thermal, sim, spice, bias, bias.cap, lceda_ladder, lceda_microstrip, via_loop, loop_model, joint)
+    if include_robust:
+        modules += (robust,)
+    paths = [Path(__file__), *(Path(m.__file__) for m in modules)]
+    return {p.name: digest(p) for p in paths}
+
+
 def study(args):
     """Use a trusted controller receipt and re-extract the frozen workboard before searching."""
     from route_agent.integrations.lceda import host
@@ -206,16 +214,13 @@ def study(args):
     geom = read(archived)
     voltage = geom["electricalIntent"]["nets"][RAIL[0]]["voltageV"]
     device = bias.load(args.folder, voltage_v=voltage, ambient_c=25)
-    modules = (thermal, sim, spice, bias, bias.cap, lceda_ladder, lceda_microstrip, via_loop, loop_model, joint)
-    if getattr(args, "robust", None) is not None:
-        modules += (robust,)
-    programs = [Path(__file__), *(Path(m.__file__) for m in modules)]
+    use_robust = getattr(args, "robust", None) is not None
     model = dict(via=dict(plating_mm=args.plating_mm, max_distance_mm=args.max_distance_mm),
                  source=SOURCE, load=thermal.nominal_load(args.pwm_results, args.pwm_sha256), limitC=30,
-                 impedanceTolerance=.05, apertureMm=1.4, programs={p.name: digest(p) for p in programs},
+                 impedanceTolerance=.05, apertureMm=1.4, programs=solver_programs(include_robust=use_robust),
                  exclusions=["Reference gaps inside transition windows use ideal trace parameters.",
                              "Shared ground resistance is reported only. Return heating and coupling are excluded."])
-    if getattr(args, "robust", None) is not None:
+    if use_robust:
         model["robust"] = robust.budget(args.robust)
     out.mkdir(parents=True, exist_ok=False)
     report = dict(model=model, device=device, receipt=receipt, receiptSha256=hashes[0],
@@ -241,7 +246,7 @@ def study(args):
         report["unresolvedSavedInputDigest"] = original
     else:
         require(match is not None and read(out/match/"result.json")["plan"] == stored, "saved route was not re-solved")
-    require([digest(p) for p in files] == hashes and model["programs"] == {p.name: digest(p) for p in programs}
+    require([digest(p) for p in files] == hashes and model["programs"] == solver_programs(include_robust=use_robust)
             and host.summarize(run, args.source, read(args.receipt)) == receipt, "changed HDI evidence")
     report.update(reopenedCandidate=match, decision=decision)
     if "robust" in model:
