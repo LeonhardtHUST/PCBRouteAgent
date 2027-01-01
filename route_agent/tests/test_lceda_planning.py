@@ -61,7 +61,7 @@ class PlanningTests(unittest.TestCase):
         geometry = baseline / "board.geometry.json"
         geometry_data = dict(pads=[dict(net="SDA", layer=1, x=x, y=-2.54) for x in (-6.35, 6.35)])
         if "netRoutes" in self.job:
-            geometry_data.update(netRoutes=self.job["netRoutes"], rules=dict(routing_layers=[1, 2]),
+            geometry_data.update(netRoutes=self.job["netRoutes"], rules=dict(routing_layers=[1, 2], template="test"),
                                  copper_layers=[dict(id=i) for i in (1, 15, 16, 17, 18, 2)])
         geometry.write_text(json.dumps(geometry_data))
         return dict(baseline=str(board), mapping=str(mapping), pcb=str(board), pro=str(rules), geometry=str(geometry))

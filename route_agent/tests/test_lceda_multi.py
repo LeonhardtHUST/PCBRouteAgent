@@ -12,6 +12,23 @@ from route_agent.integrations.lceda import multi
 
 
 class MultiProgressTests(unittest.TestCase):
+    def test_uniform_rules_bind_layer_and_new_copper_dimensions(self):
+        geometry = dict(copper_layers=[dict(id=1), dict(id=2)],
+                        rules=dict(routing_layers=[1, 2], track_width_mm=.1524,
+                                   via_diameter_mm=.6096, via_drill_mm=.3048))
+        line = dict(layer=1, width=6)
+        via = dict(layers=[1, 2], diameter=24, drill=12)
+        multi.check_uniform_rules(geometry, dict(lines=[line], vias=[via]))
+        for change in (dict(layer=15), dict(width=6.00004)):
+            with self.subTest(change=change), self.assertRaises(multi.RouteRejected):
+                multi.check_uniform_rules(geometry, dict(lines=[line | change], vias=[via]))
+        for change in (dict(layers=[1, 15]), dict(blindRule="unknown"), dict(diameter=25), dict(drill=11)):
+            with self.subTest(change=change), self.assertRaises(multi.RouteRejected):
+                multi.check_uniform_rules(geometry, dict(lines=[line], vias=[via | change]))
+        # 6.0001 mil maps to 152403 nm, serialized by World as 6.00012 mil.
+        geometry["rules"]["track_width_mm"] = 6.0001 * .0254
+        multi.check_uniform_rules(geometry, dict(lines=[dict(line, width=6.00012)], vias=[]))
+
     def test_bounded_additive_progress(self):
         before = {"A": (3, 2), "B": (2, 1), "GND": (1, 0)}
         multi._safe_progress(before, {"A": (2, 1), "B": (2, 1), "GND": (1, 0)}, "A")
@@ -328,9 +345,10 @@ class CumulativeRoutingTests(unittest.TestCase):
 class OrdinaryReadbackTests(unittest.TestCase):
     def test_final_candidate_review_uses_independent_saved_readback(self):
         """Ordinary routing owns the stage review and cannot return an unchecked candidate."""
-        for rejected, ranked in ((False, False), (True, False), (False, True)):
-            twice = rejected or ranked
-            with self.subTest(rejected=rejected), tempfile.TemporaryDirectory() as tmp:
+        for rejected, ranked, retry in ((False, False, False), (True, False, False),
+                                        (False, True, False), (False, False, True)):
+            twice = rejected or ranked or retry
+            with self.subTest(rejected=rejected, ranked=ranked, retry=retry), tempfile.TemporaryDirectory() as tmp:
                 stage = Path(tmp)
                 board = stage / "board.kicad_pcb"
                 project = stage / "board.kicad_pro"
@@ -392,11 +410,16 @@ class OrdinaryReadbackTests(unittest.TestCase):
                             multi._ordinary(board, project, {}, route, stage)
                     else:
                         geometry = {"electricalIntent": {"nets": {"A": {"mate": "B"}}}} if ranked else {}
-                        review.return_value = {"lines": [{"net": "A"}]}
+                        first, second = [dict(lines=[dict(net="A", layer=k, width=6, x1=0, y1=0, x2=3, y2=0)],
+                                              vias=[]) for k in (1, 2)]
+                        review.side_effect = [first, second]
                         paired = {"B": [{"net": "B"}]}
-                        candidate = multi._ordinary(board, project, geometry, route, stage, paired=paired)
+                        tried = {multi._route_signature(first)} if retry else set()
+                        candidate = multi._ordinary(board, project, geometry, route, stage, paired=paired, tried=tried)
+                        self.assertIn(multi._route_signature(second if twice else first), tried)
                         if ranked:
                             self.assertEqual(score.call_args.args[0]["lines"], paired["A"] + paired["B"])
+                        if twice:
                             self.assertEqual(candidate.name, "step-0-attempt-2.kicad_pcb")
                         self.assertEqual(candidate.read_bytes(), b"baseline+A")
                     if twice:
