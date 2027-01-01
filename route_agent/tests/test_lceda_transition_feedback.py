@@ -1,4 +1,5 @@
 """Check the native line save and return review as two distinct, ordered steps."""
+import math
 import unittest
 from copy import deepcopy
 from pathlib import Path
@@ -46,6 +47,25 @@ class NativeTransition(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "outside measurement window"):
             feedback._sites(None, b"", b"", config)
         read.assert_not_called()
+
+    def test_readback_uses_the_same_barrel_for_both_meshes(self):
+        anchors = [[-10.7, 20.3], [-9., 22.]]
+        point = dict(xMil=-10.7, yMil=20.3)
+        y = math.nextafter(20.3, math.inf)
+        barrel = dict(PrimitiveId="v", Net="GND", X=-10.7, Y=y)
+        actual = feedback._readback_anchors(anchors, point, "v", [barrel])
+        self.assertEqual(actual, [[-10.7, y], [-9., 22.]])
+        self.assertEqual(anchors[0], [-10.7, 20.3])
+        # A duplicate rounded coordinate used to produce a degenerate cell.
+        grid, _ = feedback.peec.axis(20., 23., 1., [v[1] for v in actual] + [y])
+        self.assertIn(y, grid)
+        for vias in ([], [barrel, barrel], [dict(barrel, Net="VDD")], [dict(barrel, Y=math.nan)],
+                     [dict(barrel, Y=math.nextafter(y, math.inf))], [dict(barrel, PrimitiveId="other")]):
+            with self.subTest(vias=vias), self.assertRaises(ValueError):
+                feedback._readback_anchors(anchors, point, "v", vias)
+        for wrong in (anchors[1:], anchors * 2):
+            with self.assertRaises(ValueError):
+                feedback._readback_anchors(wrong, point, "v", [barrel])
 
     def test_matched_scoring_compares_each_frequency_on_both_fine_grids(self):
         common = dict(pair=["P", "N"], paths=[1, 2], referenceAnchorsMil=[(2, 3), (3, 2)], referenceContactsMil=[],
