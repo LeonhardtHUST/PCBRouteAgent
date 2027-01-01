@@ -131,12 +131,14 @@ def _check_result(before: BoardState, after: BoardState, net: str | tuple[str, .
 
 def run_workboard(board: Path, project: Path, net: str | tuple[str, ...], out: Path, *,
                   prepared: dict | None = None, via_layer: int | None = None,
-                  blind_rule: str | None = None, via_chain: ViaChain | None = None) -> dict:
+                  blind_rule: str | None = None, via_chain: ViaChain | None = None, evaluate=None) -> dict:
     """Create a new private run. Only publish offline.json after reopening the saved board."""
     nets = (validate_net(net),) if isinstance(net, str) else tuple(validate_net(name) for name in net)
     if not 1 <= len(nets) <= 32 or len(nets) != len(set(nets)):
         raise ValueError("invalid work set")
     multi = len(nets) > 1
+    if evaluate is not None and not multi:
+        raise ValueError("joint feedback requires multiple nets")
     if multi and (prepared is None or any(value is not None for value in (via_layer, blind_rule, via_chain))):
         raise ValueError("multinet requires a frozen per-net routing request")
     check_options(via_chain, via_layer, blind_rule)
@@ -191,7 +193,7 @@ def run_workboard(board: Path, project: Path, net: str | tuple[str, ...], out: P
         from .world_api import extract_delta
 
         with (out / "bench.log").open("x") as log, redirect_stdout(log):
-            candidate = route_multi(prepared, pcb, pro, routes)
+            candidate = route_multi(prepared, pcb, pro, routes, evaluate=evaluate)
             delta = extract_delta(prepared["baseline"], candidate, prepared["mapping"], list(nets))
             if delta["report"].get("netRoutes") != routes:
                 raise ValueError("frozen multinet intent mismatch")

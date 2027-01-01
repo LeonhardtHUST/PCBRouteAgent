@@ -1,0 +1,214 @@
+"""Joint comparisons use one reviewed addition per board and preserve uncertainty."""
+import io
+import json
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from route_agent.integrations.lceda import multi
+from route_agent.integrations.lceda.joint import choose, input_digest
+
+
+class JointTests(unittest.TestCase):
+    def setUp(self):
+        ref = dict(referenceNet="GND", referenceLayers=[2])
+        clock = dict(**ref, role="clock", delayPsPerMm=6, maxDelayPs=30, impedanceOhm=50)
+        power = dict(**ref, role="power", voltageV=1, rippleV=.04, stepA=2,
+                     bandHz=[1e4, 3e7], resistivityOhmM=1.75e-8)
+        self.specs = {"C": clock, "V": power}
+        self.geom = dict(nets=["C", "V", "GND"], netRoutes=[dict(net="C"), dict(net="V")],
+                         electricalIntent=dict(nets=self.specs), copper_layers=[dict(id=i) for i in (1, 2)],
+                         stackup=[dict(type="copper", id=i, thickness_mm=.035) for i in (1, 2)],
+                         zones=[dict(net="GND", layer=2, points_nm=[
+                             [0, 0], [4000000, 0], [4000000, -3000000], [0, -3000000]])])
+        self.plan = dict(unit="mil", lines=[dict(net=n, layer=1, width=10, x1=10, x2=110, y1=y, y2=y)
+                                            for n, y in (("C", 20), ("V", 80))], vias=[])
+
+    def variant(self, length, width):
+        plan = deepcopy(self.plan)
+        plan["lines"][0]["x2"] = 10 + length
+        plan["lines"][1]["width"] = width
+        return plan
+
+    def test_one_compromise_for_the_whole_board(self):
+        plans = dict(clock=self.variant(50, 5), rail=self.variant(150, 20), middle=self.plan,
+                     dominated=self.variant(120, 8))
+        result = choose(plans, self.geom)
+        self.assertEqual(result["winner"], "middle")
+        self.assertEqual(result["frontier"], ["clock", "middle", "rail"])
+        self.assertAlmostEqual(result["costs"]["middle"]["delayRatio"], 15.24 / 30)
+        self.assertAlmostEqual(result["costs"]["middle"]["traceResistanceRatio"], .005 / .02)
+        self.assertAlmostEqual(result["costs"]["rail"]["uncoveredMm"], 150 * .0254)
+        self.assertEqual(result["mode"], "estimate")
+        self.assertFalse(result["simulation"])
+        self.assertIsNone(result["productAcceptance"])
+        self.assertEqual(result["inputDigests"]["middle"], input_digest(self.plan, self.geom))
+        self.assertEqual(choose(dict(reversed(plans.items())), self.geom), result)
+
+    def test_worst_leg_and_skew_use_complete_differential_pair(self):
+        pair = dict(self.specs["C"], role="differential", maxSkewPs=10)
+        self.specs.update(C=dict(pair, mate="N"), N=dict(pair, mate="C"))
+        self.geom["nets"].append("N")
+        self.geom["netRoutes"].append(dict(net="N"))
+        with self.assertRaisesRegex(ValueError, "complete"):
+            choose({"partial": self.plan}, self.geom)
+        self.plan["lines"].append(dict(self.plan["lines"][0], net="N", x2=135, y1=40, y2=40))
+        costs = choose({"pair": self.plan}, self.geom)["costs"]["pair"]
+        self.assertAlmostEqual(costs["delayRatio"], 125 * .0254 * 6 / 30)
+        self.assertAlmostEqual(costs["skewRatio"], 25 * .0254 * 6 / 10)
+
+    def test_reject_incomplete_or_invalid_copper_before_evaluation(self):
+        evaluate = Mock()
+        for edit in (dict(width=0), dict(width=float("nan")), dict(layer=True), dict(layer=3),
+                     dict(net="GND"), dict(x2=10), dict(x1=float("inf"))):
+            plan = deepcopy(self.plan)
+            plan["lines"][1].update(edit)
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                choose({"a": self.plan, "b": plan}, self.geom, evaluate=evaluate)
+        for edit in (dict(stackup=[]), dict(stackup=self.geom["stackup"][::-1]), dict(zones=[]),
+                     dict(electricalIntent={"nets": {"V": self.specs["V"]}}),
+                     dict(netRoutes=self.geom["netRoutes"] + [dict(net="GND")])):
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                choose({"a": self.plan}, self.geom | edit, evaluate=evaluate)
+        self.geom["stackup"][0]["thickness_mm"] = -1
+        with self.assertRaises(ValueError):
+            choose({"a": self.plan}, self.geom, evaluate=evaluate)
+        evaluate.assert_not_called()
+
+    def test_full_digest_covers_non_electrical_targets_and_vias(self):
+        self.geom["nets"].append("AUX")
+        self.geom["netRoutes"].append(dict(net="AUX"))
+        self.plan["lines"].append(dict(self.plan["lines"][0], net="AUX", y1=50, y2=50))
+        via = dict(net="AUX", layers=[1, 2], x=110, y=50, drill=10, diameter=20)
+        self.plan["vias"].append(via)
+        plans = dict(a=self.plan)
+        rows = self.feedback(plans, self.geom)
+        self.assertEqual(choose(plans, self.geom)["costs"]["a"]["vias"], 1)
+        via["x"] += 1
+        with self.assertRaisesRegex(ValueError, "unbound"):
+            choose(plans, self.geom, evaluate=lambda *_: rows)
+        via["layers"] = [1, 3]
+        with self.assertRaisesRegex(ValueError, "invalid added via"):
+            choose(plans, self.geom)
+
+    def feedback(self, plans, geom):
+        return {k: dict(inputDigest=input_digest(plan, geom), modelDigest="a" * 64,
+                        si=[.7, .8] if k == "a" else [.4, .5], pdn=[.6, .8] if k == "a" else [.3, .4],
+                        evidence=dict(refinements=1)) for k, plan in plans.items()}
+
+    def test_batch_feedback_can_reverse_estimate_and_preserves_evidence(self):
+        plans = dict(a=self.plan, b=self.variant(120, 8))
+        self.assertEqual(choose(plans, self.geom)["winner"], "a")
+        evaluate = Mock(side_effect=self.feedback)
+        result = choose(plans, self.geom, evaluate=evaluate)
+        evaluate.assert_called_once_with(plans, self.geom)
+        self.assertIsNot(evaluate.call_args.args[0]["a"], self.plan)
+        self.assertIsNot(evaluate.call_args.args[1]["zones"], self.geom["zones"])
+        self.assertEqual(result["mode"], "feedback")
+        self.assertEqual(result["winner"], "b")
+        self.assertEqual(result["frontier"], ["b"])
+        self.assertEqual(result["evidence"], self.feedback(plans, self.geom))
+        self.assertIsNone(result["hostAcceptance"])
+        self.assertIsNone(result["productAcceptance"])
+        json.dumps(result, allow_nan=False)
+
+    def test_no_tiebreaker_or_proxy_fallback_for_unresolved_feedback(self):
+        plans = dict(a=self.plan, b=self.variant(120, 8))
+        for si in (None, [.4, .75], [.8, .9], [.9, 1.]):
+            rows = self.feedback(plans, self.geom)
+            rows["b"]["si"] = si
+            with self.subTest(si=si):
+                result = choose(plans, self.geom, evaluate=lambda *_: rows)
+                self.assertIsNone(result["winner"])
+                self.assertEqual(result["frontier"], ["a", "b"])
+                self.assertEqual(result["evidence"]["b"]["si"], si)
+
+    def test_callback_failure_is_never_retried_or_replaced_by_estimates(self):
+        with self.assertRaisesRegex(ValueError, "callback"):
+            choose({"a": self.plan}, self.geom, evaluate={"command": "ignored"})
+        evaluate = Mock(side_effect=TimeoutError("unknown job state"))
+        with self.assertRaises(TimeoutError):
+            choose({"a": self.plan}, self.geom, evaluate=evaluate)
+        evaluate.assert_called_once()
+
+    def test_bad_or_stale_feedback_is_fatal(self):
+        plans = dict(a=self.plan, b=self.variant(120, 8))
+        original = self.feedback(plans, self.geom)
+        stale = input_digest(plans["b"], dict(self.geom, lines=[dict(net="GND")]))
+        for change in (dict(modelDigest="b" * 64), dict(modelDigest=""), dict(inputDigest=stale),
+                       dict(inputDigest=original["a"]["inputDigest"]), dict(si=[-1, 1]), dict(pdn=[.3]),
+                       dict(pdn=[False, .2]), dict(si=[.8, .7]), dict(pdn=[.5, float("inf")]),
+                       dict(evidence=dict(temperature=float("nan")))):
+            rows = deepcopy(original)
+            rows["b"].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                choose(plans, self.geom, evaluate=lambda *_: rows)
+        for field in ("inputDigest", "modelDigest", "pdn", "si"):
+            rows = deepcopy(original)
+            rows["a"].pop(field)
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                choose(plans, self.geom, evaluate=lambda *_: rows)
+        for rows in ({"a": original["a"]}, dict(original, extra=original["a"])):
+            with self.assertRaises(ValueError):
+                choose(plans, self.geom, evaluate=lambda *_: rows)
+
+    def test_publish_only_a_bound_completion_and_propagate_integrity_failures(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        board = root / "base.kicad_pcb"
+        board.write_bytes(b"base")
+        geometry = root / "geometry.json"
+        geometry.write_text(json.dumps(self.geom))
+        prepared = dict(geometry=geometry, baseline="base", mapping="mapping")
+        candidates = dict(a=self.plan, b=self.variant(120, 8))
+
+        def extract(baseline, path, mapping, nets):
+            self.assertEqual(nets, ["C", "V"])
+            return dict(plan=candidates[path.name])
+
+        api = SimpleNamespace(extract_delta=extract)
+        self.enterContext(patch.dict(sys.modules, {"route_agent.integrations.lceda.world_api": api}))
+
+        def search(directory, *args):
+            for key in candidates:
+                path = directory / key
+                path.write_bytes(key.encode())
+                yield path
+            raise error("later candidate failed")
+
+        def evaluate(plans, geometry):
+            self.assertEqual(list(plans.values()), list(candidates.values()))
+            if drift:
+                candidates["b"] = self.variant(125, 8)
+            return {key: dict(inputDigest=input_digest(plan, geometry), modelDigest="f"*64,
+                              si=[1, 1], pdn=[2-i, 2-i] if resolved else None)
+                    for i, (key, plan) in enumerate(plans.items())}
+
+        callback = Mock(side_effect=evaluate)
+        self.enterContext(patch.object(multi, "_search", search))
+        self.enterContext(redirect_stdout(io.StringIO()))
+        final = root / "routed.kicad_pcb"
+
+        def run():
+            return multi.route_multi(prepared, board, root / "rules", self.geom["netRoutes"], evaluate=callback)
+
+        error, resolved, drift = multi.RouteRejected, False, False
+        with self.assertRaisesRegex(multi.RouteRejected, "later candidate"):
+            run()
+        callback.assert_not_called()
+        self.assertFalse(final.exists())
+        error = multi.SearchExhausted
+        with self.assertRaisesRegex(multi.RouteRejected, "inconclusive"):
+            run()
+        self.assertFalse(final.exists())
+        resolved, drift = True, True
+        with self.assertRaisesRegex(multi.RouteRejected, "selected copper changed"):
+            run()
+        self.assertFalse(final.exists())
+        drift = False
+        self.assertEqual(run().read_bytes(), b"b")
+        self.assertEqual(board.read_bytes(), b"base")

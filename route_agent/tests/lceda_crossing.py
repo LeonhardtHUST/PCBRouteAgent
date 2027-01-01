@@ -17,22 +17,26 @@ def crossing(root):
     request = json.loads((source / "request.json").read_bytes())
     records = [[json.loads(s) for s in row[:-1].split("||")]
                for row in (source / "board.epcb2").read_text().splitlines()]
-    snapshot["nets"].append("SCL")
-    records.append([dict(type="NET", id=json.dumps(["NET", "SCL"])), {}])
+    nets = ["SDA", "AUX", "SCL"]
+    for net in nets[1:]:
+        snapshot["nets"].append(net)
+        records.append([dict(type="NET", id=json.dumps(["NET", net])), {}])
     # SDA runs nearly edge to edge on top. Keep the fixture's GND line and via.
     components = {h["id"]: b for h, b in records if h["type"] == "COMPONENT"}
     for pad, x in zip(snapshot["pads"], (-468, 468), strict=True):
         components[pad["PrimitiveId"].removesuffix("p1")]["x"] = pad["X"] = x
-    for i, y in enumerate((68, 132), 3):
+    # AUX is routed between the crossing nets but lies well outside their corridor.
+    pads = [("AUX", -380, -350), ("AUX", -200, -350), ("SCL", 0, 68), ("SCL", 0, 132)]
+    for i, (net, x, y) in enumerate(pads, 3):
         cid = f"c{i}"
         records.extend([
-            (dict(type="COMPONENT", id=cid), dict(components["c1"], x=0, y=y)),
-            (dict(type="PAD_NET", id=json.dumps(["PAD_NET", cid, "1", "p1"])), dict(padNet="SCL")),
+            (dict(type="COMPONENT", id=cid), dict(components["c1"], x=x, y=y)),
+            (dict(type="PAD_NET", id=json.dumps(["PAD_NET", cid, "1", "p1"])), dict(padNet=net)),
             (dict(type="ATTR", id=cid+"a"), dict(parentId=cid, key="Footprint", value="fp")),
             (dict(type="ATTR", id=cid+"b"), dict(parentId=cid, key="Designator", value=f"U{i}")),
         ])
         snapshot["components"].append(dict(snapshot["components"][0], PrimitiveId=cid, Designator=f"U{i}"))
-        snapshot["pads"].append(dict(snapshot["pads"][0], PrimitiveId=cid+"p1", X=0, Y=y, Net="SCL"))
+        snapshot["pads"].append(dict(snapshot["pads"][0], PrimitiveId=cid+"p1", X=x, Y=y, Net=net))
     records.append((dict(type="LINE", id="l2"), dict(layerId=2, netName="GND", startX=-110, startY=132,
                                                     endX=110, endY=132, width=24)))
     snapshot["lines"].append(dict(PrimitiveId="l2", Layer=2, Net="GND", StartX=-110, StartY=132,
@@ -41,7 +45,7 @@ def crossing(root):
                   for i, (h, b) in enumerate(records, 1)).encode()
     (root / "board.epcb2").write_bytes(raw)
     snapshot["sourceDigest"] = hashlib.sha256(raw).hexdigest()
-    request.update(nets=["SDA", "SCL"], netRoutes=[dict(net=n) for n in ("SDA", "SCL")],
+    request.update(nets=nets, netRoutes=[dict(net=n) for n in nets],
                    sourceDigest=snapshot["sourceDigest"])
     (root / "snapshot.json").write_text(json.dumps(snapshot))
     path = root / "request.json"
@@ -50,17 +54,22 @@ def crossing(root):
 
 
 class NativeCrossing(unittest.TestCase):
-    def test_blocked_second_net(self):
+    def test_blocked_scl_retries_sda_before_unrelated_aux(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         request = crossing(root)
         with patch.object(multi, "_MAX_BACKTRACKS", 0), self.assertRaisesRegex(multi.SearchExhausted, "SCL"):
             planning.plan(request, root / "greedy")
         self.assertFalse((root / "greedy/delta.json").exists())
-        result = planning.plan(request, root / "retry")
+        with patch.object(multi, "_ordinary", wraps=multi._ordinary) as ordinary:
+            result = planning.plan(request, root / "retry")
+        nets = ["SDA", "AUX", "SCL"]
+        self.assertEqual([call.args[3]["net"] for call in ordinary.call_args_list], nets * 2)
         replay = planning.verify_plan(request, root / "retry")
         self.assertEqual(replay["report"], result["report"])
+        self.assertEqual(replay["report"]["netRoutes"], [dict(net=n) for n in nets])
         self.assertEqual(replay["report"]["protected"], dict(lines=2, vias=1))
-        self.assertEqual(replay["report"]["airwires"], [2, 0])
+        self.assertEqual(replay["report"]["airwires"], [3, 0])
+        self.assertEqual(replay["report"]["perNet"]["AUX"], dict(airwires=[1, 0], padGroups=[2, 1]))
         self.assertEqual([(v["net"], v["layers"]) for v in result["plan"]["vias"]], [("SDA", [1, 2])] * 2)
         self.assertEqual({(r["net"], r["layer"]) for r in result["plan"]["lines"]},
-                         {("SDA", 1), ("SDA", 2), ("SCL", 1)})
+                         {("SDA", 1), ("SDA", 2), ("AUX", 1), ("SCL", 1)})

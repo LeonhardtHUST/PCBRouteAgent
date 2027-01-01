@@ -14,12 +14,13 @@ from tempfile import TemporaryDirectory
 
 from .chain import check_chain, check_pad_order
 from .constraints import hard_reference, impedance_error
-from .electrical import layout_score
+from .electrical import FAST, layout_score
 
 # Limit attempts as well as successful commits for a finite, reproducible run.
 _MAX_EDGES = 128
 _MAX_ATTEMPTS = 256
-_MAX_BACKTRACKS = 4
+_MAX_BACKTRACKS = 16
+_MAX_COMPLETIONS = 4
 # Alternate anchors are drawn from the two native copper connectivity
 # clusters of a ratline, never from guesses about the deleted route.
 _MAX_CLUSTER_EDGES = 4
@@ -39,6 +40,44 @@ class RouteRejected(ValueError):
 
 class SearchExhausted(RouteRejected):
     """No candidate survived. A different earlier route may free space."""
+
+    def __init__(self, message, corridors=()):
+        super().__init__(message)
+        self.corridors = corridors
+
+
+def _corridors(proposals, geometry):
+    """Straight ratlines in LCEDA mil, with the preferred path's copper layers."""
+    from shapely import LineString, Point
+
+    ids = _layer_ids(geometry)
+    result = {}
+    for a, b, path, _ in proposals:
+        start, end = sorted((p["x"] / .0254, -p["y"] / .0254) for p in (a, b))
+        if (start, end) not in result:
+            axis = LineString([start, end]) if start != end else Point(start)
+            layers = {ids[i - 1] for i in path}
+            result[start, end] = axis, layers
+    return tuple(result.values())
+
+
+def _pressure(plan, corridors, geometry):
+    """Count distinct blocked corridors, never treating proximity as a DRC verdict."""
+    if not corridors:
+        return 0
+    from shapely import LineString, Point
+
+    ids = _layer_ids(geometry)
+    rules = geometry["rules"]
+    margin = (rules["safe_clearance_mm"] + rules["track_width_mm"] / 2) / .0254
+    copper = [(LineString([(r["x1"], r["y1"]), (r["x2"], r["y2"])]), {r["layer"]}, r["width"]/2)
+              for r in plan["lines"]]
+    for v in plan["vias"]:
+        i, j = sorted(ids.index(layer) for layer in v["layers"])
+        copper.append((Point(v["x"], v["y"]), set(ids[i:j+1]), v["diameter"]/2))
+    return sum(any(span & layers and axis.distance(shape) <= radius + margin
+                   for shape, span, radius in copper) for axis, layers in corridors)
+
 
 
 def _route_signature(plan):
@@ -524,6 +563,51 @@ def _fallback_choices(board, project, geometry, code, names, connectivity, edges
     yield from choices
 
 
+def _direct_links(engine, geometry, code, edges, proposals):
+    """Look for a nearby same-layer bridge before committing a layer change."""
+    if not proposals or len(proposals[0][2]) != 2:
+        return
+    a, b = proposals[0][:2]
+    reach = math.hypot(a["x"]-b["x"], a["y"]-b["y"]) + geometry["rules"]["via_diameter_mm"]
+    alternatives = _cluster_proposals(engine, geometry, code, edges, manual=None, already_used=True)
+    for start, finish, path, landings in islice(alternatives, _MAX_CLUSTER_PAIRS * 2):
+        if len(path) != 1:
+            break
+        dx, dy = abs(start["x"]-finish["x"]), abs(start["y"]-finish["y"])
+        if math.hypot(dx, dy) > reach:
+            break
+        if min(dx, dy, abs(dx-dy)) < 1e-6:
+            yield start, finish, path, landings, finish
+            return
+
+
+def _step_choices(current, project, geometry, target, manual, used_manual, remaining):
+    """Keep only the untried proposals and immutable input of one partial step."""
+    from pcb_world.engine.kicad_engine import KiCadEngine
+
+    with closing(KiCadEngine.for_board_file(str(current), str(project))) as engine:
+        names = engine.get_net_names()
+        code, = [code for code, name in names.items() if name == target]
+        connectivity, edges = _connectivity(engine)
+        if connectivity[target] == (1, 0):
+            # Every completed candidate is reviewed immediately after
+            # its independent save/reopen. A later open reporting an
+            # unexpectedly complete net cannot inherit that proof.
+            raise RouteRejected("target connectivity changed across workboard reopen")
+        # Generate the deterministic alternatives from the frozen current step.
+        proposals = list(islice(_proposals(engine, geometry, code, edges,
+                                           manual=manual, already_used=used_manual),
+                                 remaining + 1))
+        choices = [] if manual is not None and not used_manual else list(
+            _direct_links(engine, geometry, code, edges, proposals))
+    choices.extend((a, b, path, landings, None) for a, b, path, landings in proposals)
+    choices.extend((a, b, path, landings, b) for a, b, path, landings in proposals)
+    fallback = _fallback_choices(current, project, geometry, code, names, connectivity,
+                                 edges, proposals, manual=manual, already_used=used_manual,
+                                 budget=remaining - len(choices))
+    return names, code, proposals, chain(choices, fallback)
+
+
 def _ordinary(board, project, geometry, route, stage, *, paired=None, tried=None):
     """Complete a multi-pad or previously routed net by bounded walkaround steps."""
     from pcb_world.engine.kicad_engine import KiCadEngine
@@ -543,7 +627,7 @@ def _ordinary(board, project, geometry, route, stage, *, paired=None, tried=None
             paired[target] = best[2]["lines"]
             if hard_reference(spec):
                 paired[target, "vias"] = best[2]["vias"]
-        return best[1]
+        return best[1], best[2]
 
     baseline = read_board(board, project, geometry, [target], baseline=False)
     if baseline["padGroups"] < 2 or not baseline["airwires"]:
@@ -551,33 +635,23 @@ def _ordinary(board, project, geometry, route, stage, *, paired=None, tried=None
     current = board
     used_manual = False
     attempts = 0
+    partials, resume = [], None
     for step in range(_MAX_EDGES):
-        with closing(KiCadEngine.for_board_file(str(current), str(project))) as engine:
-            names = engine.get_net_names()
-            code, = [code for code, name in names.items() if name == target]
-            connectivity, edges = _connectivity(engine)
-            if connectivity[target] == (1, 0):
-                # Every completed candidate is reviewed immediately after
-                # its independent save/reopen. A later open reporting an
-                # unexpectedly complete net cannot inherit that proof.
-                raise RouteRejected("target connectivity changed across workboard reopen")
-            # Generate the deterministic alternatives from the frozen current step.
-            proposals = list(islice(_proposals(engine, geometry, code, edges,
-                                               manual=manual, already_used=used_manual),
-                                     _MAX_ATTEMPTS - attempts + 1))
-        choices = [(a, b, path, landings, None) for a, b, path, landings in proposals]
-        choices.extend((a, b, path, landings, b) for a, b, path, landings in proposals)
-        fallback = _fallback_choices(current, project, geometry, code, names, connectivity,
-                                     edges, proposals, manual=manual, already_used=used_manual,
-                                     budget=_MAX_ATTEMPTS - attempts - len(choices))
+        if resume:
+            current, used_manual, names, code, proposals, alternatives = resume
+            resume = None
+        else:
+            names, code, proposals, choices = _step_choices(
+                current, project, geometry, target, manual, used_manual, _MAX_ATTEMPTS - attempts)
+            alternatives = _width_choices(choices, geometry, spec)
         best = None
         stop = _MAX_ATTEMPTS
-        for a, b, path, landings, destination, widths in _width_choices(chain(choices, fallback), geometry, spec):
+        for a, b, path, landings, destination, widths in alternatives:
             if best and attempts >= stop:
                 return accept(best)
             attempts += 1
             if attempts > _MAX_ATTEMPTS:
-                raise SearchExhausted(f"attempt limit exceeded for {target}")
+                raise SearchExhausted(f"attempt limit exceeded for {target}", _corridors(proposals, geometry))
             # Each alternative reopens the last accepted private board. Failed
             # fanouts cannot leave a partly committed via or stub in later trials.
             candidate = stage / f"step-{step}-attempt-{attempts}.kicad_pcb"
@@ -611,15 +685,18 @@ def _ordinary(board, project, geometry, route, stage, *, paired=None, tried=None
             # actual saved board before protecting it for the next iteration.
             # The final review compares the complete DRC multiset; partial
             # workboards can necessarily move the target's unconnected marker.
+            observed = read_board(candidate, project, geometry, [target], baseline=False)
+            # Reopening must reproduce the committed native inventory
+            # exactly, and must not alter non-target connectivity.
+            if (observed["engine"] != baseline["engine"] or observed["otherNets"] != baseline["otherNets"]
+                    or (observed["padGroups"], observed["airwires"]) != after[target]
+                    or not _additive_delta(committed, observed["copper"], target, geometry)["report"]["empty"]):
+                raise RouteRejected("candidate changed on reopen")
+            # A new disallowed angle is a bad proposal. Unlike identity
+            # drift this is a reason to try another path on the same board.
+            if observed["angles"] != baseline["angles"]:
+                continue
             try:
-                observed = read_board(candidate, project, geometry, [target], baseline=False)
-                # Reopening must reproduce the committed native inventory
-                # exactly, and must not alter non-target connectivity.
-                if (observed["engine"] != baseline["engine"] or observed["otherNets"] != baseline["otherNets"]
-                        or (observed["padGroups"], observed["airwires"]) != after[target]
-                        or not _additive_delta(committed, observed["copper"], target, geometry)["report"]["empty"]
-                        or observed["angles"] != baseline["angles"]):
-                    raise RouteRejected("candidate changed on reopen")
                 if observed["padGroups"] == 1 and observed["airwires"] == 0:
                     plan = _review_stage(baseline, observed, geometry, route)
                     if tried and _route_signature(plan) in tried:
@@ -645,14 +722,20 @@ def _ordinary(board, project, geometry, route, stage, *, paired=None, tried=None
                 continue
             if best:
                 continue
+            # On a first completion search, try a different earlier edge
+            # before disturbing another net. Reuse the same attempt budget.
+            if not tried:
+                partials.append((current, used_manual, names, code, proposals, alternatives))
             used_manual = manual_now
             current = candidate
             break
         else:
             if best:
                 return accept(best)
-            raise SearchExhausted(f"no additive route for {target}")
-    raise SearchExhausted(f"step limit exceeded for {target}")
+            if not partials:
+                raise SearchExhausted(f"no additive route for {target}", _corridors(proposals, geometry))
+            resume = partials.pop()
+    raise SearchExhausted(f"step limit exceeded for {target}", _corridors(proposals, geometry))
 
 
 def _review_stage(before, after, geometry, route):
@@ -667,10 +750,118 @@ def _review_stage(before, after, geometry, route):
     return delta["plan"]
 
 
-def route_multi(prepared: dict, board: Path, project: Path, routes: list[dict]) -> Path:
-    """Build a fresh cumulative workboard. Publish only when every net completes."""
+def _route_stage(current, project, geometry, route, stage, paired, tried):
     from .world_api import read_board, route_one, routing_geometry
 
+    target = route["net"]
+    view = routing_geometry(geometry, target)
+    spec = geometry.get("electricalIntent", {}).get("nets", {}).get(target, {})
+    if route.get("viaChain") is None:
+        return _ordinary(current, project, view, route, stage,
+                         paired=paired if "mate" in spec else None, tried=tried)
+
+    before = read_board(current, project, view, [target], baseline=False)
+    candidate = Path(route_one(current, project, geometry, target,
+                               via_chain=route["viaChain"], out=stage / "chain.kicad_pcb"))
+    after = read_board(candidate, project, view, [target], baseline=False)
+    plan = _review_stage(before, after, view, route)
+    if hard_reference(spec):
+        layout_score(plan, view)
+    if "mate" in spec:
+        paired[target] = plan["lines"]
+        if hard_reference(spec):
+            paired[target, "vias"] = plan["vias"]
+    return candidate, plan
+
+
+def _search(directory, board, project, geometry, routes, joint):
+    """Replay a suffix from an immutable prefix, never deleting board copper."""
+    specs = geometry.get("electricalIntent", {}).get("nets", {})
+    # Each path identifies a unique reviewed prefix. Alternatives relative to
+    # one prefix are still eligible when a different prefix reaches this net.
+    tried, pending, exhausted = {}, {}, set()
+    prefix = []
+    for retry in range(_MAX_BACKTRACKS + 1):
+        current, paired = (prefix[-1][0], prefix[-1][2].copy()) if prefix else (board, {})
+        start_index = len(prefix)
+        try:
+            for i in range(start_index, len(routes)):
+                stage = directory / f"{i}-{retry}"
+                stage.mkdir(mode=0o700)
+                seen = tried.setdefault(current, set()) if joint or i+1 < len(routes) else None
+                current, plan = _route_stage(current, project, geometry, routes[i], stage, paired, seen)
+                prefix.append((current, plan, paired.copy()))
+        except SearchExhausted as failure:
+            exhausted.add(current)
+            corridors = failure.corridors
+            if not pending and not prefix:
+                raise
+            reason = failure
+        else:
+            yield current
+            if not joint:
+                return
+            corridors = ()
+            reason = None
+
+        # Exhausting an alternative at its own starting net says nothing
+        # about congestion upstream. Keep the pending choices in that case.
+        for i, (_, plan, _) in enumerate(prefix if len(prefix) > start_index else ()):
+            start = board if not i else prefix[i-1][0]
+            if start in exhausted or routes[i].get("viaChain") is not None:
+                continue
+            role = specs.get(routes[i]["net"], {}).get("role")
+            if reason is None and role not in FAST | {"power"}:
+                continue
+            pressure = _pressure(plan, corridors, geometry)
+            if start not in pending or pressure > pending[start][0]:
+                pending[start] = pressure, prefix[:i]
+        if not pending or retry == _MAX_BACKTRACKS:
+            if reason is not None:
+                raise reason
+            return
+        # Explore alternatives across blockers before spending the entire
+        # budget on a single net. Prefer a short suffix on equal evidence.
+        start = max(pending, key=lambda p: (pending[p][0], -len(tried[p]), len(pending[p][1])))
+        _, prefix = pending.pop(start)
+
+
+def _select(candidates, prepared, geometry, evaluate):
+    from .joint import choose, input_digest
+    from .world_api import extract_delta
+
+    def extract(path):
+        delta = extract_delta(prepared["baseline"], path, prepared["mapping"],
+                              [r["net"] for r in geometry["netRoutes"]])
+        return delta["plan"]
+
+    paths, plans, seen = {}, {}, set()
+    try:
+        for path in candidates:
+            plan = extract(path)
+            signature = _route_signature(plan)
+            if signature not in seen:
+                key = str(len(paths))
+                paths[key], plans[key] = path, plan
+                seen.add(signature)
+                if len(paths) == _MAX_COMPLETIONS:
+                    break
+    except SearchExhausted:
+        if not paths:
+            raise
+    decision = choose(plans, geometry, evaluate=evaluate)
+    print(json.dumps(dict(jointRouting=decision), allow_nan=False))
+    if decision["winner"] is None:
+        raise RouteRejected("inconclusive joint SI/PDN feedback")
+    winner = decision["winner"]
+    path = paths[winner]
+    if evaluate is not None and input_digest(extract(path), geometry) != decision["inputDigests"][winner]:
+        raise RouteRejected("selected copper changed during joint evaluation")
+    return path
+
+
+def route_multi(prepared: dict, board: Path, project: Path, routes: list[dict], *, evaluate=None) -> Path:
+    """Build a fresh cumulative workboard. Publish only when every net completes."""
     board, project = Path(board), Path(project)
     geometry = json.loads(Path(prepared["geometry"]).read_bytes())
     if (type(routes) is not list or not 2 <= len(routes) <= 32
@@ -679,58 +870,17 @@ def route_multi(prepared: dict, board: Path, project: Path, routes: list[dict]) 
         raise ValueError("multi-net authorization mismatch")
     if "electricalIntent" in geometry:
         layout_score(dict(unit="mil", lines=[], vias=[]), geometry)
+    roles = {spec.get("role") for spec in geometry.get("electricalIntent", {}).get("nets", {}).values()}
+    joint = "power" in roles and bool(roles & FAST)
+    if evaluate is not None and not callable(evaluate):
+        raise ValueError("expected a trusted evaluation callback")
+    if evaluate is not None and not joint:
+        raise ValueError("joint feedback requires explicit signal and power targets")
     final = board.with_name("routed.kicad_pcb")
     if final.exists():
         raise FileExistsError(final)
     with TemporaryDirectory(dir=board.parent, prefix="multinet-") as directory:
-        retries = 0
-
-        def complete(index, current, paired):
-            nonlocal retries
-            route = routes[index]
-            target = route["net"]
-            view = routing_geometry(geometry, target)
-            spec = geometry.get("electricalIntent", {}).get("nets", {}).get(target, {})
-            differential = "mate" in spec
-            if route.get("viaChain") is not None:
-                stage = Path(directory) / f"{index}-{retries}"
-                stage.mkdir(mode=0o700)
-                before = read_board(current, project, view, [target], baseline=False)
-                next_board = route_one(current, project, geometry, target,
-                                       via_chain=route["viaChain"], out=stage / "chain.kicad_pcb")
-                after = read_board(Path(next_board), project, view, [target], baseline=False)
-                reviewed = _review_stage(before, after, view, route)
-                if hard_reference(spec):
-                    layout_score(reviewed, view)
-                if differential:
-                    paired[target] = reviewed["lines"]
-                    if hard_reference(spec):
-                        paired[target, "vias"] = reviewed["vias"]
-                if index + 1 == len(routes):
-                    return Path(next_board)
-                return complete(index + 1, Path(next_board), paired)
-
-            # Each retry starts from the same reviewed prefix. A downstream
-            # net can neither mutate that prefix nor leak a discarded mate.
-            tried = set()
-            while True:
-                stage = Path(directory) / f"{index}-{retries}"
-                stage.mkdir(mode=0o700)
-                args = current, project, view, route, stage
-                if index + 1 == len(routes):
-                    return _ordinary(*args, paired=paired if differential else None)
-                branch = paired.copy()
-                next_board = _ordinary(*args, paired=branch if differential else None, tried=tried)
-                try:
-                    return complete(index + 1, next_board, branch)
-                except SearchExhausted:
-                    if retries >= _MAX_BACKTRACKS:
-                        raise
-                    retries += 1
-
-        current = complete(0, board, {})
-        # Publish atomically without clobbering an existing output. The temporary
-        # link is removed with the private stage directory, leaving one regular
-        # file for the caller's separate final extraction/reopen.
+        candidates = _search(Path(directory), board, project, geometry, routes, joint)
+        current = _select(candidates, prepared, geometry, evaluate) if joint else next(candidates)
         os.link(current, final)
     return final

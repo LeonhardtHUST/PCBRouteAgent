@@ -201,7 +201,7 @@ def _check_net_routes(task: RoutingRequest, delta: dict, geometry: dict) -> None
 
 
 def plan(request: Path, out: Path, *, via_layer: int | None = None,
-         blind_rule: str | None = None, via_chain: ViaChain | None = None) -> dict:
+         blind_rule: str | None = None, via_chain: ViaChain | None = None, evaluate=None) -> dict:
     """Produce only the offline portion of the controller's evidence layout."""
     task = load_request(request)
     via_chain = _routing_chain(task, via_layer, blind_rule, via_chain)
@@ -215,6 +215,8 @@ def plan(request: Path, out: Path, *, via_layer: int | None = None,
         options = dict(prepared=files, via_chain=via_chain)
     elif len(layers) > 2 or via_layer is not None or blind_rule is not None:
         options = dict(prepared=files, via_layer=via_layer, blind_rule=blind_rule)
+    if evaluate is not None:
+        options["evaluate"] = evaluate
     net = task.nets if task.net_routes else task.nets[0]
     run_workboard(Path(files["pcb"]), Path(files["pro"]), net, out / "routing", **options)
     delta = _extract(task, files, out, via_layer, blind_rule, via_chain)

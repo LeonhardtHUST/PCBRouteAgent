@@ -296,14 +296,14 @@ class CumulativeRoutingTests(unittest.TestCase):
         self.enterContext(patch.object(multi, "_review_stage", side_effect=self.review))
         self.enterContext(patch.object(multi, "_ordinary", side_effect=self.ordinary))
 
-    def ordinary(self, board, project, geometry, route, stage, *, paired=None):
+    def ordinary(self, board, project, geometry, route, stage, *, paired=None, tried=None):
         self.assertEqual(board.read_bytes(), b"baseline+A")
         self.assertEqual(project, self.project)
         self.assertEqual(geometry, dict(target="B"))
         self.stages.append(route["net"])
         candidate = stage / "step-0.kicad_pcb"
         candidate.write_bytes(board.read_bytes() + b"+B")
-        return candidate
+        return candidate, {}
 
     def review(self, before, after, geometry, route):
         self.assertEqual(after, before + b"+" + route["net"].encode())
@@ -345,8 +345,10 @@ class CumulativeRoutingTests(unittest.TestCase):
 class OrdinaryReadbackTests(unittest.TestCase):
     def test_final_candidate_review_uses_independent_saved_readback(self):
         """Ordinary routing owns the stage review and cannot return an unchecked candidate."""
-        for rejected, ranked, retry in ((False, False, False), (True, False, False),
-                                        (False, True, False), (False, False, True)):
+        for rejected, ranked, retry, drift in (
+            (False, False, False, False), (True, False, False, False),
+            (False, True, False, False), (False, False, True, False), (False, True, False, True),
+        ):
             twice = rejected or ranked or retry
             with self.subTest(rejected=rejected, ranked=ranked, retry=retry), tempfile.TemporaryDirectory() as tmp:
                 stage = Path(tmp)
@@ -378,6 +380,8 @@ class OrdinaryReadbackTests(unittest.TestCase):
                     if candidate == board:
                         return before
                     self.assertEqual(candidate.read_bytes(), b"baseline+A")
+                    if drift and len(reads) == 3:
+                        return dict(observed, engine={"cpp_hash": "changed"})
                     return observed
 
                 initial = {"A": (2, 1), "B": (1, 0)}
@@ -407,7 +411,7 @@ class OrdinaryReadbackTests(unittest.TestCase):
                 ):
                     if rejected:
                         with self.assertRaisesRegex(multi.RouteRejected, "no additive route"):
-                            multi._ordinary(board, project, {}, route, stage)
+                            multi._ordinary(board, project, dict(copper_layers=[dict(id=1)]), route, stage)
                     else:
                         geometry = {"electricalIntent": {"nets": {"A": {"mate": "B"}}}} if ranked else {}
                         first, second = [dict(lines=[dict(net="A", layer=k, width=6, x1=0, y1=0, x2=3, y2=0)],
@@ -415,7 +419,12 @@ class OrdinaryReadbackTests(unittest.TestCase):
                         review.side_effect = [first, second]
                         paired = {"B": [{"net": "B"}]}
                         tried = {multi._route_signature(first)} if retry else set()
-                        candidate = multi._ordinary(board, project, geometry, route, stage, paired=paired, tried=tried)
+                        if drift:
+                            with self.assertRaisesRegex(multi.RouteRejected, "changed on reopen"):
+                                multi._ordinary(board, project, geometry, route, stage, paired=paired, tried=tried)
+                            self.assertEqual(tried, set())
+                            continue
+                        candidate, _ = multi._ordinary(board, project, geometry, route, stage, paired=paired, tried=tried)
                         self.assertIn(multi._route_signature(second if twice else first), tried)
                         if ranked:
                             self.assertEqual(score.call_args.args[0]["lines"], paired["A"] + paired["B"])
@@ -434,3 +443,54 @@ class OrdinaryReadbackTests(unittest.TestCase):
                     expected_reads.append(stage / "step-0-attempt-2.kicad_pcb")
                 self.assertEqual(reads, expected_reads)
                 self.assertEqual(board.read_bytes(), b"baseline")
+
+    def test_dead_end_on_three_pad_net_can_replace_first_edge(self):
+        stage = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        board = stage / "input.kicad_pcb"
+        board.write_text("")
+        names = {1: "A"}
+        attempts = []
+
+        def open_engine(path, project):
+            engine = SimpleNamespace(get_net_names=lambda: names, get_tracks=list, close=lambda: None,
+                                     state=Path(path).read_text())
+            engine.save = lambda output: Path(output).write_text(engine.state)
+            return engine
+
+        def edge(engine, code, a, path, *args, **kwargs):
+            attempts.append((engine.state, path))
+            engine.state += str(path[0])
+            return []
+
+        def options(current, project, geometry, target, manual, used, remaining):
+            state = current.read_text()
+            self.assertEqual(used, state == "1")
+            choices = {"": [1, 2], "1": [], "2": [1]}[state]
+            return names, 1, [], [(dict(layer=i), dict(layer=i), (i,), (), None) for i in choices]
+
+        def read(current, *args, **kwargs):
+            n = len(current.read_text())
+            return dict(copper=current.read_text(), engine=1, angles=[], otherNets={}, airwires=2-n, padGroups=3-n)
+
+        def delta(old, new, *args):
+            return dict(report=dict(empty=old == new), plan=dict(lines=[dict(layer=int(new[-1]))]))
+
+        with (
+            patch.dict(sys.modules, {
+                "pcb_world.engine.kicad_engine": SimpleNamespace(KiCadEngine=SimpleNamespace(for_board_file=open_engine)),
+                "route_agent.integrations.lceda.world_api": SimpleNamespace(read_board=read),
+            }),
+            patch.object(multi, "_step_choices", options),
+            patch.object(multi, "_route_edge", edge),
+            patch.object(multi, "_connectivity", lambda e: ({"A": (3-len(e.state), 2-len(e.state))}, [])),
+            patch.object(multi, "_payload", lambda e, g: e.state),
+            patch.object(multi, "_remove_unwritable_lines"),
+            patch.object(multi, "_additive_delta", delta),
+            patch.object(multi, "_check_delta"),
+            patch.object(multi, "_review_stage", return_value={"lines": [], "vias": []}) as review,
+        ):
+            path, _ = multi._ordinary(board, None, {}, dict(net="A", manualLayer=1), stage)
+        self.assertEqual(attempts, [("", (1,)), ("", (2,)), ("2", (1,))])
+        self.assertEqual(path.read_text(), "21")
+        self.assertEqual(board.read_text(), "")
+        review.assert_called_once()
