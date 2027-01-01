@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 
 from .chain import check_chain, check_pad_order
 from .constraints import hard_reference, impedance_error
-from .electrical import FAST, layout_score
+from .electrical import FAST, _positive, layout_score
 
 # Limit attempts as well as successful commits for a finite, reproducible run.
 _MAX_EDGES = 128
@@ -281,11 +281,51 @@ def _landing_options(a, b, path, rules):
     return tuple(dict.fromkeys(candidates))
 
 
-def _width_choices(choices, geometry, spec):
+def _route_profiles(evaluate, geometry):
+    """Copy next-round hints without granting new nets, layers or process limits."""
+    profiles = getattr(evaluate, "route_profiles", {})
+    specs = geometry["electricalIntent"]["nets"]
+    targets = {r["net"] for r in geometry["netRoutes"] if r.get("viaChain") is None
+               and specs.get(r["net"], {}).get("role") in FAST | {"power"}}
+    if type(profiles) is not dict or not profiles.keys() <= targets:
+        raise ValueError("invalid feedback route profiles")
+    rules = geometry.get("rules", {})
+    for net, profile in profiles.items():
+        if type(profile) is not dict or not profile or profile.keys() - {"widthMm", "maxVias"}:
+            raise ValueError("invalid feedback route profile")
+        limit = profile.get("maxVias", 0)
+        if type(limit) is not int or limit < 0:
+            raise ValueError("invalid feedback maxVias")
+        if "widthMm" in profile:
+            width = profile["widthMm"]
+            if not _positive(width):
+                raise ValueError("invalid feedback widthMm")
+            nm = round(width * 1e6)
+            if (nm < 1 or abs(width * 1e6 - nm) > 1e-6
+                    or not rules.get("min_track_width_mm", 0) <= width <= rules.get("max_track_width_mm", math.inf)
+                    or ("template" not in rules and round(rules.get("track_width_mm", width) * 1e6) != nm)):
+                raise ValueError("invalid feedback widthMm")
+            spec = specs[net]
+            if "impedanceCalibration" in spec and not any(
+                    round(row["widthMm"] * 1e6) == nm
+                    and impedance_error(spec, row) <= spec["impedanceToleranceOhm"]
+                    for row in spec["impedanceCalibration"]):
+                raise ValueError("uncalibrated feedback widthMm")
+    return {net: profile.copy() for net, profile in profiles.items()}
+
+
+def _matches_profile(plan, net, profile, used_vias=0):
+    width = profile.get("widthMm")
+    return ((width is None or all(round(r["width"] * 25400) == round(width * 1e6)
+                                  for r in plan["lines"] if r["net"] == net))
+            and used_vias + sum(v["net"] == net for v in plan["vias"]) <= profile.get("maxVias", math.inf))
+
+
+def _width_choices(choices, geometry, spec, width_mm=None):
     """Try exact, in-tolerance process widths, with closest matches first."""
     if "impedanceCalibration" not in spec:
         for choice in choices:
-            yield *choice, None
+            yield *choice, None if width_mm is None else dict.fromkeys(choice[2], width_mm)
         return
     ids = _layer_ids(geometry)
     widths = []
@@ -293,6 +333,7 @@ def _width_choices(choices, geometry, spec):
     for row in spec["impedanceCalibration"]:
         error = impedance_error(spec, row)
         if (error <= spec["impedanceToleranceOhm"]
+                and (width_mm is None or round(width_mm * 1e6) == round(row["widthMm"] * 1e6))
                 and rules.get("min_track_width_mm", 0) <= row["widthMm"] <= rules.get("max_track_width_mm", math.inf)):
             widths.append((error, ids.index(row["layer"]) + 1, row["widthMm"]))
     widths.sort()
@@ -543,7 +584,7 @@ def _choice_key(a, b, path, landings):
 
 
 def _fallback_choices(board, project, geometry, code, names, connectivity, edges, existing,
-                      *, manual, already_used, budget):
+                      *, manual, already_used, budget, via_budget=math.inf):
     """Only open the additional search after the existing choices are exhausted."""
     if budget <= 0 or not any(edge.net_code == code for edge in edges):
         return
@@ -557,6 +598,8 @@ def _fallback_choices(board, project, geometry, code, names, connectivity, edges
             raise RouteRejected("connectivity changed before alternate-anchor search")
         for a, b, path, landings in _cluster_proposals(engine, geometry, code, current_edges,
                                                        manual=manual, already_used=already_used):
+            if len(landings) > via_budget:
+                continue
             key = _choice_key(a, b, path, landings)
             if key in seen:
                 continue
@@ -585,7 +628,7 @@ def _direct_links(engine, geometry, code, edges, proposals):
             return
 
 
-def _step_choices(current, project, geometry, target, manual, used_manual, remaining):
+def _step_choices(current, project, geometry, target, manual, used_manual, remaining, *, via_budget=math.inf):
     """Keep only the untried proposals and immutable input of one partial step."""
     from pcb_world.engine.kicad_engine import KiCadEngine
 
@@ -604,15 +647,21 @@ def _step_choices(current, project, geometry, target, manual, used_manual, remai
                                  remaining + 1))
         choices = [] if manual is not None and not used_manual else list(
             _direct_links(engine, geometry, code, edges, proposals))
-    choices.extend((a, b, path, landings, None) for a, b, path, landings in proposals)
-    choices.extend((a, b, path, landings, b) for a, b, path, landings in proposals)
+    feasible = proposals
+    if via_budget != math.inf:
+        # Preserve mandatory-layer priority and each path's alternate sites.
+        feasible = [p for p in proposals if len(p[3]) <= via_budget]
+        if manual is None or used_manual:
+            feasible.sort(key=lambda p: len(p[3]))
+    choices.extend((a, b, path, landings, None) for a, b, path, landings in feasible)
+    choices.extend((a, b, path, landings, b) for a, b, path, landings in feasible)
     fallback = _fallback_choices(current, project, geometry, code, names, connectivity,
                                  edges, proposals, manual=manual, already_used=used_manual,
-                                 budget=remaining - len(choices))
+                                 budget=remaining - len(choices), via_budget=via_budget)
     return names, code, proposals, chain(choices, fallback)
 
 
-def _ordinary(board, project, geometry, route, stage, *, paired=None, tried=None, conflicts=()):
+def _ordinary(board, project, geometry, route, stage, *, paired=None, tried=None, conflicts=(), profile=None):
     """Complete a multi-pad or previously routed net by bounded walkaround steps."""
     from pcb_world.engine.kicad_engine import KiCadEngine
 
@@ -638,16 +687,20 @@ def _ordinary(board, project, geometry, route, stage, *, paired=None, tried=None
         raise RouteRejected("target already complete")
     current = board
     used_manual = False
+    used_vias = 0
     attempts = 0
     partials, resume = [], None
     for step in range(_MAX_EDGES):
         if resume:
-            current, used_manual, names, code, proposals, alternatives = resume
+            current, used_manual, used_vias, names, code, proposals, alternatives = resume
             resume = None
         else:
+            limits = {}
+            if profile and "maxVias" in profile:
+                limits["via_budget"] = profile["maxVias"] - used_vias
             names, code, proposals, choices = _step_choices(
-                current, project, geometry, target, manual, used_manual, _MAX_ATTEMPTS - attempts)
-            alternatives = _width_choices(choices, geometry, spec)
+                current, project, geometry, target, manual, used_manual, _MAX_ATTEMPTS - attempts, **limits)
+            alternatives = _width_choices(choices, geometry, spec, (profile or {}).get("widthMm"))
         best = None
         stop = _MAX_ATTEMPTS
         for a, b, path, landings, destination, widths in alternatives:
@@ -677,6 +730,8 @@ def _ordinary(board, project, geometry, route, stage, *, paired=None, tried=None
                     committed = _payload(engine, geometry)
                     delta = _additive_delta(copper, committed, target, geometry)
                     _check_delta(delta, geometry)
+                    if profile and not _matches_profile(delta["plan"], target, profile, used_vias):
+                        continue
                     if _near_cross_layer(a, b):
                         _require_external_links(delta, geometry, transitions, a, b)
                     manual_now = used_manual or any(line["layer"] == manual for line in delta["plan"]["lines"])
@@ -703,6 +758,8 @@ def _ordinary(board, project, geometry, route, stage, *, paired=None, tried=None
             try:
                 if observed["padGroups"] == 1 and observed["airwires"] == 0:
                     plan = _review_stage(baseline, observed, geometry, route)
+                    if profile and not _matches_profile(plan, target, profile):
+                        continue
                     if tried and _route_signature(plan) in tried:
                         continue
                     # Keep a reviewed fallback if no route in the same bounded
@@ -733,8 +790,10 @@ def _ordinary(board, project, geometry, route, stage, *, paired=None, tried=None
             # On a first completion search, try a different earlier edge
             # before disturbing another net. Reuse the same attempt budget.
             if not tried:
-                partials.append((current, used_manual, names, code, proposals, alternatives))
+                partials.append((current, used_manual, used_vias, names, code, proposals, alternatives))
             used_manual = manual_now
+            if profile:
+                used_vias += len(delta["plan"]["vias"])
             current = candidate
             break
         else:
@@ -758,7 +817,7 @@ def _review_stage(before, after, geometry, route):
     return delta["plan"]
 
 
-def _route_stage(current, project, geometry, route, stage, paired, tried, *, conflicts=()):
+def _route_stage(current, project, geometry, route, stage, paired, tried, *, conflicts=(), profile=None):
     from .world_api import read_board, route_one, routing_geometry
 
     target = route["net"]
@@ -766,7 +825,8 @@ def _route_stage(current, project, geometry, route, stage, paired, tried, *, con
     spec = geometry.get("electricalIntent", {}).get("nets", {}).get(target, {})
     if route.get("viaChain") is None:
         return _ordinary(current, project, view, route, stage,
-                         paired=paired if "mate" in spec else None, tried=tried, conflicts=conflicts)
+                         paired=paired if "mate" in spec else None, tried=tried, conflicts=conflicts,
+                         **({"profile": profile} if profile else {}))
 
     before = read_board(current, project, view, [target], baseline=False)
     candidate = Path(route_one(current, project, geometry, target,
@@ -794,16 +854,19 @@ def _search(directory, board, project, geometry, routes, joint):
     retries = Counter()
     prefix = []
     priority_net = None
+    profiles = {}
     for retry in range(_MAX_BACKTRACKS + 1):
         current, paired = (prefix[-1][0], prefix[-1][2].copy()) if prefix else (board, {})
         start_index = len(prefix)
+        restart = None
         try:
             for i in range(start_index, len(routes)):
                 stage = directory / f"{i}-{retry}"
                 stage.mkdir(mode=0o700)
                 seen = tried.setdefault(current, set()) if joint or i+1 < len(routes) else None
+                profile = profiles.get(routes[i]["net"])
                 current, plan = _route_stage(current, project, geometry, routes[i], stage, paired, seen,
-                                             conflicts=conflicts[i])
+                                             conflicts=conflicts[i], **({"profile": profile} if profile else {}))
                 prefix.append((current, plan, paired.copy()))
         except SearchExhausted as failure:
             exhausted.add(current)
@@ -812,9 +875,22 @@ def _search(directory, board, project, geometry, routes, joint):
                 raise
             reason = failure
         else:
-            priority_net = yield current
+            hint = yield current
             if not joint:
                 return
+            priority_net, requested = hint if isinstance(hint, tuple) else (hint, {})
+            if requested != profiles:
+                # Older pending prefixes may carry incompatible copper. Rebuild
+                # from this completion only, up to the first required change.
+                profiles = requested
+                pending.clear()
+                exhausted.clear()
+                for i, (_, plan, _) in enumerate(prefix):
+                    net = routes[i]["net"]
+                    if net in profiles and not _matches_profile(plan, net, profiles[net]):
+                        restart = board if not i else prefix[i-1][0]
+                        tried[restart].clear()
+                        break
             corridors = ()
             reason = None
 
@@ -834,6 +910,8 @@ def _search(directory, board, project, geometry, routes, joint):
             pressure = len(blocked)
             if start not in pending or pressure > pending[start][0]:
                 pending[start] = pressure, prefix[:i]
+            if start == restart:
+                break
         if not pending or retry == _MAX_BACKTRACKS:
             if reason is not None:
                 raise reason
@@ -846,7 +924,7 @@ def _search(directory, board, project, geometry, routes, joint):
             turns = retries[i] if pressure or priority_net is not None else 0
             return pressure > 0, -turns, pressure, routes[i]["net"] == priority_net, -len(tried[start]), i
 
-        start = max(pending, key=priority)
+        start = restart if restart is not None else max(pending, key=priority)
         _, prefix = pending.pop(start)
         retries[len(prefix)] += 1
 
@@ -862,10 +940,11 @@ def _select(candidates, prepared, geometry, evaluate):
 
     paths, plans, seen = {}, {}, set()
     iterative = getattr(evaluate, "iterative", False) is True
-    iterations, decision, priority_net = [], None, None
+    iterations, decision, hint = [], None, None
+    profiles = {}
     while len(paths) < _MAX_COMPLETIONS:
         try:
-            path = next(candidates) if priority_net is None else candidates.send(priority_net)
+            path = next(candidates) if hint is None else candidates.send(hint)
         except StopIteration:
             break
         except SearchExhausted:
@@ -873,6 +952,8 @@ def _select(candidates, prepared, geometry, evaluate):
                 raise
             break
         plan = extract(path)
+        if any(not _matches_profile(plan, net, profile) for net, profile in profiles.items()):
+            raise RouteRejected("extracted copper differs from feedback route profile")
         signature = _route_signature(plan)
         if signature in seen:
             continue
@@ -881,7 +962,7 @@ def _select(candidates, prepared, geometry, evaluate):
         seen.add(signature)
         if iterative:
             # Relative bounds can change as the common baseline improves.
-            # Only previously bound inputs and the model must remain fixed.
+            # Bound inputs, the model and absolute utilization must stay fixed.
             previous = decision
             decision = choose(plans, geometry, evaluate=evaluate)
             if "priorityNet" not in decision:
@@ -891,9 +972,14 @@ def _select(candidates, prepared, geometry, evaluate):
                     raise ValueError("feedback model changed during search")
                 if not previous["inputDigests"].items() <= decision["inputDigests"].items():
                     raise ValueError("feedback inputs changed during search")
+                if any(row.get("utilization") != decision["evidence"][name].get("utilization")
+                       for name, row in previous["evidence"].items()):
+                    raise ValueError("feedback utilization changed during search")
             priority_net = decision["priorityNet"]
-            iterations.append(dict(candidate=key, priorityNet=priority_net, winner=decision["winner"],
-                                   frontier=decision["frontier"], costs=decision["costs"]))
+            profiles = _route_profiles(evaluate, geometry)
+            hint = (priority_net, profiles) if profiles else priority_net
+            iterations.append(dict(candidate=key, priorityNet=priority_net, routeProfiles=profiles,
+                                   winner=decision["winner"], frontier=decision["frontier"], costs=decision["costs"]))
     if decision is None:
         decision = choose(plans, geometry, evaluate=evaluate)
     else:

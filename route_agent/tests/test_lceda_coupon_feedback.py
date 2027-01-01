@@ -11,6 +11,29 @@ from scripts import lceda_coupon_feedback as coupon
 
 
 class CouponFeedbackTests(unittest.TestCase):
+    def test_conflict_corrects_both_sections_within_the_frozen_rules(self):
+        plan = dict(lines=[dict(net="V_LED", width=10)], vias=[])
+        values = dict(impedanceOhm=39.33, delayPs=85, peakOhm=.675)
+        result = dict(targets=dict(impedanceOhm=50, delayPs=150, impedanceTolerance=.05, targetOhm=.5),
+                      values=dict(fem=values, ngspice=dict(values, peakOhm=.68)),
+                      thermal=dict(riseBounds=[1.01, 1.02]),
+                      sections={k: dict(width_mm=.254) for k in ("LED_X", "V_LED")})
+        rules = dict(min_track_width_mm=.127, max_track_width_mm=.8)
+        priority, profiles = coupon.next_sections(plan, result, rules)
+        self.assertEqual(priority, "LED_X")
+        self.assertEqual(profiles, dict(LED_X=dict(widthMm=.1651, maxVias=0),
+                                        V_LED=dict(widthMm=.4826, maxVias=0)))
+        rules.update(min_track_width_mm=.18, max_track_width_mm=.4)
+        _, profiles = coupon.next_sections(plan, result, rules)
+        self.assertEqual(profiles["LED_X"]["widthMm"], .18)
+        self.assertEqual(profiles["V_LED"]["widthMm"], .4)
+        for observation in result["values"].values():
+            observation.update(impedanceOhm=50, peakOhm=.4)
+        priority, profiles = coupon.next_sections(plan, result, rules)
+        self.assertEqual(priority, "V_LED")
+        self.assertEqual(profiles["LED_X"]["widthMm"], .254)
+        self.assertGreater(profiles["V_LED"]["widthMm"], .254)
+
     def test_only_reviewed_converged_nominal_excitation(self):
         path = Path(self.enterContext(TemporaryDirectory())) / "results.json"
         last = dict(waves=dict(fine=dict(rmsA=.8), coarse=dict(rmsA=.8)),
@@ -40,6 +63,10 @@ class CouponFeedbackTests(unittest.TestCase):
             self.assertEqual(data["LED_X"]["ports"], [1, 0])
             self.assertEqual(data["V_LED"]["ports"], [1, 0, 2])
             self.assertAlmostEqual(data["V_LED"]["edges"][0][2], .000254)
+            taper = deepcopy(plan)
+            taper["lines"][-1]["width"] = 26
+            with self.assertRaisesRegex(ValueError, "tapered"):
+                coupon.circuit(taper, dict(pads=pads), original, adaptive=True)
             for change in (dict(layer=2), dict(width=11), dict(x1=1)):
                 modified = deepcopy(plan)
                 modified["lines"][0].update(change)

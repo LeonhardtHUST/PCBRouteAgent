@@ -7,6 +7,8 @@ import hashlib
 import json
 import math
 import subprocess
+from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -144,6 +146,22 @@ def compare(f, si, pdn):
     return result
 
 
+def coupon_widths(geometry, intent, traces):
+    """Bind reopened widths to the frozen power default and single signal calibration."""
+    calibration = intent["LED_X"].get("impedanceCalibration")
+    widths = dict(LED_X=.254, V_LED=.254)
+    if calibration is not None:
+        row, = calibration
+        require(row["layer"] == 1 and row["referenceLayer"] == 15
+                and relative(row["impedanceOhm"], 50) <= .05, "unsupported coupon calibration")
+        widths.update(LED_X=row["widthMm"], V_LED=geometry["rules"]["track_width_mm"])
+    require({line["Net"] for line in traces} == widths.keys()
+            and all(line["Layer"] == 1 and math.isclose(line["LineWidth"] * .0254, widths[line["Net"]],
+                                                       rel_tol=0, abs_tol=1e-9) for line in traces),
+            "reopened coupon width or layer mismatch")
+    return widths
+
+
 def extract(run, host):
     req = read(run / "request.json")
     saved = run / "project" / req["board"]
@@ -173,7 +191,8 @@ def extract(run, host):
             and all(l["Net"] == "GND" and l["StartY"] == l["EndY"] and l["StartX"] == 120
                     and l["EndX"] == 1480 and l["LineWidth"] == 98 for l in strips), "reference web mismatch")
     traces = [l for l in state["Line"] if l["Net"] in score]
-    require(len(traces) == host["linesAdded"] and all(l["LineWidth"] == 10 and l["Layer"] == 1 for l in traces), "trace mismatch")
+    require(len(traces) == host["linesAdded"], "trace mismatch")
+    widths = coupon_widths(geom, intent, traces)
     networks = {}
     for net, pins in (("LED_X", ("R1.2", "D2.1")), ("V_LED", ("D1.2", "C1.1", "R1.1"))):
         require(sum(l["Net"] == net for l in traces) == host["perNet"][net]["linesAdded"], "net trace count")
@@ -196,16 +215,39 @@ def extract(run, host):
             port, = [n for xy, n in nodes.items() if math.dist(xy, point) < .001]
             ports.append(port)
         require(len(set(ports)) == len(ports), "coincident ports")
-        networks[net] = dict(edges=edges, ports=tuple(ports), pins=pins)
-    params = dict(width_mm=.254, thickness_mm=.0254*stack[1]["thickness"], height_mm=.0254*stack[361]["thickness"],
+        networks[net] = dict(edges=edges, ports=tuple(ports), pins=pins, width_mm=widths[net])
+    params = dict(width_mm=widths["LED_X"], thickness_mm=.0254*stack[1]["thickness"], height_mm=.0254*stack[361]["thickness"],
                   dk=stack[361]["permittivity"], mask_mm=.0254*stack[5]["thickness"], mask_dk=stack[5]["permittivity"])
     loss = dict(**params, rho=intent["V_LED"]["resistivityOhmM"], df=stack[361]["lossTangent"],
                 mask_df=stack[5]["lossTangent"], ground_mm=.0254*stack[15]["thickness"])
     return params, loss, networks, intent
 
 
-def solve_networks(out, params, loss, networks, intent):
-    """Run both electrical models on one already checked coupon circuit."""
+@lru_cache(maxsize=64, typed=True)
+def _section_fields(**params):
+    """Only the uniform cross section is reusable across circuit topologies."""
+    return {method: [solve(**params, method=method, fine=fine) for fine in (False, True)]
+            for method in ("fem", "fd")}
+
+
+def _section_check(fields):
+    mesh = max(relative(pair[1][k], pair[0][k]) for pair in fields.values()
+               for k in ("Z_ohm", "delay_ps_mm", "C_F_m", "L_H_m"))
+    fem, fd = fields["fem"][1], fields["fd"][1]
+    return dict(fieldMeshChange=mesh, impedanceRelative=relative(fem["Z_ohm"], fd["Z_ohm"]),
+                delayRelative=relative(fem["delay_ps_mm"], fd["delay_ps_mm"]))
+
+
+def solve_networks(out, params, loss, networks, intent, *, widths_mm=None):
+    """Run both models with one uniform width per net on the reviewed stack."""
+    require(set(networks) == {"LED_X", "V_LED"} and all(loss.get(k) == v for k, v in params.items()),
+            "different coupon nets or stack")
+    if widths_mm is None:
+        widths_mm = {name: params["width_mm"] for name in networks}
+    require(isinstance(widths_mm, dict) and widths_mm.keys() == networks.keys()
+            and all(type(w) in (int, float) and math.isfinite(w) and w > 0 for w in widths_mm.values()),
+            "expected a positive width in mm for each coupon net")
+    sections = {name: dict(loss, width_mm=w) for name, w in widths_mm.items()}
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     # Explicit lab terminations. This does not characterize the original LED board.
     load = dict(sourceOhm=.01, sourceH=1e-9, capF=10e-6, esrOhm=.01, eslH=.5e-9)
@@ -213,22 +255,25 @@ def solve_networks(out, params, loss, networks, intent):
     (_, _, length), = si_net["edges"]
     fs = np.linspace(1e6, 5e9, 101)
     fp = np.r_[0., np.geomspace(*intent["V_LED"]["bandHz"], 121)]
-    fields = {method: [solve(**params, method=method, fine=fine) for fine in (False, True)]
-              for method in ("fem", "fd")}
-    convergence = max(relative(pair[1][k], pair[0][k]) for pair in fields.values()
-                      for k in ("Z_ohm", "delay_ps_mm", "C_F_m", "L_H_m"))
-    fem, fd = fields["fem"][1], fields["fd"][1]
-    si = [np.array([channel(*series_shunt(loss, fem, f), length, 50) for f in fs])]
-    pdn = [np.array([driving_point(*series_shunt(loss, fem, f), rail["edges"], rail["ports"], f, load) for f in fp])]
+    fields = {name: deepcopy(_section_fields(**dict(params, width_mm=w))) for name, w in widths_mm.items()}
+    checks = {name: _section_check(pair) for name, pair in fields.items()}
+    convergence = max(row["fieldMeshChange"] for row in checks.values())
+
+    def line(name, method, freq):
+        return series_shunt(sections[name], fields[name][method][1], freq)
+
+    si = [np.array([channel(*line("LED_X", "fem", f), length, 50) for f in fs])]
+    pdn = [np.array([driving_point(*line("V_LED", "fem", f), rail["edges"], rail["ports"], f, load) for f in fp])]
     for segments in (16, 32):
         folder = out / f"ngspice-{segments}"
 
-        def ladder(net, freq, termination, path):
-            return lceda_ladder.solve(*series_shunt(loss, fd, freq), net["edges"], net["ports"],
+        def ladder(name, freq, termination, path):
+            net = networks[name]
+            return lceda_ladder.solve(*line(name, "fd", freq), net["edges"], net["ports"],
                                       float(freq), termination, segments, path)
 
-        si.append(np.array([ladder(si_net, f, None, folder / f"si-{i}") for i, f in enumerate(fs)]))
-        pdn.append(np.array([ladder(rail, f, load, folder / f"pdn-{i}") for i, f in enumerate(fp)]))
+        si.append(np.array([ladder("LED_X", f, None, folder / f"si-{i}") for i, f in enumerate(fs)]))
+        pdn.append(np.array([ladder("V_LED", f, load, folder / f"pdn-{i}") for i, f in enumerate(fp)]))
     for i, name in enumerate(("fem", "fd16", "fd32")):
         write_s2p(out / (name + ".s2p"), fs, si[i])
     with (out / "pdn.csv").open("x", newline="") as stream:
@@ -238,12 +283,13 @@ def solve_networks(out, params, loss, networks, intent):
             writer.writerow([f, *[x for v in row for x in (v.real, v.imag)]])
     check = compare(fp, np.array([si[0], si[2]]), np.array([pdn[0], pdn[2]]))
     refinement = compare(fp, np.array(si[1:]), np.array(pdn[1:]))
-    check.update(impedanceRelative=relative(fem["Z_ohm"], fd["Z_ohm"]),
-                 delayRelative=relative(fem["delay_ps_mm"], fd["delay_ps_mm"]))
+    check.update(impedanceRelative=max(row["impedanceRelative"] for row in checks.values()),
+                 delayRelative=max(row["delayRelative"] for row in checks.values()))
     check["passed"] &= (max(check["impedanceRelative"], check["delayRelative"]) <= .05 and convergence <= .03
                         and refinement["passed"] and max(v for k, v in refinement.items() if k != "passed") <= .03)
     values = {}
-    for i, (name, field) in enumerate((("fem", fem), ("ngspice", fd))):
+    for i, (name, method) in enumerate((("fem", "fem"), ("ngspice", "fd"))):
+        field = fields["LED_X"][method][1]
         index = int(np.argmax(abs(pdn[2*i][1:])) + 1)
         values[name] = dict(impedanceOhm=field["Z_ohm"], delayPs=field["delay_ps_mm"]*length*1000,
                             il5GHzDb=float(-20*np.log10(abs(si[2*i][-1, 1]))),
@@ -255,9 +301,10 @@ def solve_networks(out, params, loss, networks, intent):
     targets["met"] = all(relative(v["impedanceOhm"], targets["impedanceOhm"]) <= targets["impedanceTolerance"]
                          and v["delayPs"] <= targets["delayPs"] and v["peakOhm"] <= targets["targetOhm"]
                          for v in values.values())
-    return dict(stack=loss, networks=networks, electricalIntent=intent,
+    return dict(stack=loss, sections=sections, networks=networks, electricalIntent=intent,
                   termination=load, scope="test ports, smooth quasi-TEM lines, approximate plane return, no packages",
-                  fields=fields, fieldMeshChange=convergence, circuitRefinement=refinement, crossCheck=check,
+                  fields=fields["LED_X"], fieldsByNet=fields, sectionChecks=checks,
+                  fieldMeshChange=convergence, circuitRefinement=refinement, crossCheck=check,
                   values=values, targets=targets, ngspice=subprocess.check_output(["ngspice", "-v"], text=True).splitlines()[1],
                   solvers={p.name: digest(p) for p in (
                       Path(__file__), Path(lceda_ladder.__file__), Path(__file__).with_name("lceda_microstrip.py"))},
@@ -266,26 +313,42 @@ def solve_networks(out, params, loss, networks, intent):
 
 def simulate(args):
     run, out = args.run, args.out
+    if __package__:
+        from . import lceda_coupon_thermal as thermal
+    else:
+        import lceda_coupon_thermal as thermal
+    pwm = getattr(args, "pwm_results", None)
+    sha = getattr(args, "pwm_sha256", None)
+    require((pwm is None) == (sha is None), "supply both --pwm-results and --pwm-sha256")
+    load = thermal.nominal_load(pwm, sha) if pwm is not None else None
     evidence = ("request.json", "reopened.json", "verified.json", "agent/delta.json",
                 "agent/conversion/baseline/board.geometry.json", "agent/routing/offline.json")
     hashes = {k: digest(run / k) for k in evidence}
     host = verify(args)
     params, loss, networks, intent = extract(run, host)
-    report = solve_networks(out, params, loss, networks, intent)
+    report = solve_networks(out, params, loss, networks, intent,
+                            widths_mm={net: tree["width_mm"] for net, tree in networks.items()})
+    if load is not None:
+        report["thermal"] = thermal.solve_loaded(report, load)
     require(extract(run, host) == (params, loss, networks, intent)
             and hashes == {k: digest(run / k) for k in evidence}, "coupon changed during solve")
     report.update(run=run.name, host=host, evidence=hashes)
     values, targets, check = report["values"], report["targets"], report["crossCheck"]
     convergence, refinement = report["fieldMeshChange"], report["circuitRefinement"]
     (out / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
-    print(json.dumps(dict(values=values, targets=targets, crossCheck=check, mesh=convergence, ladder=refinement)))
+    summary = dict(values=values, targets=targets, crossCheck=check, mesh=convergence, ladder=refinement)
+    if load is not None:
+        summary["thermal"] = {k: report["thermal"][k] for k in ("passed", "peakC", "lossW")}
+    print(json.dumps(summary))
     if not check["passed"]:
         return 1
-    return 0 if targets["met"] else 2
+    return 0 if targets["met"] and (load is None or report["thermal"]["passed"]) else 2
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pwm-results", type=Path)
+    parser.add_argument("--pwm-sha256")
     for flag in ("run", "source", "agent-python", "controller", "collector", "controller-python", "out"):
         parser.add_argument("--" + flag, required=True, type=Path)
     raise SystemExit(simulate(parser.parse_args()))

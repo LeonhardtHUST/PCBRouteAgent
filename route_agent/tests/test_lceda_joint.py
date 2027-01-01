@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from route_agent.integrations.lceda import multi
-from route_agent.integrations.lceda.joint import choose, input_digest
+from route_agent.integrations.lceda.joint import choose, input_digest, power_retry
 
 
 class JointTests(unittest.TestCase):
@@ -100,6 +100,47 @@ class JointTests(unittest.TestCase):
         return {k: dict(inputDigest=input_digest(plan, geom), modelDigest="a" * 64,
                         si=[.7, .8] if k == "a" else [.4, .5], pdn=[.6, .8] if k == "a" else [.3, .4],
                         evidence=dict(refinements=1)) for k, plan in plans.items()}
+
+    def test_joint_power_trial_counts_only_target_holes(self):
+        plan = self.variant(100, 10)
+        plan["vias"] = [dict(net=n) for n in ("V", "V", "C")]
+        rules = dict(min_track_width_mm=.127, max_track_width_mm=.7)
+        self.assertEqual(power_retry(plan, rules, "V", pdn=1, thermal=1), dict(widthMm=.254, maxVias=2))
+        self.assertEqual(power_retry(plan, rules, "V", pdn=1.05, thermal=1.1), dict(widthMm=.3048, maxVias=1))
+        self.assertEqual(power_retry(plan, rules, "V", pdn=3, thermal=1), dict(widthMm=.7, maxVias=1))
+        for invalid in (-1, True, float("inf")):
+            with self.assertRaisesRegex(ValueError, "budget ratio"):
+                power_retry(plan, rules, "V", pdn=invalid, thermal=1)
+        with self.assertRaisesRegex(ValueError, "trace width"):
+            power_retry(plan, rules, "missing", pdn=.8, thermal=1)
+
+    def test_absolute_limits_precede_relative_dominance(self):
+        plans = dict(a=self.plan, b=self.variant(120, 8))
+        rows = self.feedback(plans, self.geom)
+        for row in rows.values():
+            row.update(thermal=[.2, .2], utilization=dict(si=1, pdn=1, thermal=1))
+
+        def evaluate(*_):
+            return rows
+
+        evaluate.iterative = evaluate.require_limits = True
+        self.assertEqual(choose(plans, self.geom, evaluate=evaluate)["winner"], "b")
+        rows["b"]["utilization"]["thermal"] = 1.00001
+        result = choose(plans, self.geom, evaluate=evaluate)
+        self.assertEqual(result["winner"], "a")
+        self.assertEqual(result["rejected"], {"b": ["thermal"]})
+        rows["a"]["utilization"]["pdn"] = 1.1
+        result = choose(plans, self.geom, evaluate=evaluate)
+        self.assertIsNone(result["winner"])
+        self.assertEqual(result["reason"], "no_feasible_plan")
+        self.assertEqual(result["frontier"], [])
+        for invalid in (None, {}, dict(si=True, pdn=0, thermal=0), dict(si=1, thermal=0, pdn=-1)):
+            rows["b"]["utilization"] = invalid
+            with self.assertRaisesRegex(ValueError, "utilization"):
+                choose(plans, self.geom, evaluate=evaluate)
+        rows["b"].pop("utilization")
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            choose(plans, self.geom, evaluate=evaluate)
 
     def test_batch_feedback_can_reverse_estimate_and_preserves_evidence(self):
         plans = dict(a=self.plan, b=self.variant(120, 8))
