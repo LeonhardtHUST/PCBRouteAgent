@@ -17,7 +17,7 @@ from . import lceda_board_sweep_geometry as geometry
 from . import lceda_transition_channel as channel
 from . import lceda_transition_feedback as feedback
 from .lceda_coupon_sim import require
-from .lceda_native_transition import _outline, encode, read, sha
+from .lceda_native_transition import _outline, encode, read, repour_only, sha
 from .lceda_reference_repair import obstacles
 
 # These are experimental search bounds on the RFSoC copy, not fabrication limits.
@@ -196,12 +196,12 @@ def _written(disk, ids, expected):
     raise ValueError("unexpected terminal copper")
 
 
-def verify(root, verified, verified_sha256, archive, out, *, final, decision, request_sha256):
+def verify(root, verified, verified_sha256, archive, out, *, final, decision, request_sha256, repour=None):
     import skrf
 
     scripts = [Path(__file__), *(Path(m.__file__) for m in (feedback, terminal, transition))]
     programs = channel.program_hashes(*scripts)
-    parent, repour, original, _, _, _, _, far = channel._board(root, verified, verified_sha256)
+    parent, prior_repour, original, _, _, _, _, far = channel._board(root, verified, verified_sha256)
     saved, raw, source = channel.supply.stage(root, verified, verified_sha256)
     require(parent == source, "changed baseline")
     q, selection = _bound(decision, request_sha256, source, verified_sha256)
@@ -222,7 +222,13 @@ def verify(root, verified, verified_sha256, archive, out, *, final, decision, re
     del after
     measured = measure_terminal(legs, lines, editor_grid=grid, **constraints)
     inputs = dict(board=sha(text), snapshot=sha(reopened), pcb=pcb)
-    _, _, data, order, profiles, refs, near, far = channel._inspect(text, reopened, inputs, repour)
+    terminal_board = text, reopened
+    if repour:
+        folder, original_sha, receipt_sha, snapshot_sha = repour
+        terminal_inputs = inputs
+        repour_args = Path(folder), *terminal_board, pcb, original_sha, receipt_sha, snapshot_sha
+        text, reopened, inputs = repour_only(*repour_args)
+    _, _, data, order, profiles, refs, near, far = channel._inspect(text, reopened, inputs, prior_repour)
     require({r["id"] for r in far[1]["lines"][-8:]} == ids and all(not r["enclosed"] for r in far[1]["lines"][-8:]),
             "unexpected receiver path")
     before = channel.lengths(original, refs["vias"])
@@ -249,7 +255,10 @@ def verify(root, verified, verified_sha256, archive, out, *, final, decision, re
                   assumptions=["Planar line delay, matched ports and equal series capacitor models.",
                                "No connector, receiver, bend or folded-arm coupling in the cascade.",
                                "Continuous ideal planes. Actual GND gaps are reported separately."])
-    require(read(final) == (text, reopened) and read(root) == (saved, raw)
+    if repour:
+        result["repour"] = dict(original=terminal_inputs, receiptSha256=receipt_sha)
+        require(repour_only(*repour_args) == (text, reopened, inputs), "changed repour evidence")
+    require(read(final) == terminal_board and read(root) == (saved, raw)
             and channel.program_hashes(*scripts) == programs and channel.digest(archive) == channel.device.ARCHIVE
             and channel.digest(verified) == verified_sha256, "changed terminal evidence")
     out.mkdir(parents=True, exist_ok=False)
@@ -268,6 +277,8 @@ def main():
         cmd.add_argument("--verified-sha256", required=True)
         if mode == "verify":
             cmd.add_argument("--request-sha256", required=True)
+            cmd.add_argument("--repour", nargs=4, metavar=("DIR", "SOURCE_SNAPSHOT_SHA", "RECEIPT_SHA", "SNAPSHOT_SHA"),
+                             help="Recompute on a subsequent fill-only copy with independently pinned evidence")
     args = vars(parser.parse_args())
     run = plan if args.pop("mode") == "plan" else verify
     print(run(**args))

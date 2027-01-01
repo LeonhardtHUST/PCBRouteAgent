@@ -117,6 +117,55 @@ class Binding(unittest.TestCase):
                 with patch.dict(supply.MODELS, {MPN: (supply.digest(path), 1e-7, "")}), self.assertRaisesRegex(ValueError, reason):
                     supply.vendor(path, MPN)
 
+    def test_repour_only_binds_parent_snapshot_and_all_protected_records(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        evidence = root/"evidence"
+        evidence.mkdir()
+        parents = [str(i) for i in range(89)]
+
+        def board(fill, trace="kept", width=1):
+            rows = [("DOCHEAD", "doc", dict(docType="PCB", uuid="board")), ("LINE", "line", dict(net=trace))]
+            for key in parents:
+                rows += [("POUR", key, {}), ("POURED", json.dumps(["POURED", key]),
+                                             dict(pourFill=[dict(id=fill, strokeWidth=width)]))]
+            return "\n".join(json.dumps(dict(type=k, id=i))+"||"+json.dumps(body)+"|" for k, i, body in rows).encode()
+
+        old, snapshot = board("before"), b"prior"
+        sha = supply.native.sha
+        request = dict(board=sha(old), snapshot=sha(snapshot), pcb="board")
+        (evidence/"request.json").write_text(json.dumps(request))
+        receipt = evidence/"repour.json"
+        receipt.write_text(json.dumps(dict(original=sha(old), rebuilt=89, changedPours=89, copper=dict(pours=89))))
+        saved = root/"project/pcb/B.epcb2"
+        saved.parent.mkdir(parents=True)
+        saved.write_bytes(board("after"))
+        (evidence/"reopened.json").write_bytes(b"current")
+
+        def replay(prior=snapshot):
+            return supply.native.repour_only(root, old, prior, "board", sha(snapshot), supply.digest(receipt), sha(b"current"))
+
+        with patch.object(supply.native, "saved_write", return_value=dict(parents=parents)) as save:
+            self.assertEqual(replay()[2], dict(request, board=supply.digest(saved), snapshot=sha(b"current")))
+            self.assertTrue(save.call_args.kwargs["fill_only"])
+            (evidence/"request.json").write_text(json.dumps(dict(request, snapshot=sha(b"other"))))
+            with self.assertRaisesRegex(ValueError, "unbound repour"):
+                replay(b"other")
+            (evidence/"request.json").write_text(json.dumps(request))
+            saved.write_bytes(board("after", width=.99))
+            with self.assertRaisesRegex(ValueError, "copper geometry"):
+                replay()
+            for invalid in (old, board("after", "changed")):
+                saved.write_bytes(invalid)
+                with self.assertRaisesRegex(ValueError, "unexpected repour"):
+                    replay()
+            saved.write_bytes(board("after"))
+            save.return_value = dict(parents=parents[:-1]+[parents[0]])
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                replay()
+            (evidence/"reopened.json").write_bytes(snapshot)
+            with self.assertRaisesRegex(ValueError, "unbound repour"):
+                replay()
+
     def test_verify_final_copy_and_reject_changed_board_or_reused_process(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -171,6 +220,19 @@ class Binding(unittest.TestCase):
                 return supply.stage(root, prior, supply.digest(prior), terminal=terminal,
                                     terminal_sha256=supply.digest(terminal))[2]
 
+            self.assertEqual(read_terminal(), info)
+            repoured = dict(info, board="new", snapshot="new-snapshot")
+            binding = dict(original=info, receiptSha256="f"*64)
+            with self.assertRaisesRegex(ValueError, "repour scope"):
+                read_terminal(repour=binding, inputs=repoured)
+            with patch.object(supply.native, "repour_only", return_value=(b"new", b"snapshot", repoured)) as check_fill:
+                options = dict(terminal=terminal, terminal_sha256=supply.digest(terminal), repour=root/"copy")
+                self.assertEqual(supply.stage(root, prior, supply.digest(prior), **options)[2], repoured)
+                check_fill.assert_called_once_with(root/"copy", saved.read_bytes(), snap.read_bytes(), info["pcb"],
+                                                   info["snapshot"], binding["receiptSha256"], repoured["snapshot"])
+                check_fill.return_value = (b"old", b"snapshot", info)
+                with self.assertRaisesRegex(ValueError, "differs"):
+                    supply.stage(root, prior, supply.digest(prior), **options)
             self.assertEqual(read_terminal(), info)
             for change in (dict(verified="wrong"), dict(parent=info), dict(request="another"),
                            dict(lineIds=ids[:7]), dict(lineIds=[*ids, ids[0]])):

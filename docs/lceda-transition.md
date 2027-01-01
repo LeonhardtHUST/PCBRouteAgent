@@ -87,4 +87,23 @@ python -m scripts.lceda_terminal_feedback verify --help
 
 最后另取 RF30 成果副本重铺。首次在读取 PCB 列表时超时，会话已关闭，未生成写入意图，板文件未变。换用新的隔离副本，将该只读调用的超时从 30 秒延至 120 秒。控制器重建 89 个区域并显式保存，独立重开的板文件摘要为 `5bd9bf00186c…`。重铺前、重铺后和独立重开均为 0 飞线、0 DRC。上面的通道和供电数据绑定重铺前的 `a62c059d3526…`，不能直接转用到这个新摘要。
 
-最后用两份落盘文件及各自重开样本重新提取铜。1,341 网的线、孔、所属铺铜区、叠层和顺序逐项一致。89 份填充记录均有变化。按每个铺铜对象分别合并铜岛和圆端连接线，在 Shapely 中规范化几何后，以零容差逐点比较，89 组全部相等。这项检查未重新运行电气求解器。
+用两份落盘文件及各自重开样本重新提取铜。1,341 网的线、孔、所属铺铜区、叠层和顺序逐项一致。89 份填充记录均有变化。按每个铺铜对象分别合并铜岛和圆端连接线，在 Shapely 中规范化几何后，以零容差逐点比较，89 组全部相等。
+
+## 从 RF30 重铺后的文件复算
+
+本次从 `5bd9bf00186c…` 和独立重开快照 `7f963ed1efda…` 重新提取几何并求解。先核对改线副本的重开快照 `bd5fa2c0a03d…` 和重铺回执 `1d937a9f4038…`，再检查两个独立会话、显式保存、DRC 和 89 个铺铜对象。逐项核对填充数据时只忽略重新生成的填充 ID。路径、线宽、填充方式或记录顺序有变化，就停止沿用原来的末端参考面余量。
+
+在基准仿真环境中，`RF29` 指向已验证的换层副本，`RF30` 指向末端改线副本，`REPOURED` 指向随后只做重铺的独立副本。各摘要从独立保存的交接记录取得。两条命令须使用相同的 RF29 验证结果。供电复算使用第一条命令新生成并核对过的通道报告摘要。
+
+```bash
+verified=(--verified "$VERIFIED" --verified-sha256 "$VERIFIED_SHA")
+python -m scripts.lceda_terminal_feedback verify --root "$RF29" "${verified[@]}" \
+  --archive "$MODELS/CC0603KRX7R8BB104.zip" --decision "$DECISION" --request-sha256 "$REQUEST_SHA" \
+  --final "$RF30" --repour "$REPOURED" "$RF30_REOPEN_SHA" "$REPOUR_RECEIPT_SHA" "$REPOUR_REOPEN_SHA" \
+  --out "$CHANNEL"
+python -m scripts.lceda_transition_supply --root "$RF30" "${verified[@]}" \
+  --terminal "$CHANNEL/channel.json" --terminal-sha256 "$CHANNEL_SHA" --repour "$REPOURED" \
+  --models "$MODELS" --plots "$PLOTS" --out "$SUPPLY"
+```
+
+通道报告 `463792c19d23…` 的 403 个频点响应与改线副本一致。规划频点最大相位偏斜仍为 0.06714 ps，原候选继续胜出。供电报告 `32200f57dc2d…` 中两路电源的复阻抗数组、偏置试验和峰值也与重铺前相同。ngspice 对照 2,058 点，最大相对差约 2.81×10⁻¹⁰。逐份核对两组各 441 份输出，只有两份日志多了进度行。两次求解采用相同模型，仍缺整板寄生参数、实际负载和同版测试数据。

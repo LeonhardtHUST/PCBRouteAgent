@@ -33,7 +33,7 @@ def read(root):
     return board.read_bytes(), (root / "evidence/reopened.json").read_bytes()
 
 
-def saved_write(root, info, receipt):
+def saved_write(root, info, receipt, *, fill_only=False):
     """Bind explicit save, write result and both process identities to this physical copy."""
     def record(key):
         return json.loads((root/"evidence"/(key+".json")).read_bytes())
@@ -50,7 +50,11 @@ def saved_write(root, info, receipt):
             and disk["explicit"] is record("save") is record("save-returned") is True
             and receipt["reopened"] == record("reopened-diagnostics")
             and not any(receipt["reopened"][k] for k in ("drc", "ratlines")), "missing independent reopen or save")
-    if "ids" in written:
+    if fill_only:
+        require(set(written) == {"parents"} and type(written["parents"]) is list
+                and "returnVia" not in receipt and receipt["clean"] is True
+                and receipt["reopened"] == record("after-diagnostics"), "unverified fill-only repour")
+    elif "ids" in written:
         ids = written["ids"]
         require(receipt["explicitSave"] is True and receipt["after"] == receipt["reopened"] == record("write-diagnostics")
                 and type(ids) is list and all(type(k) is str and k for k in ids)
@@ -59,6 +63,37 @@ def saved_write(root, info, receipt):
         require(receipt["clean"] is True and receipt["reopened"] == record("after-diagnostics")
                 and written["viaId"] == receipt["returnVia"]["id"], "unverified repour")
     return written
+
+
+def repour_only(root, previous, snapshot, pcb, original_snapshot_sha, receipt_sha, snapshot_sha):
+    """Bind a second copy to the exact terminal repair and permit only POURED changes."""
+    evidence = root/"evidence"
+    raw = (evidence/"repour.json").read_bytes()
+    board, reopened = read(root)
+    parent = dict(board=sha(previous), snapshot=sha(snapshot), pcb=pcb)
+    require(parent["snapshot"] == original_snapshot_sha and sha(raw) == receipt_sha and sha(reopened) == snapshot_sha
+            and json.loads((evidence/"request.json").read_bytes()) == parent, "unbound repour inputs")
+    report = json.loads(raw)
+    current = dict(board=sha(board), snapshot=snapshot_sha, pcb=pcb)
+    parents = saved_write(root, current, report, fill_only=True)["parents"]
+    require(report["original"] == parent["board"] and len(parents) == len(set(parents))
+            == report["rebuilt"] == report["copper"]["pours"] == 89, "incomplete RFSoC repour")
+    old_id, old = geometry.documents(previous.decode())
+    new_id, new = geometry.documents(board.decode())
+    require(old_id == new_id == pcb and old.keys() == new.keys()
+            and all(old[k] == new[k] for k in old if k != pcb), "changed repour library")
+    before, after = old[pcb], new[pcb]
+    def paths(row):
+        # IDs regenerate on repour. The measured reference clearance requires identical copper.
+        return [{k: v for k, v in part.items() if k != "id"} for part in row["pourFill"]]
+
+    require(before.keys() == after.keys()
+            and all(before[k] == after[k] for k in before if k[0] != "POURED")
+            and {i for kind, i in after if kind == "POUR"} == set(parents) == geometry.keyed(after, "POURED").keys()
+            and sum(before[k] != after[k] for k in before) == report["changedPours"], "unexpected repour changes")
+    require(all(paths(before[k]) == paths(after[k]) for k in before if k[0] == "POURED"),
+            "repour changed copper geometry")
+    return board, reopened, current
 
 
 def updated(data, pair, plan):

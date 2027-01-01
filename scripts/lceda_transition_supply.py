@@ -332,19 +332,22 @@ def network(rail, planes, caps, tests, samples, out, *, frequencies=None, sheet=
                 ngspicePoints=actual.size, maxNgspiceRelative=error, numericalAgreement=error <= SPICE_TOLERANCE)
 
 
-def stage(root, verified, verified_sha256, *, terminal=None, terminal_sha256=None):
+def stage(root, verified, verified_sha256, *, terminal=None, terminal_sha256=None, repour=None):
     """Anchor the baseline or bind a changed copy to the protected-copper verification."""
     saved, = (root/"project/pcb").glob("*.epcb2")
     evidence = root/"evidence"
     text, raw = saved.read_bytes(), (evidence/"reopened.json").read_bytes()
     info = dict(board=source.digest(text), snapshot=source.digest(raw), pcb=RF24["pcb"])
     base = info
+    require(repour is None or terminal is not None, "missing terminal parent of repour")
     if terminal is not None:
         require(verified is not None, "missing verified terminal parent")
         channel = json.loads(source.frozen(terminal, terminal_sha256))
         receipt = read(evidence/"repair-verified.json")
         base = channel["parent"]
-        require(channel["verified"] == verified_sha256 and channel["inputs"] == info and base["pcb"] == info["pcb"]
+        require(("repour" in channel) == (repour is not None), "terminal repour scope mismatch")
+        expected = channel["inputs"] if repour is None else channel["repour"]["original"]
+        require(channel["verified"] == verified_sha256 and expected == info and base["pcb"] == info["pcb"]
                 and channel["request"] == receipt["request"] and base["board"] == receipt["baseline"]
                 and info["board"] == receipt["saved"] and receipt["explicitSave"] is True
                 and not receipt["reopened"]["ratlines"] and not receipt["reopened"]["drc"]
@@ -366,17 +369,22 @@ def stage(root, verified, verified_sha256, *, terminal=None, terminal_sha256=Non
         receipt = read(evidence/"repour.json")
         require(verified is None or receipt["returnVia"]["id"] == result["binding"]["viaId"], "wrong repoured via")
     native.saved_write(root, info, receipt)
+    if repour is not None:
+        text, raw, info = native.repour_only(repour, text, raw, info["pcb"], expected["snapshot"],
+                                             channel["repour"]["receiptSha256"], channel["inputs"]["snapshot"])
+        require(info == channel["inputs"], "repour differs from terminal channel")
     return text, raw, info
 
 
-def simulate(root, models, out, verified=None, verified_sha256=None, plots=None, terminal=None, terminal_sha256=None):
+def simulate(root, models, out, verified=None, verified_sha256=None, plots=None, terminal=None, terminal_sha256=None,
+             repour=None):
     import skrf
 
     modules = (source, load, load.geometry, load.geometry.native, load.geometry.readback, native, pdn, device)
     programs = [Path(__file__), *(Path(m.__file__) for m in modules)]
     hashes = {p.name: digest(p) for p in programs}
     def read_stage():
-        return stage(root, verified, verified_sha256, terminal=terminal, terminal_sha256=terminal_sha256)
+        return stage(root, verified, verified_sha256, terminal=terminal, terminal_sha256=terminal_sha256, repour=repour)
 
     text, raw, inputs = read_stage()
     data, stack, order, fills, proof = load.geometry.extract(text.decode(), json.loads(raw))
@@ -473,6 +481,7 @@ if __name__ == "__main__":
     parser.add_argument("--verified-sha256")
     parser.add_argument("--terminal", type=Path)
     parser.add_argument("--terminal-sha256")
+    parser.add_argument("--repour", type=Path, help="Follow the pinned terminal channel into its fill-only copy")
     summary = simulate(**vars(parser.parse_args()))
     print(json.dumps(summary))
     raise SystemExit(0 if summary["numericalAgreement"] else 1)
