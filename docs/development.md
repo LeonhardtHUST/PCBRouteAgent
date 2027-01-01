@@ -71,6 +71,8 @@ routeagent-lceda workboard runs/input/board.kicad_pcb \
 
 ## 从冻结请求生成计划并复算
 
+[多网回溯与电气反馈](lceda-candidate.md)说明如何比较完整候选、解释拥塞回退和复验 20 层试片。
+
 在完成上面的引擎配对后运行以下命令。样本随 World 的 v1 接口提供。请在私有目录中保留输入和输出，生成计划时选择全新的输出目录。
 
 ```bash
@@ -93,7 +95,7 @@ export LCEDA_ROUTING_AGENT_ENTRY="$LCEDA_CONNECT_ROOT/integrations/pcbworld-m1/a
 python scripts/verify.py exchange
 ```
 
-`exchange` 先核对样本的期望计划和独立复算，再用双层交叉算例验证后网受阻时能否换掉前网候选，最后运行控制器的 `test_agent_integration.Integration.test_offline`。该测试使用模拟编辑器采样和真实 IPC 求解，包含篡改工作板后拒绝恢复。它使用当前解释器并检查隔离模式加载的是本仓可编辑安装。控制器实际部署时保留虚拟环境解释器路径，避免将符号链接展开成系统 Python。
+`exchange` 先核对样本的期望计划和独立复算，再用双层三网交叉算例验证能否跳过无关网、改选阻塞通道的前网候选，最后运行控制器的 `test_agent_integration.Integration.test_offline`。该测试使用模拟编辑器采样和真实 IPC 求解，包含篡改工作板后拒绝恢复。它使用当前解释器并检查隔离模式加载的是本仓可编辑安装。控制器实际部署时保留虚拟环境解释器路径，避免将符号链接展开成系统 Python。
 
 控制器使用随包的 `agent_entry.py`，以 `python -I` 导入本仓 `load_request` 和 `run_workboard`。控制器冻结 config，由适配器生成证据及 result.json 交接数据。独立 `plan` 命令只输出离线计划，无权代替控制器的预检与授权。对同结构的控制器 agent 目录可用 `verify-plan` 复算 delta，控制器回执和实际宿主恢复仍由 lceda-connect 核验。
 
