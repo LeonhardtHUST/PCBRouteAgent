@@ -5,7 +5,10 @@ import tempfile
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
+
+import numpy as np
 
 from scripts import lceda_hdi_repair as repair
 from scripts.lceda_hdi_repair import reconcile
@@ -107,6 +110,129 @@ class SweepReplay(unittest.TestCase):
             probe.write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "records"):
                 run(entry)
+
+
+class CommonWindow(unittest.TestCase):
+    meshes = ("coarse", "fine", "laser")
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        candidates = {name: dict(inputDigest=name, lines=[], maxDelayPs=150) for name in ("none", "top")}
+        self.enterContext(patch.object(repair.patch_search, "extents", return_value=candidates))
+        self.rank = self.enterContext(patch.object(repair.patch_search, "rank", return_value={}))
+        self.enterContext(patch.object(repair.wave, "model", return_value={}))
+        self.audit = self.enterContext(patch.object(repair.wave, "analyze", side_effect=self.analyze))
+        self.probes = self.enterContext(patch.object(repair.wave, "recorded_samples", side_effect=self.samples))
+        self.sweeps = [self.pin(name, "gaussian") for name in candidates]
+        self.pulses = [self.pin(name, "bipolar") for name in candidates]
+
+    def pin(self, name, pulse):
+        folder = self.root/f"{name}-{pulse}"
+        folder.mkdir()
+        (folder/"model.json").write_text("{}")
+        levels = self.meshes[:2] if pulse == "dual" else self.meshes
+        for mesh in levels:
+            for i in (1, 2):
+                drive = folder/f"{mesh}-{i}"
+                drive.mkdir()
+                for file in repair.wave.RAW_FILES:
+                    (drive/file).write_text(file)
+        summary = dict.fromkeys(levels, {})
+        summary.update(inputDigest=name, rawSha256=repair.wave.raw_hashes(folder), diagnostics={})
+        if pulse == "bipolar":
+            summary.update(excitation=pulse, pulseHz=dict(center=1.9e9, max=1.9e9),
+                           maxSteps=120000, fineMaxSteps=180000, laserMaxSteps=390000)
+        path = folder/"summary.json"
+        path.write_text(json.dumps(summary))
+        return name, path, hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def analyze(self, root, model, laser, audit, bipolar):
+        self.assertTrue(audit)
+        return dict.fromkeys(self.meshes if laser else self.meshes[:2], {}), {}
+
+    def samples(self, root, model, drive, *, laser, audit, bipolar):
+        self.assertTrue(audit)
+        self.assertEqual(laser, root.name.startswith("laser"))
+        self.assertEqual(bipolar, root.parent.name.endswith("bipolar"))
+        base = 110 if root.parent.name.startswith("top-") else 100
+        delay = base + 10*self.meshes.index(root.name.split("-")[0]) + 5*bipolar
+        t = np.arange(800)*1e-11
+        probes = []
+        for port in range(2):
+            for shift in (0, 2e-13):
+                time = t + shift
+                if root.parent.name == "top-bipolar" and laser and drive == port == 1 and shift:
+                    time = time[:601]
+                offset = 0 if port == drive else (delay if drive == 0 else 190)*1e-12
+                v = np.exp(-((time-1e-9-offset)/1e-10)**2)
+                if port != drive:
+                    v += .1*np.exp(-((time-7e-9)/1e-10)**2)
+                probes.append((time, v if not shift else v/(50 if port == drive else -50)))
+        return probes, {}
+
+    def test_both_pulses_share_the_shortest_probe_across_extents_and_meshes(self):
+        args = ({}, dict(lines=[]), "LED_X", 1.4)
+        repair.compare(*args, self.sweeps, pulse_checks=self.pulses)
+        self.probes.assert_not_called()
+        self.assertNotIn("common_window", self.rank.call_args.kwargs)
+        for sweeps, refinements in ((self.sweeps, []), ([self.pin(n, "dual") for n, *_ in self.sweeps], self.sweeps)):
+            self.probes.reset_mock()
+            result = repair.compare(*args, sweeps, refinements, self.pulses, common_window=True)
+            self.assertEqual(result["pulseSha256"], {n: sha for n, _, sha in self.pulses})
+            self.assertEqual(self.probes.call_count, 24)
+            windows = self.rank.call_args.kwargs["common_window"]
+            self.assertEqual(set(windows), {"none", "top"})
+            for name, base in (("none", 100), ("top", 110)):
+                entry = windows[name]
+                self.assertEqual(entry["cutoffS"], 600*1e-11 + 2e-13)
+                for pulse, offset in (("gaussian", 0), ("bipolar", 5)):
+                    for i, mesh in enumerate(self.meshes):
+                        trace = entry["delaysPs"][pulse][mesh]
+                        self.assertEqual(len(trace), len(repair.wave.FREQ))
+                        np.testing.assert_allclose(trace, base + 10*i + offset, atol=1e-9)
+
+    def test_reject_missing_checks_or_meshes(self):
+        for sweeps, pulses in (([], self.pulses), (self.sweeps, [])):
+            with self.assertRaisesRegex(ValueError, "--pulse-check"):
+                repair.study(SimpleNamespace(sweep=sweeps, pulse_check=pulses, common_window=True))
+        for sweeps, pulses in ((self.sweeps, self.pulses[:1]), (self.sweeps[:1], self.pulses),
+                               ([self.sweeps[0], self.pin("top", "dual")], self.pulses)):
+            with self.assertRaisesRegex(ValueError, "common window requires"):
+                repair.compare({}, dict(lines=[]), "LED_X", 1.4, sweeps, pulse_checks=pulses, common_window=True)
+        with self.assertRaisesRegex(ValueError, "repeated three-mesh"):
+            repair.compare({}, dict(lines=[]), "LED_X", 1.4, self.sweeps, self.sweeps, self.pulses, common_window=True)
+        self.probes.assert_not_called()
+        self.rank.assert_not_called()
+
+    def test_reject_truncating_the_longer_excitation(self):
+        def shorter(root, *args, **kwargs):
+            probes, stats = self.samples(root, *args, **kwargs)
+            if root.parent.name == "none-gaussian":
+                probes = [(t[:401], v[:401]) for t, v in probes]
+            return probes, stats
+
+        self.probes.side_effect = shorter
+        with self.assertRaisesRegex(ValueError, "short common window"):
+            repair.compare({}, dict(lines=[]), "LED_X", 1.4, self.sweeps,
+                           pulse_checks=self.pulses, common_window=True)
+        self.rank.assert_not_called()
+
+    def test_reject_changed_records_after_full_audit_and_during_truncation(self):
+        probe = self.root/"none-gaussian/coarse-1/port_it_1"
+        for mock, original, reason in ((self.audit, self.analyze, "changed common window records"),
+                                       (self.probes, self.samples, "records changed during common window")):
+            def changed(*args, **kwargs):
+                if args[0].name in ("top-bipolar", "laser-2"):
+                    probe.write_text("changed")
+                return original(*args, **kwargs)
+
+            mock.side_effect = changed
+            with self.assertRaisesRegex(ValueError, reason):
+                repair.compare({}, dict(lines=[]), "LED_X", 1.4, self.sweeps,
+                               pulse_checks=self.pulses, common_window=True)
+            mock.side_effect = original
+            probe.write_text(probe.name)
+        self.rank.assert_not_called()
 
 
 class PostRepair(unittest.TestCase):

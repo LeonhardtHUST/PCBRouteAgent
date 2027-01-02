@@ -23,6 +23,9 @@ LASER_STEPS = 144000
 BIPOLAR_EXPR = "(2.5e9*t-6)*exp(-((2.5e9*t-6)^2))"
 BIPOLAR_HZ = CENTER + CUTOFF
 BIPOLAR_STEPS = {"coarse": 120000, "fine": 180000, "laser": 390000}
+INTERMEDIATE_STEPS = 240000
+RAW_FILES = ("geometry.xml", "solver.log", "openEMS_stats.txt", "openEMS_run_stats.txt",
+             "et", "ht", "port_ut_1", "port_ut_2", "port_it_1", "port_it_2")
 
 
 def check(test, message):
@@ -180,18 +183,20 @@ def laser_vias(m):
     return vias
 
 
-def refine_laser(lines, m):
+def refine_laser(lines, m, diameter_cells=4):
     # Nest the local mesh in the existing fine mesh, leaving z and both ports fixed.
+    check(diameter_cells in (2, 4), "unsupported laser subdivision")
     axes = [set(axis) for axis in lines]
     for via in laser_vias(m):
         for i, c in enumerate(via["xy"]):
             check(c in axes[i], "laser center off grid")
-            axes[i].update(c + j*via["radius"]/2 for j in (-2, -1, 1, 2))
+            axes[i].update(c + j*via["radius"]/2 for j in range(-2, 3, 4//diameter_cells))
     return [sorted(axis) for axis in axes]
 
 
-def laser_resolution(lines, m, cs=None):
-    """Require a four-cell diameter in x and y and both axial segments in each via."""
+def laser_resolution(lines, m, cs=None, diameter_cells=4):
+    """Require the selected diameter in x and y and both axial segments in each via."""
+    check(diameter_cells in (2, 4), "unsupported laser subdivision")
     check(math.prod(map(len, lines)) <= 650000 and min(min(np.diff(x)) for x in lines) >= .0254-1e-12,
           "laser mesh outside budget")
     resolved = []
@@ -199,14 +204,14 @@ def laser_resolution(lines, m, cs=None):
         bounds = [(c-via["radius"], c+via["radius"]) for c in via["xy"]]
         bounds.append(sorted(m["z"][k] for k in via["span"]))
         axes = []
-        for axis, (a, b), cells in zip(lines, bounds, (4, 4, 2), strict=True):
+        for axis, (a, b), cells in zip(lines, bounds, (diameter_cells, diameter_cells, 2), strict=True):
             local = [q for q in axis if a-1e-10 <= q <= b+1e-10]
             check(len(local) == cells+1 and np.allclose(local, np.linspace(a, b, cells+1), rtol=0, atol=1e-10),
                   "unresolved laser diameter or depth")
             axes.append(local)
         x, y, z = axes
         if cs is not None:
-            # Check all nine interior axial edges in both slices, excluding points on the cylinder wall.
+            # Exclude points on the cylinder wall from the interior metal check.
             for a in x[1:-1]:
                 for b in y[1:-1]:
                     for lo, hi in zip(z, z[1:]):
@@ -217,7 +222,7 @@ def laser_resolution(lines, m, cs=None):
     return resolved
 
 
-def geometry(cs, m, fine, laser=False):
+def geometry(cs, m, fine, laser=False, diameter_cells=4):
     z = m["z"]
     board = cs.AddMaterial("FR4", epsilon=4.5)
     board.AddBox([14, -18, z[2]], [24, -1, z[1]], priority=1)
@@ -267,12 +272,12 @@ def geometry(cs, m, fine, laser=False):
           "mesh outside budget")
     if laser:
         check(fine, "laser refinement requires fine mesh")
-        lines = refine_laser(lines, m)
+        lines = refine_laser(lines, m, diameter_cells)
         for i, axis in enumerate(lines):
             grid.SetLines(i, axis)
     check(not cs.Update(), "invalid CSXCAD")
     if laser:
-        laser_resolution([grid.GetLines(i) for i in range(3)], m, cs)
+        laser_resolution([grid.GetLines(i) for i in range(3)], m, cs, diameter_cells)
     for via in m["vias"]:
         # A solid barrel must occupy at least one axial edge, including both laser vias.
         x, y = [min(lines[i], key=lambda a: abs(c-a)) for i, c in enumerate(via["xy"])]
@@ -285,20 +290,22 @@ def geometry(cs, m, fine, laser=False):
     return list(map(len, lines))
 
 
-def setup(m, fine, drive, laser, bipolar=False):
+def setup(m, fine, drive, laser, bipolar=False, diameter_cells=4):
     from CSXCAD import ContinuousStructure
     from openEMS import openEMS
 
+    check(diameter_cells == 4 or (diameter_cells == 2 and fine and laser and bipolar), "invalid laser control")
     cs = ContinuousStructure()
     sim = openEMS(NrTS=LASER_STEPS if laser else STEPS, EndCriteria=1e-8, OverSampling=60)
     sim.SetCSX(cs)
     if bipolar:
         sim.SetCustomExcite(BIPOLAR_EXPR, BIPOLAR_HZ, BIPOLAR_HZ)
-        sim.SetNumberOfTimeSteps(BIPOLAR_STEPS["laser" if laser else "fine" if fine else "coarse"])
+        level = "laser" if laser else "fine" if fine else "coarse"
+        sim.SetNumberOfTimeSteps(INTERMEDIATE_STEPS if diameter_cells == 2 else BIPOLAR_STEPS[level])
     else:
         sim.SetGaussExcite(CENTER, CUTOFF)
     sim.SetBoundaryCond(["MUR"]*6)
-    size = geometry(cs, m, fine, laser)
+    size = geometry(cs, m, fine, laser, diameter_cells)
     ports = []
     for i, p in enumerate(m["pads"]):
         x, y = p["x"], p["y"]
@@ -308,9 +315,9 @@ def setup(m, fine, drive, laser, bipolar=False):
     return sim, ports, size
 
 
-def solve(m, out, fine, drive, laser=False, bipolar=False):
+def solve(m, out, fine, drive, laser=False, bipolar=False, diameter_cells=4):
     out.mkdir()
-    sim, _, size = setup(m, fine, drive, laser, bipolar)
+    sim, _, size = setup(m, fine, drive, laser, bipolar, diameter_cells)
     sim.Write2XML(str(out/"geometry.xml"))
     print(out, size, flush=True)
     cwd = Path.cwd()
@@ -365,7 +372,12 @@ def recorded_samples(root, m, drive, laser=False, audit=False, bipolar=False):
     doc = ElementTree.parse(root/"geometry.xml")
     check_ground(doc, m)
     size = [int(doc.find(f".//{axis}Lines").get("Qty")) for axis in "XYZ"]
-    limit = BIPOLAR_STEPS[root.name.split("-")[0]] if bipolar else LASER_STEPS if laser else STEPS
+    level = root.name.split("-")[0]
+    if level == "intermediate":
+        check(laser and bipolar, "invalid intermediate drive")
+        limit = INTERMEDIATE_STEPS
+    else:
+        limit = BIPOLAR_STEPS[level] if bipolar else LASER_STEPS if laser else STEPS
     check(math.prod(size) == cells and 0 < dt < 1e-9 and steps.is_integer() and 0 < steps <= limit,
           "inconsistent mesh")
     extra = {}
@@ -377,7 +389,7 @@ def recorded_samples(root, m, drive, laser=False, audit=False, bipolar=False):
               and f"Max. number of timesteps: {limit} (" in log,
               "inconsistent recorded grid or time")
     if laser:
-        extra["laserVias"] = laser_resolution(lines, m)
+        extra["laserVias"] = laser_resolution(lines, m, diameter_cells=2 if level == "intermediate" else 4)
     pulse = doc.find("./FDTD/Excitation")
     source, = doc.findall(".//Properties/Excitation")
     check(source.get("Name") == f"port_excite_{drive+1}", "incorrect drive")
@@ -500,7 +512,8 @@ def audit_network(root, m, name, stats, s, bipolar=False):
         xml = Path(temp)/"expected.xml"
         for i, drive in enumerate(stats):
             folder = root/f"{name}-{i+1}"
-            sim, ports, size = setup(m, name != "coarse", i, name == "laser", bipolar)
+            sim, ports, size = setup(m, name != "coarse", i, name in ("laser", "intermediate"), bipolar,
+                                     2 if name == "intermediate" else 4)
             check(drive["size"] == size, "recorded mesh dimensions")
             sim.Write2XML(str(xml))
             expected, actual = [ElementTree.canonicalize(from_file=p, exclude_tags={"FillColor", "EdgeColor"})
@@ -516,7 +529,8 @@ def audit_network(root, m, name, stats, s, bipolar=False):
 
 
 def read_network(root, m, name, audit, bipolar=False):
-    waves, stats = zip(*(recorded_samples(root/f"{name}-{i+1}", m, i, name == "laser", audit, bipolar)
+    laser = name in ("laser", "intermediate")
+    waves, stats = zip(*(recorded_samples(root/f"{name}-{i+1}", m, i, laser, audit, bipolar)
                          for i in range(2)), strict=True)
     check(stats[0]["size"] == stats[1]["size"] and stats[0]["timestepS"] == stats[1]["timestepS"],
           "drive mesh mismatch")
@@ -536,14 +550,34 @@ def network(root, m, name):
     return read_network(root, m, name, audit=False)[:2]
 
 
+def truncate_network(drives, end, *, bipolar=False):
+    """Keep the staggered samples up to the common cutoff, without interpolation."""
+    check(math.isfinite(end) and end > 0, "invalid cutoff")
+    cropped = []
+    for drive in drives:
+        series = []
+        for t, v in drive:
+            n = np.searchsorted(t, end, side="right")
+            check(n >= 2 and t[-1] >= end and (not bipolar or t[n-1] >= 12/2.5e9), "short common window")
+            series.append((t[:n], v[:n]))
+        cropped.append(series)
+    return transform(cropped, 1.)[0]
+
+
+def phase_delay_ps(matrix):
+    from route_agent.integrations.lceda import patch_search
+
+    check(matrix.shape == (len(FREQ), 2, 2) and np.isfinite(matrix).all()
+          and np.all(matrix[:, 0, 1] != 0), "invalid two-port spectrum")
+    samples = [dict(frequencyHz=float(f), s21=[float(z.real), float(z.imag)])
+               for f, z in zip(FREQ, matrix[:, 1, 0], strict=True)]
+    return patch_search._phase_delay(samples)[1]
+
+
 def matched_window(*meshes):
     """Compare all three meshes through the shortest probe record, without interpolation."""
     end = min(t[-1] for mesh in meshes for drive in mesh for t, _ in drive)
-    matched = []
-    for mesh in meshes:
-        drives = [[(t[t <= end], v[t <= end]) for t, v in drive] for drive in mesh]
-        matched.append(transform(drives, 1.)[0])
-    coarse, fine, laser = matched
+    coarse, fine, laser = (truncate_network(mesh, end) for mesh in meshes)
     return dict(cutoffS=end, coarseToFineDelta=abs(fine-coarse).max(), laserDelta=abs(laser-fine).max())
 
 
@@ -554,7 +588,8 @@ def raw_hashes(root):
 
 def run_drive(m, root, name, drive, bipolar=False):
     folder = root/f"{name}-{drive+1}"
-    solve(m, folder, name != "coarse", drive, name == "laser", bipolar)
+    solve(m, folder, name != "coarse", drive, name in ("laser", "intermediate"), bipolar,
+          2 if name == "intermediate" else 4)
     # Freeze each completed drive before the worker starts the next level.
     return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in sorted(folder.iterdir()) if p.is_file()}
@@ -606,9 +641,7 @@ def reuse_sweeps(root, m, args):
         check(args.repair and args.repair_sha256 and re.fullmatch(
             "[0-9a-f]{64}", pinned(args.repair, args.repair_sha256).get("readbackSha256") or ""),
             "replacement repair requires independent readback")
-    files = ("geometry.xml", "solver.log", "openEMS_stats.txt", "openEMS_run_stats.txt",
-             "et", "ht", "port_ut_1", "port_ut_2", "port_it_1", "port_it_2")
-    expected = {f"{level}-{i}/{file}" for level in ("coarse", "fine") for i in (1, 2) for file in files}
+    expected = {f"{level}-{i}/{file}" for level in ("coarse", "fine") for i in (1, 2) for file in RAW_FILES}
     check(set(old["rawSha256"]) == expected, "incomplete two-level raw evidence")
     for key in sorted(expected):
         src, dest = source/key, root/key
@@ -669,6 +702,80 @@ def summarize(root, m, args):
     print(json.dumps(diagnostics, allow_nan=False))
 
 
+def control_source(m, args):
+    path, digest = args.intermediate
+    source = Path(path).parent
+    old = pinned(Path(path), digest)
+    readback = pinned(args.repair, args.repair_sha256).get("readbackSha256") if args.repair else None
+    check(old["status"] == "HOLD" and old["productAcceptance"] is None and old["refinements"] == 2
+          and old["excitation"] == "bipolar" and old["inputDigest"] == m["inputDigest"]
+          and old["pulseHz"] == dict(center=BIPOLAR_HZ, max=BIPOLAR_HZ)
+          and [old[k] for k in ("maxSteps", "fineMaxSteps", "laserMaxSteps")] == list(BIPOLAR_STEPS.values())
+          and old["reportSha256"] == args.report_sha256 and old["repairSha256"] == args.repair_sha256
+          and re.fullmatch("[0-9a-f]{64}", readback or "") and old["repairReadbackSha256"] == readback
+          and (source/"model.json").read_bytes() == json.dumps(m, indent=2).encode(),
+          "expected a bipolar study of the same reopened repair")
+    expected = {f"{k}-{i}/{file}" for k in BIPOLAR_STEPS for i in (1, 2) for file in RAW_FILES}
+    check(old["rawSha256"].keys() == expected and old["rawSha256"] == raw_hashes(source),
+          "incomplete or changed source drives")
+    return source, old
+
+
+def control_grid(root, name):
+    doc = ElementTree.parse(root/f"{name}-1"/"geometry.xml")
+    axes = [set(map(float, doc.find(f".//{axis}Lines").text.split(","))) for axis in "XYZ"]
+    probes = [re.findall(r"coordinates: \(([^)]+)\) m", (root/f"{name}-{i}"/file).read_text())
+              for i in (1, 2) for file in RAW_FILES if file.startswith("port_")]
+    check(all(len(p) == 2 for p in probes) and probes[:4] == probes[4:], "inconsistent drive probes")
+    return axes, probes
+
+
+def control_deltas(matrices):
+    delays = {k: phase_delay_ps(s) for k, s in matrices.items()}
+    changes = {}
+    for left, right in (("fine", "intermediate"), ("intermediate", "laser"), ("fine", "laser")):
+        ds = abs(matrices[right]-matrices[left])
+        dt = abs(delays[right]-delays[left])
+        f, i, j = np.unravel_index(ds.argmax(), ds.shape)
+        changes[f"{left}-{right}"] = dict(maxComplexDelta=ds.max(), element=f"s{i+1}{j+1}", frequencyHz=FREQ[f],
+                                          maxDelayDeltaPs=dt.max(), delayFrequencyHz=FREQ[dt.argmax()])
+    return dict(delaysPs={k: v.tolist() for k, v in delays.items()}, changes=changes,
+                maxSingularValue=max(np.linalg.svd(s, compute_uv=False).max() for s in matrices.values()))
+
+
+def summarize_control(root, m, args, raw):
+    """Compare nested transverse meshes on the same repaired board and bipolar excitation."""
+    source, old = control_source(m, args)
+    expected = {f"intermediate-{i}/{file}" for i in (1, 2) for file in RAW_FILES}
+    check(raw.keys() == expected and raw == raw_hashes(root), "incomplete or changed intermediate drives")
+    levels, matrices, waves, native = {}, {}, {}, {}
+    previous = None
+    for name, folder in (("fine", source), ("intermediate", root), ("laser", source)):
+        level, s, drives = read_network(folder, m, name, True, True)
+        if name != "intermediate":
+            check(json.loads(json.dumps(level)) == old[name], "source replay mismatch")
+        native[name] = audit_network(folder, m, name, level["drives"], s, True)
+        axes, probes = control_grid(folder, name)
+        if previous:
+            (x, y, z), points = previous
+            check(x < axes[0] and y < axes[1] and z == axes[2] and points == probes, "changed grid or probes")
+        previous = axes, probes
+        levels[name], matrices[name], waves[name] = level, s, drives
+    end = min(t[-1] for mesh in waves.values() for drive in mesh for t, _ in drive)
+    common = {k: truncate_network(w, end, bipolar=True) for k, w in waves.items()}
+    record = dict(status="HOLD", productAcceptance=None, convergenceEstablished=False, inputDigest=m["inputDigest"],
+                  sourceSummarySha256=args.intermediate[1], repairReadbackSha256=old["repairReadbackSha256"],
+                  rawSha256=raw, excitation="bipolar", intermediateMaxSteps=INTERMEDIATE_STEPS,
+                  intermediate=levels["intermediate"], maxCalcPortDiff=native,
+                  energyDecayed=all(d["energyDecayed"] for level in levels.values() for d in level["drives"]),
+                  full=control_deltas(matrices), common=dict(cutoffS=end, **control_deltas(common)))
+    check(model(*read_inputs(args)) == m and (root/"model.json").read_bytes() == json.dumps(m, indent=2).encode()
+          and control_source(m, args)[1] == old and raw == raw_hashes(root), "control inputs changed")
+    with (root/"control.json").open("x") as stream:
+        json.dump(record, stream, indent=2, allow_nan=False)
+    print(json.dumps(record["common"]["changes"], allow_nan=False))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("run", "report", "out", "geometry", "repair"):
@@ -679,12 +786,18 @@ def main():
     parser.add_argument("--bipolar", action="store_true", help="Repeat all three meshes with a zero-area derivative pulse")
     parser.add_argument("--reuse-sweeps", nargs=2, metavar=("SUMMARY", "SHA256"),
                         help="With --laser, replay a pinned two-level study and solve only the laser mesh")
+    parser.add_argument("--intermediate", nargs=2, metavar=("SUMMARY", "SHA256"),
+                        help="Add a two-cell control to a pinned bipolar study of a reopened repair")
     args = parser.parse_args()
+    if args.intermediate and (args.laser or args.bipolar or args.reuse_sweeps):
+        parser.error("--intermediate is a separate bipolar control")
     if args.bipolar and (not args.laser or args.reuse_sweeps):
         parser.error("--bipolar requires --laser and fresh drives")
     if args.reuse_sweeps and not args.laser:
         parser.error("--reuse-sweeps requires --laser")
     m = model(*read_inputs(args))
+    if args.intermediate:
+        control_source(m, args)
     out = args.out.resolve()
     out.mkdir()
     (out/"model.json").write_text(json.dumps(m, indent=2))
@@ -693,12 +806,18 @@ def main():
     if args.reuse_sweeps:
         raw = reuse_sweeps(out, m, args)
         levels = ("laser",)
-    with ProcessPoolExecutor(max_workers=2 if args.laser else 4) as pool:
+    if args.intermediate:
+        levels = ("intermediate",)
+        args.bipolar = True
+    with ProcessPoolExecutor(max_workers=2 if args.laser or args.intermediate else 4) as pool:
         runs = [pool.submit(run_drive, m, out, name, drive, args.bipolar) for name in levels for drive in range(2)]
         for task in runs:
             raw.update(task.result())
     check(raw == raw_hashes(out), "raw data changed after simulation")
-    summarize(out, m, args)
+    if args.intermediate:
+        summarize_control(out, m, args, raw)
+    else:
+        summarize(out, m, args)
 
 
 if __name__ == "__main__":

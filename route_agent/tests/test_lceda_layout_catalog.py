@@ -16,7 +16,9 @@ class CatalogTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.books = self.root / "inputs"
         self.books.mkdir()
-        self.output = self.root / "output"
+        # Exercise the checkout policy even when TMPDIR itself is inside the real checkout.
+        self.enterContext(patch.object(catalog, "ROOT", self.root))
+        self.output = self.root / "runs" / "output"
         self.source = self.books / "renamed.djvu"
         self.source.write_bytes(b"synthetic")
         self.index = self.root / "index"
