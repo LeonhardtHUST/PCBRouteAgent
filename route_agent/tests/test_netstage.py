@@ -8,12 +8,14 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from route_agent.core.session import BoardSession
 from route_agent.core.types import AutorouteRequest, AutorouteResult, NetRequest, ViaRec
 from route_agent.engines.sim.driver import SimDriver
-from route_agent.loop.netstage import FENCE_MARGIN_MM, NetStage, RoutingUnavailable, net_requests, resolve_routing
+from route_agent.exec.executor import ScriptedDetailed
+from route_agent.loop.netstage import FENCE_MARGIN_MM, NetStage, RoutingUnavailable, edge_joined, net_requests, resolve_routing
 from route_agent.schema.tasks import DetailedSubtask, StageSpec
 from route_agent.testing.conformance import standard_sim_board
 
@@ -216,6 +218,167 @@ class TestSessionAutoroute(unittest.TestCase):
         res = s.autoroute(AutorouteRequest(nets=[NetRequest(code["N1"])]))
         self.assertEqual((res.ok, res.rolled_back, "router crashed" in res.reason), (False, True, True))
         self.assertEqual(s._copper_signature(code.values()), before)
+
+
+    def test_unknown_net_rejected_without_calling_backend_or_touching_board(self):
+        n1 = self.code["N1"]
+        before = self.s.driver.recovery_evidence()
+        with patch.object(self.s.driver, "autoroute", wraps=self.s.driver.autoroute) as backend:
+            res = self.s.autoroute(AutorouteRequest(nets=[NetRequest(n1), NetRequest(999999)]))
+            backend.assert_not_called()
+        self.assertFalse(res.ok)
+        self.assertFalse(res.rolled_back)
+        self.assertIn("unknown net codes [999999]", res.reason)
+        self.assertEqual(len(res.nets), 2)
+        self.assertTrue(all(r.status != "routed" and r.status == "failed" for r in res.nets))
+        bad = next(r for r in res.nets if r.net_code == 999999)
+        self.assertEqual((bad.groups_before, bad.groups_after), (-1, -1))
+        self.assertFalse(bad.already_connected or bad.newly_connected)
+        self.assertEqual(self.s.driver.recovery_evidence(), before)
+        self.assertEqual(self.s.tracks(n1), [])
+
+    def test_known_net_missing_from_pad_groups_baseline_rejected(self):
+        n1, n2 = self.code["N1"], self.code["N2"]
+        real_groups = self.s.driver.pad_groups
+
+        def omit_n2():
+            out = real_groups()
+            out.pop(n2, None)
+            return out
+
+        with patch.object(self.s.driver, "pad_groups", omit_n2):
+            with patch.object(self.s.driver, "autoroute", wraps=self.s.driver.autoroute) as backend:
+                res = self.s.autoroute(AutorouteRequest(nets=[NetRequest(n1), NetRequest(n2)]))
+                backend.assert_not_called()
+        self.assertFalse(res.ok)
+        self.assertFalse(res.rolled_back)
+        self.assertIn("unobserved or empty baseline pad groups", res.reason)
+        r2 = next(r for r in res.nets if r.net_code == n2)
+        self.assertEqual((r2.groups_before, r2.groups_after, r2.status), (-1, -1, "failed"))
+        self.assertEqual(self.s.tracks(n1), [])
+
+    def test_missing_post_run_pad_group_measurement_rolls_back(self):
+        n1 = self.code["N1"]
+        real_groups = self.s.driver.pad_groups
+        before = self.s.driver.recovery_evidence()
+        seq = {"n": 0}
+
+        def scripted():
+            seq["n"] += 1
+            out = real_groups()
+            if seq["n"] == 2:  # post-run measurement drops N1; restore verification sees baseline again
+                out.pop(n1, None)
+            return out
+
+        with patch.object(self.s.driver, "pad_groups", scripted):
+            res = self.s.autoroute(AutorouteRequest(nets=[NetRequest(n1)]))
+        self.assertFalse(res.ok)
+        self.assertTrue(res.rolled_back, res.reason)
+        self.assertIn("missing or empty pad-group measurement", res.reason)
+        self.assertEqual(res.nets[0].status, "failed")
+        self.assertFalse(res.nets[0].newly_connected)
+        self.assertEqual(self.s.driver.recovery_evidence(), before)
+
+    def test_already_connected_and_newly_routed_reported_separately(self):
+        n1, n2 = self.code["N1"], self.code["N2"]
+        first = self.s.autoroute(AutorouteRequest(nets=[NetRequest(n1)]))
+        self.assertTrue(first.ok, first.reason)
+        self.assertEqual((first.nets[0].status, first.nets[0].newly_connected, first.nets[0].already_connected),
+                         ("routed", True, False))
+        tracks_after_first = len(self.s.tracks(n1))
+        res = self.s.autoroute(AutorouteRequest(nets=[NetRequest(n1), NetRequest(n2)]))
+        self.assertTrue(res.ok, res.reason)
+        r1, r2 = res.nets
+        self.assertEqual((r1.status, r1.groups_before, r1.groups_after), ("already_connected", 1, 1))
+        self.assertEqual((r1.already_connected, r1.newly_connected, r1.tracks_added, r1.vias_added), (True, False, 0, 0))
+        self.assertEqual((r2.status, r2.groups_after), ("routed", 1))
+        self.assertGreater(r2.groups_before, 1)
+        self.assertEqual((r2.already_connected, r2.newly_connected), (False, True))
+        self.assertGreaterEqual(r2.tracks_added, 1)
+        self.assertEqual(len(self.s.tracks(n1)), tracks_after_first)
+
+    def test_failed_transaction_on_already_connected_net_never_reports_routed_or_already(self):
+        n1, n2 = self.code["N1"], self.code["N2"]
+        self.s.select_net(n1)
+        self.s.start_route(2, 2, "TOP")
+        self.s.route_to(18, 2)
+        self.s.end_net()
+        self.assertEqual(self.s.pad_groups([n1])[n1], 1)
+        before = self.s.driver.recovery_evidence()
+
+        # protected N2 is modified underneath -> rollback must report failed, never already_connected/routed
+        def bad_autoroute(drv, request):
+            for t in list(drv.model.tracks):
+                if t.net_code == n2:
+                    drv.model.tracks.remove(t)
+            drv._changed()
+            return AutorouteResult(ok=True)
+
+        with patch.object(self.s.driver, "autoroute", bad_autoroute):
+            res = self.s.autoroute(AutorouteRequest(nets=[NetRequest(n1)], protected=[n2]))
+        self.assertFalse(res.ok)
+        self.assertTrue(res.rolled_back, res.reason)
+        self.assertEqual(res.nets[0].status, "failed")
+        self.assertFalse(res.nets[0].already_connected or res.nets[0].newly_connected)
+        self.assertEqual(self.s.driver.recovery_evidence(), before)
+
+
+class TestEdgeJoinedLayers(unittest.TestCase):
+    """Cross-layer XY coincidence without covering copper is not a joined edge."""
+
+    def _board(self, via_layers):
+        b = {"layers": ["TOP", "I1", "BOTTOM"], "bbox": [0, 0, 20, 20],
+             "pads": [{"ref": "A", "pad": "1", "x": 2, "y": 2, "net": "N", "layers": ["TOP"]},
+                      {"ref": "B", "pad": "1", "x": 18, "y": 2, "net": "N", "layers": ["BOTTOM"]}],
+             "tracks": [{"net": "N", "layer": "TOP", "x1": 2, "y1": 2, "x2": 18, "y2": 2, "width": .2}],
+             "vias": ([{"x": 18, "y": 2, "net": "N", "diameter": .6, "drill": .3, "layers": via_layers}]
+                      if via_layers else [])}
+        return b
+
+    def _task(self, target_layer="BOTTOM"):
+        return SimpleNamespace(
+            source_anchors=[{"x_mm": 2, "y_mm": 2, "layers": ["TOP"]}],
+            target_anchors=[{"x_mm": 18, "y_mm": 2, "layers": [target_layer]}],
+            stages=[SimpleNamespace(layer=target_layer)])
+
+    def test_cross_layer_same_xy_without_via_not_joined(self):
+        s = BoardSession(SimDriver(self._board(None)))
+        try:
+            self.assertEqual(s.driver.pad_groups()[1], 2)
+            t = self._task("BOTTOM")
+            self.assertFalse(edge_joined(s, t))
+            # hop executor shares the same layer-aware predicate
+            ex = ScriptedDetailed.__new__(ScriptedDetailed)
+            ex._call = lambda name, **kw: {"points": s.driver.connected_points(kw["x"], kw["y"], kw["layer"])}
+            self.assertFalse(ex._edge_joined(t))
+        finally:
+            s.close()
+
+    def test_through_via_covers_bottom_and_joins(self):
+        s = BoardSession(SimDriver(self._board(["TOP", "I1", "BOTTOM"])))
+        try:
+            self.assertEqual(s.driver.pad_groups()[1], 1)
+            self.assertTrue(edge_joined(s, self._task("BOTTOM")))
+        finally:
+            s.close()
+
+    def test_blind_via_only_joins_layers_in_its_span(self):
+        s = BoardSession(SimDriver(self._board(["TOP", "I1"])))
+        try:
+            self.assertFalse(edge_joined(s, self._task("BOTTOM")))
+            self.assertTrue(edge_joined(s, self._task("I1")))
+        finally:
+            s.close()
+
+    def test_top_only_target_covered_by_top_copper_still_joins(self):
+        # Control: same-layer reachability is preserved when source and target layers match.
+        b = self._board(None)
+        b["pads"][1]["layers"] = ["TOP"]
+        s = BoardSession(SimDriver(b))
+        try:
+            self.assertTrue(edge_joined(s, self._task("TOP")))
+        finally:
+            s.close()
 
 
 class TestStageInTheLoop(unittest.TestCase):

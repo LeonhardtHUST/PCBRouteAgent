@@ -15,6 +15,36 @@ import math
 from route_agent.guide.geometry import center, normalize, shrink
 
 
+def edge_anchors_joined(points_for_layer, task, tol: float = 1e-3) -> bool:
+    """True when one committed copper group reaches an anchor pair on a shared layer.
+
+    ``points_for_layer(x, y, layer)`` returns ``(x, y, layer)`` entries of the copper group at
+    that point, one entry per copper layer an item occupies. Matching only XY would equate a
+    TOP track end directly above a BOTTOM pad with a real via/track junction; the returned
+    entry's layer must also belong to the target anchor's layers (and reach it from a source
+    layer). A blind via therefore only joins the layers it actually spans.
+    """
+    stages = list(getattr(task, "stages", None) or [])
+    targets = []
+    for a in task.target_anchors:
+        layers = list(a.get("layers") or ([stages[-1].layer] if stages else []))
+        if layers:
+            targets.append((float(a["x_mm"]), float(a["y_mm"]), set(layers)))
+    if not targets:
+        return False
+    for a in task.source_anchors:
+        src_layers = list(a.get("layers") or ([stages[0].layer] if stages else []))
+        for layer in src_layers:
+            for pt in points_for_layer(float(a["x_mm"]), float(a["y_mm"]), layer):
+                if len(pt) < 3:
+                    continue
+                px, py, pl = float(pt[0]), float(pt[1]), pt[2]
+                if any(abs(px - tx) <= tol and abs(py - ty) <= tol and pl in tlayers
+                       for tx, ty, tlayers in targets):
+                    return True
+    return False
+
+
 def _pt_seg_dist(px, py, x1, y1, x2, y2) -> float:
     dx, dy = x2 - x1, y2 - y1
     L2 = dx * dx + dy * dy
