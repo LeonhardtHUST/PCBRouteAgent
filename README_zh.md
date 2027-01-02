@@ -85,14 +85,20 @@ python -m route_agent.cli.pipeline bench examples/demo.simboard.json --out runs/
 
 ```bash
 export PCBWORLD_ROOT=/path/to/PCBWorld
-(cd "$PCBWORLD_ROOT" && bash tools/setup/setup_all.sh)      # 构建引擎；见其 docs/QUICKSTART.md
-conda activate pcbworld
-pip install -e ".[llm]"
-python -m route_agent.cli.pipeline bench BOARD_unrouted.kicad_pcb --out runs/one \
+env_name=$(python3 scripts/pcbworld_env.py "$PCBWORLD_ROOT") &&
+  (cd "$PCBWORLD_ROOT" && PCBWORLD_ENV="$env_name" bash tools/setup/setup_all.sh) &&
+  conda activate "$env_name" &&
+  "$CONDA_PREFIX/bin/python" -m pip install -e ".[kicad,llm]" &&
+  "$CONDA_PREFIX/bin/python" -m route_agent.cli.pipeline bench BOARD_unrouted.kicad_pcb --out runs/one \
     --provider openai --model gpt-4o --reward-config drc_dense_errors_only_eval
 ```
 
-已有 PCBWorld 检出时，设置 `PCBWORLD_ROOT=/path/to/PCBWorld`。保存的板子用 PCBWorld 官方评估器评分。
+从 PCBRouteAgent 根目录执行以上命令，先确保当前 Shell 可使用 `conda activate`。
+`PCBWORLD_ROOT` 指向相邻的 `lceda-connect/modules/pcbworld` 时，默认环境名为
+`pcbworld-core`；指向上游独立检出时，默认名为 `pcbworld`。使用分档安装器时，可在安装前
+导出 `PCBWORLD_PROFILE` 选择依赖组合，如 `rl` 对应 `pcbworld-rl`，`full` 对应
+`pcbworld`。要指定其他环境名，可导出 `PCBWORLD_ENV`。重建时沿用同一份检出、依赖组合和
+环境名。保存的板子由 PCBWorld 官方评估器评分。
 
 ## Allegro
 
