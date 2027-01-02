@@ -88,15 +88,20 @@ python -m route_agent.cli.pipeline bench examples/demo.simboard.json --out runs/
 
 ```bash
 export PCBWORLD_ROOT=/path/to/PCBWorld
-(cd "$PCBWORLD_ROOT" && bash tools/setup/setup_all.sh)      # builds the engine; see its docs/QUICKSTART.md
-conda activate pcbworld
-pip install -e ".[llm]"
-python -m route_agent.cli.pipeline bench BOARD_unrouted.kicad_pcb --out runs/one \
+env_name=$(python3 scripts/pcbworld_env.py "$PCBWORLD_ROOT") &&
+  (cd "$PCBWORLD_ROOT" && PCBWORLD_ENV="$env_name" bash tools/setup/setup_all.sh) &&
+  conda activate "$env_name" &&
+  "$CONDA_PREFIX/bin/python" -m pip install -e ".[kicad,llm]" &&
+  "$CONDA_PREFIX/bin/python" -m route_agent.cli.pipeline bench BOARD_unrouted.kicad_pcb --out runs/one \
     --provider openai --model gpt-4o --reward-config drc_dense_errors_only_eval
 ```
 
-Point `PCBWORLD_ROOT` at an existing PCBWorld checkout. Saved boards are scored
-with PCBWorld's official evaluator.
+Run these commands from PCBRouteAgent in a Conda-initialised shell. Point `PCBWORLD_ROOT` at
+the sibling `lceda-connect/modules/pcbworld` (default: `pcbworld-core`) or the standalone
+upstream checkout (default: `pcbworld`). With the split installer, export `PCBWORLD_PROFILE`
+before setup to select a workload; for example, `rl` uses `pcbworld-rl`, while `full` uses
+`pcbworld`. Export `PCBWORLD_ENV` to select your own environment name. Reuse the same
+checkout, profile and name when rebuilding. Saved boards use PCBWorld's official evaluator.
 
 ## Allegro
 
