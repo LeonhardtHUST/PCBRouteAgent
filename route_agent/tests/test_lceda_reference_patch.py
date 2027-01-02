@@ -145,6 +145,31 @@ class PatchSearchTests(unittest.TestCase):
         self.rows = extents(self.plan, self.geometry, "S", aperture_mm=1.4)
         self.waves = {k: sweep(row, 140, 141) for k, row in self.rows.items()}
 
+    def test_edge_in_preserves_ties_and_requires_each_partial_model(self):
+        with self.assertRaisesRegex(ValueError, "candidate budget"):
+            extents(self.plan, self.geometry, "S", aperture_mm=1.4, edge_in=True, max_candidates=8)
+        rows = extents(self.plan, self.geometry, "S", aperture_mm=1.4, edge_in=True, max_candidates=9)
+        self.assertEqual(len({r["inputDigest"] for r in rows.values()}), 9)
+        self.assertEqual({k: rows[k] for k in self.rows}, self.rows)
+        self.assertEqual([r["y1"] for r in rows["top:2"]["lines"]], [60, 100])
+        self.assertLess(rows["top:2"]["uncoveredAreaMm2"], rows["none"]["uncoveredAreaMm2"])
+        self.assertLess(rows["top"]["uncoveredAreaMm2"], rows["top:2"]["uncoveredAreaMm2"])
+        partial = rank(rows, self.waves, max_delay_ps=150)
+        self.assertFalse(partial["comparisonComplete"])
+        self.assertIsNone(partial["diagnosticRecommendation"])
+        waves = {k: sweep(v, 141, 151) for k, v in rows.items()}
+        waves["top+bottom:2"] = sweep(rows["top+bottom:2"], 141, 149)
+        result = rank(rows, waves, max_delay_ps=150)
+        self.assertEqual(result["diagnosticRecommendation"], "top+bottom:2")
+        self.assertIsNone(result["productAcceptance"])
+
+    def test_partial_fill_leaving_a_detached_gap_is_not_offered(self):
+        self.plan["vias"][0]["y"] = self.plan["lines"][0]["y2"] = self.plan["lines"][1]["y1"] = 71
+        rows = extents(self.plan, self.geometry, "S", aperture_mm=1.4, edge_in=True)
+        self.assertEqual([r["y1"] for r in rows["top:1"]["lines"]], [100])
+        self.assertIn("top", rows)
+        self.assertFalse(any(k.startswith("top:2") for k in rows))
+
     def test_subsets_projection_and_incremental_union(self):
         self.assertEqual(list(self.rows), ["none", "top", "bottom", "all"])
         full = propose(self.plan, self.geometry, "S", aperture_mm=1.4)
@@ -290,6 +315,110 @@ class PatchSearchTests(unittest.TestCase):
         self.assertAlmostEqual(result["candidates"]["all"]["pulseMeshDelayPs"]["coarse"], 152)
         self.assertAlmostEqual(result["candidates"]["all"]["pulseShiftPs"]["coarse"], 12)
         self.assertAlmostEqual(result["candidates"]["all"]["pulseSuccessiveDelayDeltaPs"][0], 10)
+
+    def window_inputs(self):
+        waves = {k: sweep(row, 140, 141, 143) for k, row in self.rows.items()}
+        checks = {k: bipolar(row, 130, 135, 139) for k, row in self.rows.items()}
+        windows = {k: dict(cutoffS=7e-9, delaysPs={
+            pulse: {mesh: [100, 142, 110] for mesh in ("coarse", "fine", "laser")}
+            for pulse in ("gaussian", "bipolar")}) for k in self.rows}
+        return waves, checks, windows
+
+    def test_common_window_can_only_veto_full_record_choices(self):
+        waves, checks, windows = self.window_inputs()
+        checks["top"] = bipolar(self.rows["top"], 151, 138, 139)
+        before = rank(self.rows, waves, max_delay_ps=150, pulse_checks=checks)
+        self.assertNotIn("commonWindowCutoffS", before)
+        self.assertNotIn("limitingWindow", before["candidates"]["all"])
+        windows["all"]["delaysPs"]["bipolar"]["laser"][2] = 152
+        windows["bottom"]["delaysPs"]["gaussian"]["fine"][0] = 150
+        result = rank(self.rows, waves, max_delay_ps=150, pulse_checks=checks, common_window=windows)
+        self.assertEqual(result["status"], "HOLD")
+        self.assertIsNone(result["productAcceptance"])
+        self.assertEqual(result["commonWindowCutoffS"], 7e-9)
+        self.assertEqual(result["fullWindowDiagnosticChoices"], before["diagnosticChoices"])
+        self.assertTrue(result["commonWindowChangedChoices"])
+        self.assertEqual(result["diagnosticRecommendation"], "bottom")
+        rows = result["candidates"]
+        self.assertAlmostEqual(rows["all"]["fullWindowWorstDelayPs"], 143)
+        self.assertEqual(rows["all"]["commonWindowWorstDelayPs"], 152)
+        self.assertTrue(rows["all"]["commonWindowVeto"])
+        self.assertFalse(rows["top"]["commonWindowVeto"])
+        self.assertTrue(rows["bottom"]["withinBudget"])
+        for name, ps, window, pulse, mesh, freq in (
+            ("all", 152, "common", checks, "laser", 3e8),
+            ("top", 151, "full", checks, "coarse", 2e8),
+            ("bottom", 150, "common", waves, "fine", 1e8),
+        ):
+            row = rows[name]
+            self.assertAlmostEqual(row["worstDelayPs"], ps)
+            self.assertEqual(row["limitingWindow"], window)
+            self.assertEqual(row["limitingPulseHz"], pulse[name]["pulseHz"])
+            self.assertEqual((row["limitingMesh"], row["limitingFrequencyHz"]), (mesh, freq))
+            self.assertEqual(row["reasons"].count("delay_exceeded"), int(ps > 150))
+        windows["all"]["delaysPs"]["bipolar"]["laser"][2] = 142
+        same = rank(self.rows, waves, max_delay_ps=150, pulse_checks=checks, common_window=windows)
+        self.assertFalse(same["commonWindowChangedChoices"])
+        self.assertEqual(same["diagnosticRecommendation"], before["diagnosticRecommendation"])
+
+    def test_common_window_checks_last_frequency_of_separate_refinements(self):
+        refined, checks, windows = self.window_inputs()
+        for name in self.rows:
+            for pulse, wave in (("gaussian", refined[name]), ("bipolar", checks[name])):
+                for mesh, trace in windows[name]["delaysPs"][pulse].items():
+                    for i in range(4, 11):
+                        phi = math.tau * i * 1e8 * 140e-12
+                        pair = [math.cos(phi), -math.sin(phi)]
+                        wave[mesh]["samples"].append(dict(frequencyHz=i*1e8, s21=pair, s12=pair))
+                        trace.append(140)
+            windows[name]["delaysPs"]["gaussian"]["laser"][-1] = 150.001
+            for mesh in ("coarse", "fine"):
+                self.waves[name][mesh] = refined[name][mesh]
+        result = rank(self.rows, self.waves, max_delay_ps=150, refinements=refined,
+                      pulse_checks=checks, common_window=windows)
+        self.assertTrue(result["comparisonComplete"])
+        self.assertEqual(result["fullWindowDiagnosticChoices"], ["all"])
+        self.assertEqual(result["diagnosticChoices"], [])
+        self.assertIsNone(result["diagnosticRecommendation"])
+        self.assertTrue(all(row["limitingFrequencyHz"] == 1e9 for row in result["candidates"].values()))
+        # A matching local pulse pair still cannot substitute a different mesh for one extent.
+        for study in (refined["top"], checks["top"]):
+            for drive in study["laser"]["drives"]:
+                drive["timestepS"] *= .99
+        with self.assertRaisesRegex(ValueError, "common window"):
+            rank(self.rows, self.waves, max_delay_ps=150, refinements=refined,
+                 pulse_checks=checks, common_window=windows)
+
+    def test_common_window_requires_same_cutoff_and_all_replayed_traces(self):
+        waves, checks, windows = self.window_inputs()
+        with self.assertRaisesRegex(ValueError, "common window"):
+            rank(self.rows, waves, max_delay_ps=150, common_window=windows)
+        changes = [
+            lambda w: w.pop("top"),
+            lambda w: w.update(other=w["all"]),
+            lambda w: w["all"].update(cutoffS=7.1e-9),
+            lambda w: w["none"].pop("cutoffS"),
+            lambda w: w["all"]["delaysPs"].pop("gaussian"),
+            lambda w: w["none"]["delaysPs"]["gaussian"].pop("laser"),
+            lambda w: w["bottom"]["delaysPs"]["bipolar"]["coarse"].pop(),
+            lambda w: w["top"]["delaysPs"]["gaussian"]["fine"].append(120),
+        ]
+        for i, change in enumerate(changes):
+            with self.subTest(i=i), self.assertRaisesRegex(ValueError, "common window"):
+                altered = deepcopy(windows)
+                change(altered)
+                rank(self.rows, waves, max_delay_ps=150, pulse_checks=checks, common_window=altered)
+        for value in (0, -1, True, None, "150", math.inf, math.nan):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "common window"):
+                altered = deepcopy(windows)
+                altered["all"]["delaysPs"]["bipolar"]["laser"][0] = value
+                rank(self.rows, waves, max_delay_ps=150, pulse_checks=checks, common_window=altered)
+            with self.subTest(cutoff=value), self.assertRaisesRegex(ValueError, "common window"):
+                altered = {k: dict(row, cutoffS=value) for k, row in windows.items()}
+                rank(self.rows, waves, max_delay_ps=150, pulse_checks=checks, common_window=altered)
+        del checks["top"]["laser"]
+        with self.assertRaisesRegex(ValueError, "common window"):
+            rank(self.rows, waves, max_delay_ps=150, pulse_checks=checks, common_window=windows)
 
     def test_partial_pulse_check_reports_violations_without_recommending(self):
         extra = sweep(self.rows["all"], 140, 141, 144)

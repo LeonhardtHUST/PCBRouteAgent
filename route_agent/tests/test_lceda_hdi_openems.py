@@ -147,6 +147,80 @@ class Laser(unittest.TestCase):
                                 dict(span=[32, 2], net="LED_X", radius=.0508, xy=[2, 4])])
         self.fine = [[0, 1, 2, 3], [2, 3, 4, 5], [-1.1, -1.05, -1, -.1, -.05, 0]]
 
+    def test_intermediate_mesh_adds_walls_without_moving_axial_samples(self):
+        middle = hdi.refine_laser(self.fine, self.model, 2)
+        local = hdi.refine_laser(self.fine, self.model)
+        for i in range(2):
+            self.assertTrue(set(self.fine[i]) < set(middle[i]) < set(local[i]))
+            self.assertEqual(len(middle[i]), len(self.fine[i])+4)
+        self.assertEqual(middle[2], self.fine[2])
+        for via in hdi.laser_resolution(middle, self.model, diameter_cells=2):
+            self.assertEqual(via["diameterCellsXY"], [2, 2])
+            np.testing.assert_allclose(via["pitchMm"], [.0508, .0508, .05])
+        with self.assertRaisesRegex(ValueError, "diameter or depth"):
+            hdi.laser_resolution(middle, self.model)
+        with self.assertRaisesRegex(ValueError, "unsupported"):
+            hdi.refine_laser(self.fine, self.model, 3)
+
+    def test_control_detects_phase_only_change_and_rejects_invalid_spectra(self):
+        spectra = {}
+        for name, delay in (("fine", 125), ("intermediate", 126), ("laser", 124)):
+            s = np.zeros((10, 2, 2), dtype=complex)
+            s[:, 0, 1] = s[:, 1, 0] = .9*np.exp(-2j*np.pi*hdi.FREQ*delay*1e-12)
+            spectra[name] = s
+        changes = hdi.control_deltas(spectra)["changes"]
+        self.assertAlmostEqual(changes["fine-intermediate"]["maxDelayDeltaPs"], 1.)
+        self.assertAlmostEqual(changes["intermediate-laser"]["maxDelayDeltaPs"], 2.)
+        self.assertGreater(changes["intermediate-laser"]["maxComplexDelta"], .01)
+        s[0, 0, 1] = 0
+        with self.assertRaisesRegex(ValueError, "two-port spectrum"):
+            hdi.control_deltas(spectra)
+
+    def test_control_requires_exact_reopened_source_and_all_drives(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        model = dict(inputDigest="a"*64)
+        (root/"model.json").write_text(json.dumps(model, indent=2))
+        repair = root/"repair.json"
+        repair.write_text(json.dumps(dict(readbackSha256="d"*64)))
+        args = SimpleNamespace(repair=repair, repair_sha256=hashlib.sha256(repair.read_bytes()).hexdigest(),
+                               report_sha256="b"*64)
+        for k in hdi.BIPOLAR_STEPS:
+            for i in (1, 2):
+                folder = root/f"{k}-{i}"
+                folder.mkdir()
+                for file in hdi.RAW_FILES:
+                    (folder/file).write_text(file)
+        old = dict(status="HOLD", productAcceptance=None, refinements=2, excitation="bipolar",
+                   pulseHz=dict(center=1.9e9, max=1.9e9), maxSteps=120000, fineMaxSteps=180000, laserMaxSteps=390000,
+                   inputDigest=model["inputDigest"], reportSha256=args.report_sha256, repairSha256=args.repair_sha256,
+                   repairReadbackSha256="d"*64, rawSha256=hdi.raw_hashes(root))
+        summary = root/"summary.json"
+        summary.write_text(json.dumps(old))
+        args.intermediate = [summary, hashlib.sha256(summary.read_bytes()).hexdigest()]
+        self.assertEqual(hdi.control_source(model, args), (root, old))
+        with self.assertRaisesRegex(ValueError, "changed intermediate drives"):
+            hdi.summarize_control(root, model, args, {})
+        with self.assertRaisesRegex(ValueError, "same reopened repair"):
+            hdi.control_source(model, SimpleNamespace(**dict(vars(args), report_sha256="c"*64)))
+        (root/"fine-1/et").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "changed source"):
+            hdi.control_source(model, args)
+
+    def test_intermediate_must_preserve_probe_positions_and_z(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        raw = {f"intermediate-{i}/{file}": "a"*64 for i in (1, 2) for file in hdi.RAW_FILES}
+        level = dict(drives=[])
+        fine = ([{1}, {2}, {3}], ["fixed"])
+        for z, probe in (({3, 4}, "fixed"), ({3}, "moved")):
+            middle = ([{1, 2}, {2, 3}, z], [probe])
+            with (patch.object(hdi, "control_source", return_value=(root, dict(fine=level))),
+                  patch.object(hdi, "raw_hashes", return_value=raw),
+                  patch.object(hdi, "read_network", return_value=(level, None, None)),
+                  patch.object(hdi, "audit_network", return_value=0.),
+                  patch.object(hdi, "control_grid", side_effect=[fine, middle]),
+                  self.assertRaisesRegex(ValueError, "changed grid or probes")):
+                hdi.summarize_control(root, self.model, None, raw)
+
     def test_nested_radial_grid_and_axial_metal(self):
         lines = hdi.refine_laser(self.fine, self.model)
         self.assertEqual(lines[2], self.fine[2])

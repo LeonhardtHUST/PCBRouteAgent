@@ -1,7 +1,7 @@
 """Offline blind-via patch extents and diagnostic ranking of matched SI sweeps."""
 from collections import Counter
 from copy import deepcopy
-from itertools import combinations
+from itertools import combinations, product
 from math import fsum, inf, isfinite, nextafter, prod
 from re import fullmatch
 
@@ -12,7 +12,7 @@ from .constraints import _point
 from .electrical import _positive
 from .joint import input_digest
 from .reference_patch import _windows, apply_lines
-from .via_loop import projection
+from .via_loop import ReferenceGap, projection
 
 
 def _added_area(plan, geometry, added):
@@ -33,24 +33,40 @@ def _added_area(plan, geometry, added):
     return area / 1e12
 
 
-def extents(plan, geometry, net, *, aperture_mm, max_candidates=16):
-    """Enumerate whole-window subsets on a verified board, or reject an insufficient budget."""
+def extents(plan, geometry, net, *, aperture_mm, max_candidates=16, edge_in=False):
+    """Enumerate whole windows or nested bands of rows around each blind via."""
     if type(max_candidates) is not int or not 1 <= max_candidates <= 64:
         raise ValueError("invalid candidate budget")
     before, windows = _windows(plan, geometry, net, aperture_mm=aperture_mm)
-    if 2 ** len(windows) > max_candidates:
+    # Distances are in board nm. Tied rows enter together, in the original raster order.
+    offsets = {key: [abs(round(-r["y1"]*25400) - key[1][1]) for r in rows]
+               for key, rows in windows.items()}
+    bands = {key: sorted(set(distances), reverse=True) if edge_in else [min(distances)] for key, distances in offsets.items()}
+    if prod(1+len(options) for options in bands.values()) > max_candidates:
         raise ValueError("window combinations exceed candidate budget")
     counts = Counter(key[2] for key in windows)
     names = {key: key[2] if counts[key[2]] == 1 else f"{key[2]}{i}" for i, key in enumerate(windows, 1)}
     original = input_digest(plan, geometry)
     budget = geometry["electricalIntent"]["nets"][net].get("maxDelayPs")
     result = {}
-    for count in range(len(windows) + 1):
-        for keys in combinations(windows, count):
-            name = "none" if not keys else "all" if count == len(windows) else "+".join(names[k] for k in keys)
-            lines = [r.copy() for k in keys for r in windows[k]]
+    total = sum(map(len, windows.values()))
+    subsets = (keys for count in range(len(windows)+1) for keys in combinations(windows, count))
+    for keys in subsets:
+        for limits in product(*(bands[k] for k in keys)):
+            lines, parts = [], []
+            for key, limit in zip(keys, limits, strict=True):
+                rows = [r.copy() for r, d in zip(windows[key], offsets[key], strict=True) if d >= limit]
+                lines.extend(rows)
+                parts.append(names[key] if limit == bands[key][-1] else f"{names[key]}:{len(rows)}")
+            name = "none" if not keys else "all" if len(lines) == total else "+".join(parts)
             revised = apply_lines(geometry, lines)
-            after = projection(plan, revised, net, aperture_mm=aperture_mm)
+            try:
+                after = projection(plan, revised, net, aperture_mm=aperture_mm)
+            except ReferenceGap:
+                # A partial fill can detach a gap from its via. Never send that shape to a solver.
+                if all(limit == bands[k][-1] for k, limit in zip(keys, limits, strict=True)):
+                    raise
+                continue
             result[name] = dict(
                 unit="mil", net=net, apertureMm=aperture_mm, maxDelayPs=budget, applied=False, simulation=False,
                 originalInputDigest=original, inputDigest=input_digest(plan, revised),
@@ -135,7 +151,7 @@ def _sweep(summary):
 
 def _additional_mesh(base, refined):
     """A local refinement may veto a common-grid finalist, never replace a shorter sweep."""
-    _, delays = _sweep(refined)
+    scope, delays = _sweep(refined)
     if "laser" in base or "laser" not in refined or any(
             refined[key] != base[key] for key in ("inputDigest", "reportSha256", "pulseHz", "ports", "maxSteps")):
         raise ValueError("unrelated laser sweep")
@@ -144,7 +160,7 @@ def _additional_mesh(base, refined):
             raise ValueError("changed reference sweeps")
     if not base["rawSha256"].items() <= refined["rawSha256"].items():
         raise ValueError("changed reference probes")
-    return delays["laser"]
+    return scope, delays["laser"]
 
 
 def _pulse_delays(reference, check, band):
@@ -168,13 +184,41 @@ def _pulse_delays(reference, check, band):
     return delays
 
 
-def rank(candidates, summaries, *, max_delay_ps, refinements=None, pulse_checks=None):
+def _window_peak(record, band, cutoff):
+    if (type(record) is not dict or not _positive(record.get("cutoffS"))
+            or (cutoff is not None and record["cutoffS"] != cutoff)):
+        raise ValueError("invalid common window cutoff")
+    traces = record.get("delaysPs")
+    if type(traces) is not dict or traces.keys() != {"gaussian", "bipolar"}:
+        raise ValueError("invalid common window pulses")
+    peaks = []
+    meshes = ("coarse", "fine", "laser")
+    for pulse in ("gaussian", "bipolar"):
+        if type(traces[pulse]) is not dict or traces[pulse].keys() != set(meshes):
+            raise ValueError("invalid common window meshes")
+        for mesh in meshes:
+            trace = traces[pulse][mesh]
+            if type(trace) is not list or len(trace) != len(band) or not all(map(_positive, trace)):
+                raise ValueError("invalid common window phase delays")
+            peak = max(trace)
+            peaks.append((peak, pulse, mesh, band[trace.index(peak)]))
+    return max(peaks, key=lambda p: p[0])
+
+
+def _choices(feasible):
+    best = min(feasible.values(), default=None)
+    return [name for name, score in feasible.items() if score == best]
+
+
+def rank(candidates, summaries, *, max_delay_ps, refinements=None, pulse_checks=None, common_window=None):
     """Rank fresh extents using caller-verified summaries. No solver or host actions.
 
     The reference is the zero-addition sweep. Among comparable in-budget cases,
     minimize the remaining area then axis gap. When pulse_checks is supplied, every
     candidate and mesh also needs a replayed bipolar sweep. Partial records may
-    reveal violations but cannot establish a winner. No numerical error bound is implied.
+    reveal violations but cannot establish a winner. The optional common_window
+    replay requires both pulses on all three meshes at one cutoff. It may only
+    disqualify candidates. No numerical error bound is implied.
     """
     if not _positive(max_delay_ps) or "none" not in candidates or summaries.keys() - candidates.keys():
         raise ValueError("invalid delay budget or candidate set")
@@ -184,6 +228,8 @@ def rank(candidates, summaries, *, max_delay_ps, refinements=None, pulse_checks=
         raise ValueError("refinement without a baseline")
     if pulse_checks is not None and pulse_checks.keys() - candidates.keys():
         raise ValueError("pulse check for unknown candidate")
+    # Allow one representable step for round-off when inverting phase at the limit.
+    delay_limit = nextafter(max_delay_ps, inf)
     base = candidates["none"]
     rows, scopes = {}, {}
     for name, candidate in candidates.items():
@@ -206,7 +252,9 @@ def rank(candidates, summaries, *, max_delay_ps, refinements=None, pulse_checks=
         try:
             scope, delays = _sweep(summary)
             if name in refinements:
-                delays["laser"] = _additional_mesh(summary, refinements[name])
+                refined_scope, delays["laser"] = _additional_mesh(summary, refinements[name])
+                if common_window is not None:
+                    scope = refined_scope
             scopes[name] = scope
         except (KeyError, TypeError, ValueError, OverflowError):
             reasons.append("invalid_sweep")
@@ -253,8 +301,7 @@ def rank(candidates, summaries, *, max_delay_ps, refinements=None, pulse_checks=
                     worst = row["pulseMeshDelayPs"][mesh]
                     row.update(worstDelayPs=worst, limitingMesh=mesh, limitingPulseHz=pulse["pulseHz"],
                                limitingFrequencyHz=scope[-1][int(np.argmax(trace))])
-        # One representable step covers round-off when inverting the phase at the limit.
-        if candidate["maxDelayPs"] is not None and worst > nextafter(max_delay_ps, inf):
+        if candidate["maxDelayPs"] is not None and worst > delay_limit:
             reasons.append("delay_exceeded")
         if not all(d["energyDecayed"] for d in checks):
             reasons.append("energy_not_decayed")
@@ -275,14 +322,36 @@ def rank(candidates, summaries, *, max_delay_ps, refinements=None, pulse_checks=
                 # Compare at the board's nm grid. Mirrored regions can differ by a floating-point ulp.
                 feasible[name] = (round(row["uncoveredAreaMm2"] * 1e12), round(row["uncoveredAxisMm"] * 1e6),
                                   round(row["addedAreaMm2"] * 1e12), round(row["addedLengthMm"] * 1e6))
-    best = min(feasible.values(), default=None)
-    choices = [name for name, score in feasible.items() if score == best]
+    choices = _choices(feasible)
     complete = all(row["withinBudget"] is not None for row in rows.values())
     extra = {}
     if pulse_checks is not None:
         extra["pulseComparisonComplete"] = all(row.get("missingPulseMeshes") == [] and "incomparable_sweep" not in row["reasons"]
                                                for row in rows.values())
         complete = complete and extra["pulseComparisonComplete"]
+    if common_window is not None:
+        if (type(common_window) is not dict or common_window.keys() != rows.keys()
+                or not extra.get("pulseComparisonComplete") or any("laser" not in row["meshDelayPs"] for row in rows.values())):
+            raise ValueError("common window requires all candidates and complete three-mesh pulse checks")
+        cutoff = None
+        extra["fullWindowDiagnosticChoices"] = choices
+        for name, row in rows.items():
+            peak, pulse, mesh, frequency = _window_peak(common_window[name], scopes[name][-1], cutoff)
+            cutoff = common_window[name]["cutoffS"]
+            full = row["worstDelayPs"]
+            veto = row["withinBudget"] is True and peak > delay_limit
+            row.update(fullWindowWorstDelayPs=full, commonWindowWorstDelayPs=peak, commonWindowVeto=veto,
+                       limitingWindow="common" if peak > full else "full")
+            if peak > full:
+                source = summaries if pulse == "gaussian" else pulse_checks
+                row.update(worstDelayPs=peak, limitingMesh=mesh, limitingPulseHz=source[name]["pulseHz"],
+                           limitingFrequencyHz=frequency)
+            if veto:
+                row["withinBudget"] = False
+                row["reasons"].append("delay_exceeded")
+                del feasible[name]
+        choices = _choices(feasible)
+        extra.update(commonWindowCutoffS=cutoff, commonWindowChangedChoices=choices != extra["fullWindowDiagnosticChoices"])
     return dict(status="HOLD", productAcceptance=None, maxDelayPs=max_delay_ps, candidates=rows, **extra,
                 comparisonComplete=complete, diagnosticChoices=choices,
                 diagnosticRecommendation=choices[0] if complete and len(choices) == 1 else None)

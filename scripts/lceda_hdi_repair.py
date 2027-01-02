@@ -57,7 +57,7 @@ def _pinned(path, expected):
     return json.loads(data)
 
 
-def _replay(plan, geometry, candidates, sweeps, *, bipolar=False):
+def _replay(plan, geometry, candidates, sweeps, *, bipolar=False, records=None):
     """Rebuild each candidate and recompute its S parameters from pinned port records."""
     summaries, pins = {}, {}
     for name, path, expected in sweeps:
@@ -80,19 +80,52 @@ def _replay(plan, geometry, candidates, sweeps, *, bipolar=False):
         for key, result in dict(levels, diagnostics=diagnostics).items():
             require(summary[key] == json.loads(json.dumps(result)), "openEMS replay mismatch")
         require(wave.raw_hashes(root) == summary["rawSha256"], "records changed during replay")
+        if records is not None and "laser" in summary:
+            key = (name, "bipolar" if bipolar else "gaussian")
+            require(key not in records, "repeated three-mesh sweep")
+            records[key] = (root, model, summary["rawSha256"])
         summaries[name] = summary
         pins[name] = expected
     return summaries, pins
 
 
-def compare(plan, geometry, net, aperture_mm, sweeps, refinements=(), pulse_checks=()):
+def _common_window(candidates, records):
+    """Replay the audited traces up to the earliest probe end across all sweeps."""
+    require(records.keys() == {(name, pulse) for name in candidates for pulse in ("gaussian", "bipolar")},
+            "common window requires both three-mesh sweeps for every extent")
+    meshes = ("coarse", "fine", "laser")
+    expected = {f"{mesh}-{i}/{file}" for mesh in meshes for i in (1, 2) for file in wave.RAW_FILES}
+    waves = {}
+    for (name, pulse), (root, model, raw) in records.items():
+        require(raw.keys() == expected and wave.raw_hashes(root) == raw, "incomplete or changed common window records")
+        for mesh in meshes:
+            waves[name, pulse, mesh] = [
+                wave.recorded_samples(root/f"{mesh}-{i+1}", model, i, laser=mesh == "laser",
+                                      audit=True, bipolar=pulse == "bipolar")[0]
+                for i in range(2)]
+    cutoff = float(min(t[-1] for drives in waves.values() for drive in drives for t, _ in drive))
+    result = {name: dict(cutoffS=cutoff, delaysPs={"gaussian": {}, "bipolar": {}}) for name in candidates}
+    for (name, pulse, mesh), drives in waves.items():
+        s = wave.truncate_network(drives, cutoff, bipolar=pulse == "bipolar")
+        result[name]["delaysPs"][pulse][mesh] = wave.phase_delay_ps(s).tolist()
+    for root, _, raw in records.values():
+        require(wave.raw_hashes(root) == raw, "records changed during common window replay")
+    return result
+
+
+def compare(plan, geometry, net, aperture_mm, sweeps, refinements=(), pulse_checks=(), *, common_window=False, edge_in=False):
     require(net == "LED_X", "the openEMS fixture only models LED_X")
-    candidates = patch_search.extents(plan, geometry, net, aperture_mm=aperture_mm)
-    summaries, pins = _replay(plan, geometry, candidates, sweeps)
-    extra, extra_pins = _replay(plan, geometry, candidates, refinements)
-    pulses, pulse_pins = _replay(plan, geometry, candidates, pulse_checks, bipolar=True)
+    candidates = patch_search.extents(plan, geometry, net, aperture_mm=aperture_mm, edge_in=edge_in)
+    records = {} if common_window else None
+    summaries, pins = _replay(plan, geometry, candidates, sweeps, records=records)
+    extra, extra_pins = _replay(plan, geometry, candidates, refinements, records=records)
+    pulses, pulse_pins = _replay(plan, geometry, candidates, pulse_checks, bipolar=True, records=records)
+    options = {}
+    if common_window:
+        require(summaries.keys() == candidates.keys(), "common window requires all baseline sweeps")
+        options["common_window"] = _common_window(candidates, records)
     ranking = patch_search.rank(candidates, summaries, max_delay_ps=candidates["none"]["maxDelayPs"],
-                                refinements=extra, pulse_checks=pulses if pulse_checks else None)
+                                refinements=extra, pulse_checks=pulses if pulse_checks else None, **options)
     if pulse_checks:
         ranking["pulseSha256"] = pulse_pins
     return dict(ranking, summarySha256=pins, refinementSha256=extra_pins)
@@ -126,6 +159,11 @@ def rescore(plan, revised, repair, receipt, pins, out):
 
 
 def study(args):
+    edge_in = getattr(args, "edge_in", False)
+    require(not edge_in or args.extent or args.sweep, "--edge-in requires --extent or --sweep")
+    common_window = getattr(args, "common_window", False)
+    require(not common_window or (args.sweep and args.pulse_check),
+            "--common-window requires --sweep and --pulse-check")
     run = args.run
     agent = run/"agent"
     receipt = host.summarize(run, args.source, _pinned(args.receipt, args.receipt_sha256))
@@ -140,14 +178,15 @@ def study(args):
     require(not (args.refinement or args.pulse_check) or args.sweep, "extra checks require a common-grid comparison")
     if args.sweep:
         require(not args.readback, "reconcile a single extent separately")
-        ranking = compare(plan, geometry, args.net, args.aperture_mm, args.sweep, args.refinement, args.pulse_check)
+        ranking = compare(plan, geometry, args.net, args.aperture_mm, args.sweep, args.refinement, args.pulse_check,
+                          common_window=common_window, edge_in=edge_in)
         ranking.update(receiptSha256=args.receipt_sha256, originalSavedDigest=receipt["savedDigest"])
         args.out.mkdir(parents=True, exist_ok=False)
         (args.out/"ranking.json").write_text(json.dumps(ranking, allow_nan=False, indent=2))
         print(json.dumps({k: ranking[k] for k in ("status", "diagnosticRecommendation", "comparisonComplete")}))
         return 0 if ranking["comparisonComplete"] else 2
     if args.extent:
-        choices = patch_search.extents(plan, geometry, args.net, aperture_mm=args.aperture_mm)
+        choices = patch_search.extents(plan, geometry, args.net, aperture_mm=args.aperture_mm, edge_in=edge_in)
         require(args.extent in choices, "unknown repair extent")
         patch = choices[args.extent]
     else:
@@ -180,11 +219,15 @@ if __name__ == "__main__":
     parser.add_argument("--rescore", nargs=3, metavar=("REPORT", "SHA256", "DEVICE_ARCHIVE"),
                         help="solve the checked repair with the reopened winner's pinned device and model")
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--extent", help="one whole-window subset, e.g. top or bottom")
+    modes.add_argument("--extent", help="one repair extent, e.g. top or bottom")
+    parser.add_argument("--edge-in", action="store_true",
+                        help="also try nested bands of rows from the window edges inward, e.g. top:1")
     modes.add_argument("--sweep", action="append", nargs=3, metavar=("EXTENT", "SUMMARY", "SHA256"),
                        help="compare pinned openEMS runs without exporting copper")
     parser.add_argument("--refinement", action="append", nargs=3, default=[], metavar=("EXTENT", "SUMMARY", "SHA256"),
                         help="also check a local mesh derived from the same coarse and fine sweeps")
     parser.add_argument("--pulse-check", action="append", nargs=3, default=[], metavar=("EXTENT", "SUMMARY", "SHA256"),
                         help="require a bipolar replay for every extent before recommending one")
+    parser.add_argument("--common-window", action="store_true",
+                        help="also compare both excitations through the shortest probe record across all extents")
     raise SystemExit(study(parser.parse_args()))
