@@ -169,11 +169,13 @@ class AutorouteRequest:
 @dataclass
 class NetResult:
     net_code: int
-    status: str                    # routed | partial | failed
-    groups_before: int
-    groups_after: int
+    status: str                    # routed (newly) | already_connected | partial | failed
+    groups_before: int             # -1 when the net or its baseline measurement was not observed
+    groups_after: int              # -1 when no valid final measurement was taken
     tracks_added: int = 0
     vias_added: int = 0
+    already_connected: bool = False   # already one pad group before this call and still one after
+    newly_connected: bool = False     # more than one pad group before, one group after this call
 
 
 @dataclass

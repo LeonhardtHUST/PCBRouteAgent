@@ -23,7 +23,7 @@ from typing import Callable
 
 from route_agent.exec.gateway import ToolGateway
 from route_agent.exec.maze import maze_waypoints
-from route_agent.exec.waypoints import _pt_seg_dist, expand, foreign_obstacles, obstacle_aware_candidates, via_sites_around
+from route_agent.exec.waypoints import _pt_seg_dist, edge_anchors_joined, expand, foreign_obstacles, obstacle_aware_candidates, via_sites_around
 from route_agent.guide.geometry import center, clamp_point, contains, shrink
 from route_agent.loop.budget import Budget, BudgetExhausted
 from route_agent.loop.router import Decision, StallTracker, route_feedback
@@ -630,17 +630,14 @@ class ScriptedDetailed:
 
     def _edge_joined(self, task: DetailedSubtask, tol: float = 1e-3) -> bool:
         """Edge completion = a source anchor and a target anchor sit in ONE committed connectivity
-        cluster (engine ``get_connected_points``). ``pad_groups == 1`` is the wrong test for a net
-        whose connection tree has several edges: the first edge of a 3-cluster net is done while
-        the net still has two groups."""
-        targets = [(float(a["x_mm"]), float(a["y_mm"])) for a in task.target_anchors]
-        for a in task.source_anchors:
-            layer = a["layers"][0] if a.get("layers") else task.stages[0].layer
-            r = self._call("connected_points", x=a["x_mm"], y=a["y_mm"], layer=layer)
-            for pt in r.get("points", []):
-                if any(abs(pt[0] - tx) <= tol and abs(pt[1] - ty) <= tol for tx, ty in targets):
-                    return True
-        return False
+        cluster on a layer the cluster reaches (engine ``get_connected_points``). ``pad_groups == 1``
+        is the wrong test for a net whose connection tree has several edges: the first edge of a
+        3-cluster net is done while the net still has two groups. XY coincidence across layers
+        without a covering via is not a connection."""
+        return edge_anchors_joined(
+            lambda x, y, layer: self._call("connected_points", x=x, y=y, layer=layer).get("points", []),
+            task, tol,
+        )
 
     def _packet(self, task, outcome, head, attempts, reason, region_ref, request, stage_ref="", deviations=None,
                 via_sites=None, extra_blockers=None, head_is_thru=False, alt_starts=None) -> FeedbackPacket:

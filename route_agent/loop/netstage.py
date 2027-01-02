@@ -17,7 +17,7 @@ number of calls (``rounds``), and a per-call timeout.
 from __future__ import annotations
 
 from route_agent.core.types import AutorouteRequest, NetRequest
-from route_agent.exec.waypoints import expand
+from route_agent.exec.waypoints import edge_anchors_joined, expand
 
 FENCE_MARGIN_MM = 2.0
 ROUTING_MODES = ("auto", "router", "hops")
@@ -52,14 +52,8 @@ def net_requests(tasks: list, margin_mm: float = FENCE_MARGIN_MM) -> list[NetReq
 
 
 def edge_joined(session, task, tol: float = 1e-3) -> bool:
-    """A source anchor and a target anchor of the edge sit in one copper group."""
-    targets = [(float(a["x_mm"]), float(a["y_mm"])) for a in task.target_anchors]
-    for a in task.source_anchors:
-        layer = a["layers"][0] if a.get("layers") else task.stages[0].layer
-        for x, y, _l in session.driver.connected_points(float(a["x_mm"]), float(a["y_mm"]), layer):
-            if any(abs(x - tx) <= tol and abs(y - ty) <= tol for tx, ty in targets):
-                return True
-    return False
+    """A source anchor and a target anchor share a copper group on a layer it covers."""
+    return edge_anchors_joined(session.driver.connected_points, task, tol)
 
 
 def resolve_routing(session, routing: str) -> bool:

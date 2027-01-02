@@ -415,8 +415,12 @@ class BoardSession:
     def autoroute(self, request: AutorouteRequest) -> AutorouteResult:
         """One autorouter call as a transaction (not an agent tool; the loop's net-level stage
         calls it). The outcome per net is measured here, from connectivity and copper counts
-        before and after. The whole call is rolled back when the engine reports a failure, a
-        protected net's copper changed, or a requested net has more copper groups than before.
+        before and after. Unknown nets, nets without a valid measured pad-group baseline and
+        missing post-run measurements are rejected, never reported as routed (groups -1 marks
+        an unobserved count). A net that was already a single group before the call reports
+        ``already_connected``; only a net taken from >1 groups to 1 reports ``routed``
+        (``newly_connected``). The whole call is rolled back when the engine reports a failure,
+        a protected net's copper changed, or a requested net has more copper groups than before.
         ``rolled_back`` is True only when the board really is back; a restore that failed is said
         in ``reason`` and leaves ``rolled_back`` False."""
         self.log.tick("autoroute")
@@ -427,13 +431,31 @@ class BoardSession:
             return AutorouteResult(ok=False, reason="session open; cancel or finish first")
         nets = [int(n.net_code) for n in request.nets]
         scope = set(nets) | set(request.protected)
+        board_nets = {int(c) for c in d.nets()}
         try:
             d.prepare_autoroute_evidence(scope)
             d.refresh_connectivity()
-            groups0 = d.pad_groups()
+            groups0 = {int(k): int(v) for k, v in d.pad_groups().items()}
             prot0 = self._copper_signature(request.protected)
             own0 = self._copper_signature(nets)
             evidence0 = d.recovery_evidence()
+        except Exception as ex:
+            return AutorouteResult(ok=False, reason=f"unavailable: copper evidence or checkpoint failed ({type(ex).__name__}: {ex})")
+
+        unknown = sorted({n for n in nets if n not in board_nets})
+        unobserved0 = sorted({n for n in nets if n in board_nets and (n not in groups0 or groups0[n] < 1)})
+        if unknown or unobserved0:
+            why = []
+            if unknown:
+                why.append(f"unknown net codes {unknown}")
+            if unobserved0:
+                why.append(f"unobserved or empty baseline pad groups for net(s) {unobserved0}")
+            out = [NetResult(net_code=n, status="failed",
+                             groups_before=groups0[n] if n in groups0 and n in board_nets else -1,
+                             groups_after=-1) for n in nets]
+            return AutorouteResult(ok=False, nets=out, reason="rejected before routing: " + "; ".join(why))
+
+        try:
             handle = d.checkpoint()
         except Exception as ex:
             return AutorouteResult(ok=False, reason=f"unavailable: copper evidence or checkpoint failed ({type(ex).__name__}: {ex})")
@@ -442,10 +464,21 @@ class BoardSession:
         def outcome(groups1, own1, why=""):
             out = []
             for n in nets:
-                g0, g1 = int(groups0.get(n, 0)), int(groups1.get(n, 0))
-                added = lambda kind, n=n: sum(1 for it in own1[n] if it[0] == kind) - sum(1 for it in own0[n] if it[0] == kind)
-                out.append(NetResult(net_code=n, status="routed" if g1 <= 1 else ("partial" if g1 < g0 else "failed"),
-                                     groups_before=g0, groups_after=g1, tracks_added=added("t"), vias_added=added("v")))
+                g0, g1 = int(groups0[n]), int(groups1[n]) if n in groups1 else -1
+                added = lambda kind, n=n: 0 if why else sum(1 for it in own1[n] if it[0] == kind) - sum(1 for it in own0[n] if it[0] == kind)
+                if why:
+                    status, already, newly = "failed", False, False
+                elif g1 == 1 and g0 == 1:
+                    status, already, newly = "already_connected", True, False
+                elif g1 == 1 and g0 > 1:
+                    status, already, newly = "routed", False, True
+                elif 1 <= g1 < g0:
+                    status, already, newly = "partial", False, False
+                else:
+                    status, already, newly = "failed", False, False
+                out.append(NetResult(net_code=n, status=status,
+                                     groups_before=g0, groups_after=g1, tracks_added=added("t"), vias_added=added("v"),
+                                     already_connected=already, newly_connected=newly))
             return AutorouteResult(ok=not why, nets=out, wall_s=round(time.monotonic()-t0, 3), reason=why,
                                    log_path=log_path, rolled_back=bool(why))
 
@@ -460,11 +493,14 @@ class BoardSession:
                 else:
                     d.prepare_autoroute_evidence(set(request.protected))
                     d.refresh_connectivity()
-                    groups1 = d.pad_groups()
+                    groups1 = {int(k): int(v) for k, v in d.pad_groups().items()}
                     changed = sorted(c for c, sig in self._copper_signature(request.protected).items() if sig != prot0[c])
-                    worse = sorted(n for n in nets if n in groups0 and (n not in groups1 or groups1[n] > groups0[n]))
+                    missing1 = sorted(n for n in nets if n not in groups1 or groups1[n] < 1)
+                    worse = sorted(n for n in nets if n in groups1 and groups1[n] > groups0[n])
                     if changed:
                         why = f"protected nets changed: {changed}"
+                    elif missing1:
+                        why = f"missing or empty pad-group measurement after autoroute: {missing1}"
                     elif worse:
                         why = f"nets worse connected than before: {worse}"
                     else:
